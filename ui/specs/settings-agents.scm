@@ -30,7 +30,7 @@
     (expect-visible (text "Scout"))
     (stub-http "added" :url "/liton/v1/call" :status 200 :body "{\"Ok\":{\"Added\":{\"person\":\"bot\"}}}")
     (run-effect 5)
-    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"chat.v1\",\"topic\":\"sessions\",\"cursor\":\"c1\",\"events\":[]},{\"capability\":\"people.v1\",\"topic\":\"people\",\"cursor\":\"p2\",\"events\":[{\"People\":{\"people\":[{\"id\":\"dd\",\"name\":\"Dana\",\"role\":\"staff\",\"agent\":false,\"owner\":false,\"passkeys\":0,\"devices\":1},{\"id\":\"bot\",\"name\":\"Scout\",\"role\":\"agent\",\"agent\":true,\"owner\":false,\"passkeys\":0,\"devices\":0}],\"invites\":[],\"roles\":[\"staff\",\"agent\"],\"agents\":[{\"person\":\"bot\",\"answers\":{\"workspace\":\"w1\",\"agent\":\"codex\",\"model\":\"\",\"instructions\":\"Answer the dispatchers.\"},\"paused\":false,\"approver\":\"\"}]}}]}]}")
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"chat.v1\",\"topic\":\"sessions\",\"cursor\":\"c1\",\"events\":[]},{\"capability\":\"people.v1\",\"topic\":\"people\",\"cursor\":\"p2\",\"events\":[{\"People\":{\"people\":[{\"id\":\"dd\",\"name\":\"Dana\",\"role\":\"staff\",\"agent\":false,\"owner\":false,\"passkeys\":0,\"devices\":1},{\"id\":\"bot\",\"name\":\"Scout\",\"role\":\"agent\",\"agent\":true,\"owner\":false,\"passkeys\":0,\"devices\":0}],\"invites\":[],\"roles\":[\"staff\",\"agent\"],\"agents\":[{\"person\":\"bot\",\"answers\":{\"workspace\":\"w1\",\"agent\":\"codex\",\"model\":\"\",\"instructions\":\"Answer the dispatchers.\"},\"paused\":false,\"approver\":\"\",\"threads\":[]}]}}]}]}")
     (run-effect 6)
     (click (role button :name "Open Scout"))
     (expect-value (label "Agent") "codex")

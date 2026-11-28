@@ -81,7 +81,7 @@ PeopleDesk := [].{
 					Cancel({ id }) => { ..so_far, invites: so_far.invites.drop_if(|invite| invite.id == id) }
 					AddAgent({ name, answers, approver, .. }) => {
 						person = "asking:${serial.to_str()}"
-						{ ..so_far, people: so_far.people.append({ id: person, name, role: "agent", agent: Bool.True, owner: Bool.False, passkeys: 0, devices: 0 }), agents: so_far.agents.append({ person, answers, paused: Bool.False, approver }) }
+						{ ..so_far, people: so_far.people.append({ id: person, name, role: "agent", agent: Bool.True, owner: Bool.False, passkeys: 0, devices: 0 }), agents: so_far.agents.append({ person, answers, paused: Bool.False, approver, threads: [] }) }
 					}
 					SetAgent({ person, answers, approver }) => { ..so_far, agents: so_far.agents.map(|listed| if (listed.person == person) { ..listed, answers, approver } else listed) }
 					Pause({ person, paused }) => { ..so_far, agents: so_far.agents.map(|listed| if (listed.person == person) { ..listed, paused } else listed) }
@@ -135,7 +135,7 @@ PeopleDesk := [].{
 
 expect {
 	answers = { workspace: "w1", agent: "claude", model: "", instructions: "" }
-	listed = { people: [{ id: "bot", name: "Scout", role: "agent", agent: Bool.True, owner: Bool.False, passkeys: 0, devices: 0 }], invites: [], roles: ["staff", "agent"], agents: [{ person: "bot", answers, paused: Bool.False, approver: "" }] }
+	listed = { people: [{ id: "bot", name: "Scout", role: "agent", agent: Bool.True, owner: Bool.False, passkeys: 0, devices: 0 }], invites: [], roles: ["staff", "agent"], agents: [{ person: "bot", answers, paused: Bool.False, approver: "", threads: [] }] }
 	desk = PeopleDesk.asking(PeopleDesk.asking({ ..PeopleDesk.initial, listed }, 1, AddAgent({ name: "Desk", rooms: [], answers, approver: "staff" })), 2, Pause({ person: "bot", paused: Bool.True }))
 	shown = PeopleDesk.shown(desk)
 	shown.people.map(|person| person.name) == ["Scout", "Desk"]

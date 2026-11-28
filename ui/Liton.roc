@@ -1179,8 +1179,9 @@ Liton := [].{
 
 	## The agent being added, or the page of one: its name and rooms when
 	## added, the workspace and agent it answers from, its model and
-	## instructions, and who approves its replies; and on its page, Pause or
-	## Resume, and Remove, once confirmed.
+	## instructions, and who approves its replies; and on its page, the
+	## threads it answered in, each with Open session, which shows the chat
+	## behind it, Pause or Resume, and Remove.
 	agent_card : State(Ctx, Model.State) -> Elem(Ctx)
 	agent_card = |model| {
 		form = model.signal().map(|state| state.people.agent)
@@ -1219,6 +1220,18 @@ Liton := [].{
 								Html.button("Cancel", [], model.update(|state| { ..state, people: { ..state.people, agent: PeopleDesk.no_agent } })),
 								Html.p_s(form.map(|shown| shown.failed), [Engine.class("help"), Engine.attr("role", "alert"), Engine.test_id("agent-failed")]),
 							],
+						),
+						Engine.each(
+							model.signal().map(|state| PeopleDesk.shown(state.people).agents.find_first(|agent| agent.person == state.people.agent.person).map_ok(|agent| agent.threads) ?? []),
+							|thread| thread.session_id,
+							|row|
+								Html.div(
+									"settings-row",
+									[
+										Html.span_s(row.field(|thread| "A thread in #${thread.room_id}"), [Engine.class("settings-row-title")]),
+										Html.button("Open session", [], model.lift_row().update_by(row.key(), |state, session_id| { ..Model.open(state, Session(session_id)), show_settings: Bool.False })),
+									],
+								),
 						),
 						Engine.when(
 							adding.map(|yes| !yes),
