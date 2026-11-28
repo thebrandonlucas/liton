@@ -19,6 +19,9 @@ in
     setupFile = ./liton.setup.json;
     # Rooms are the box's alone, without the mock's scripted ones.
     extraEnvironment.LITON_MOCK = "off";
+    # The agents added in Settings → People answer from the box's Paseo:
+    # a file, such as an agenix secret's, that sets PASEO_PASSWORD.
+    # environmentFile = config.age.secrets.paseo-password.path;
   };
 
   services.caddy = {

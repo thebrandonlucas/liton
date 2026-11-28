@@ -103,7 +103,7 @@ RoomStore := [].{
 	thread_of : Rooms.Event, Str -> Str
 	thread_of = |event, root|
 		match event {
-			Posted({ place: Reply(reply), .. }) => reply.root
+			Posted({ place: Reply(reply), .. }) | Typing({ place: Reply(reply), .. }) => reply.root
 			Reacted(_) | Edited(_) | Deleted(_) => root
 			_ => ""
 		}
@@ -128,8 +128,8 @@ expect {
 }
 expect {
 	reply = RoomStore.message({ id: "r1", room_id: "general", author: "bo", text: "yes", root: "m1", parent: "m1", created_at: 1_700_000_000_000 }, ["ada"])
-	(reply.place, reply.time, RoomStore.thread_of(Posted(reply), "m1"), RoomStore.thread_of(Reacted({ id: "r1", emoji: "+", by: "ada", added: Bool.True }), "m1"), RoomStore.thread_of(Threaded(Rooms.thread([reply], "m1")), ""))
-		== (Reply({ root: "m1", parent: "m1" }), "2023-11-14T22:13:20.000Z", "m1", "m1", "")
+	(reply.place, reply.time, RoomStore.thread_of(Posted(reply), "m1"), RoomStore.thread_of(Reacted({ id: "r1", emoji: "+", by: "ada", added: Bool.True }), "m1"), RoomStore.thread_of(Threaded(Rooms.thread([reply], "m1")), ""), RoomStore.thread_of(Typing({ member: "scout", place: reply.place }), ""))
+		== (Reply({ root: "m1", parent: "m1" }), "2023-11-14T22:13:20.000Z", "m1", "m1", "", "m1")
 }
 expect {
 	shown = RoomStore.member({ id: "p1", name: "Scout", agent: Bool.True, owner: Bool.False, admin: Bool.True })

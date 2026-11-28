@@ -26,9 +26,14 @@ People := [].{
 	Answers : { workspace : Str, agent : Str, model : Str, instructions : Str }
 
 	## An agent the daemon answers as (`AddAgent`): its person, what it
-	## answers with, whether it is paused, and the role whose people approve
-	## each of its replies before its room sees it ("" for none).
-	Agent : { person : Str, answers : Answers, paused : Bool, approver : Str }
+	## answers with, whether it is paused, the role whose people approve each
+	## of its replies before its room sees it ("" for none), and the threads
+	## it was mentioned in, the latest first.
+	Agent : { person : Str, answers : Answers, paused : Bool, approver : Str, threads : List(Thread) }
+
+	## A thread an agent was mentioned in, of the top-level message `root`
+	## of a room, and the session (chat.v1) that answers there.
+	Thread : { room_id : Str, root : Str, session_id : Str }
 
 	## What happened in the topic `audit`, which operators alone follow: its
 	## place, when, by whom and from which device, what (`person.removed`,

@@ -666,6 +666,23 @@ whether it is paused; and the role whose people approve its replies, ""
 for none. An operator changes these with `SetAgent` and `Pause`, and
 `Remove` takes the agent out of its rooms, as it does a person.
 
+Such an agent is chat routed by mentions. A message that mentions it in a
+room it is a member of goes to the session behind the message's thread,
+the message itself when it is at the top level: the first mention there
+starts one (chat.v1's `Create`) in the agent's workspace, its prompt the
+agent's name and room, its instructions, and the thread so far, each
+message by whom said it; a later one tells the session what was said
+since, steering the turn it works on if one runs (`SendMessage` with
+`while_running: "Steer"`) rather than starting another. The thread shows
+the agent `Typing` meanwhile, and once the turn ends, the agent's last
+message of it is posted there as the agent. A room agent reads its
+project and runs no commands: the daemon denies whatever its session asks
+permission for. It reads those turns while clients poll, at most once a
+second, from the timelines it keeps, so it asks a provider such as Paseo
+nothing a poll of them wouldn't. A paused or removed agent answers no
+more. Each agent's `threads` lists `{"room_id", "root", "session_id"}`,
+the latest first.
+
 ```json
 { "capability": "people.v1", "request": { "AddAgent": { "name": "Scout", "rooms": ["front-desk"], "answers": { "workspace": "main", "agent": "claude", "model": "", "instructions": "You answer the front desk." }, "approver": "" } } }
 { "Ok": { "Added": { "person": "5f1c0a7e2b9d4c13" } } }

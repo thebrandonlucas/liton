@@ -2,7 +2,7 @@
 // answers as in a box's rooms, against a daemon on a free port with a fresh
 // database that requires pairing, the mock's agents answering: an operator
 // adds one into a room, where it is a member at once, and pauses, sets and
-// removes it.
+// removes it; a mention of it gets its session's answer in the thread.
 import { execFile, spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -93,19 +93,67 @@ try {
     const [members] = await polled(staff, ["rooms.v1", "members/front-desk"]);
     assert.deepEqual(members.at(-1).Members.find((member) => member.id === scout)?.kind, { Agent: {} });
     const [listed] = await polled(owner, ["people.v1", "people"]);
-    assert.deepEqual(listed.at(-1).People.agents, [{ person: scout, answers, paused: false, approver: "" }]);
+    assert.deepEqual(listed.at(-1).People.agents, [{ person: scout, answers, paused: false, approver: "", threads: [] }]);
     assert.equal(listed.at(-1).People.people.find((person) => person.id === scout).role, "agent");
   });
   await step("an operator sets what it answers with and who approves it, and pauses it", async () => {
     assert.deepEqual(await people(owner, { SetAgent: { person: scout, answers: { ...answers, agent: "codex" }, approver: "staff" } }), { Ok: "Accepted" });
     assert.deepEqual(await people(owner, { Pause: { person: scout, paused: true } }), { Ok: "Accepted" });
     const [listed] = await polled(owner, ["people.v1", "people"]);
-    assert.deepEqual(listed.at(-1).People.agents, [{ person: scout, answers: { ...answers, agent: "codex" }, paused: true, approver: "staff" }]);
+    assert.deepEqual(listed.at(-1).People.agents, [{ person: scout, answers: { ...answers, agent: "codex" }, paused: true, approver: "staff", threads: [] }]);
     assert.deepEqual(await people(owner, { Pause: { person: scout, paused: false } }), { Ok: "Accepted" });
     assert.deepEqual(await people(owner, { SetAgent: { person: scout, answers, approver: "" } }), { Ok: "Accepted" });
   });
-  await step("removing the agent takes it out of its rooms and its listing", async () => {
+  const thread = async (token, root) => (await polled(token, ["rooms.v1", `thread/front-desk/${root}`]))[0].map((e) => e.RoomEntry?.event);
+  // The replies the thread holds once one by the agent comes, within 20 s.
+  const answered = async (root, count = 1) => {
+    for (const begin = Date.now(); ; await new Promise((r) => setTimeout(r, 300))) {
+      const replies = (await thread(staff, root)).flatMap((event) => (event?.Posted ? [event.Posted] : []));
+      if (replies.filter((reply) => reply.author === scout).length >= count) return replies;
+      if (Date.now() - begin > 20000) throw new Error(`no answer from Scout after 20 s: ${JSON.stringify(replies)}`);
+    }
+  };
+  const mention = async (text, place = "TopLevel") => (await call(staff, "rooms.v1", { Send: { room_id: "front-desk", text, place, mentions: [scout] } })).Ok.Sent.message_id;
+  let root;
+  await step("mentioning the agent shows it typing in the mention's thread, then its session's answer there, its permission requests denied", async () => {
+    root = await mention("@Scout where is the invoice?");
+    assert.deepEqual((await thread(staff, root)).find((event) => event?.Typing)?.Typing, { member: scout, place: { Reply: { root, parent: root } } });
+    const replies = await answered(root);
+    assert.deepEqual(replies.map((reply) => [reply.author, reply.text]), [[scout, "Okay, I left src/Main.roc alone."]]);
+    const sessions = (await call(owner, "chat.v1", "ListSessions")).Ok.Sessions.filter((session) => session.title === "Scout in #Front desk");
+    assert.equal(sessions.length, 1);
+    const [listed] = await polled(owner, ["people.v1", "people"]);
+    assert.deepEqual(listed.at(-1).People.agents[0].threads, [{ room_id: "front-desk", root, session_id: sessions[0].id }]);
+    const [timeline] = await polled(owner, ["chat.v1", `timeline/${sessions[0].id}`]);
+    const prompt = timeline.find((e) => e.Entry?.event.UserMessage).Entry.event.UserMessage.text;
+    assert.match(prompt, /^Scout in #Front desk\n\nYou answer the front desk\.\n\n[^]*The thread so far:\nDana: @Scout where is the invoice\?$/);
+  });
+  await step("a mention later in the thread goes to the same session, and one while it works steers the turn rather than starting another", async () => {
+    await mention("@Scout and the receipt?", { Reply: { root, parent: root } });
+    await mention("@Scout the one from Monday", { Reply: { root, parent: root } });
+    const replies = await answered(root, 2);
+    await new Promise((r) => setTimeout(r, 6000));
+    const after = (await thread(staff, root)).flatMap((event) => (event?.Posted && event.Posted.author === scout ? [event.Posted.text] : []));
+    assert.equal(after.length, 2, JSON.stringify(after));
+    assert.ok(replies);
+    assert.equal((await call(owner, "chat.v1", "ListSessions")).Ok.Sessions.filter((session) => session.title === "Scout in #Front desk").length, 1);
+  });
+  await step("a paused agent answers no mention, and answers again once resumed", async () => {
+    assert.deepEqual(await people(owner, { Pause: { person: scout, paused: true } }), { Ok: "Accepted" });
+    const quiet = await mention("@Scout are you there?");
+    await new Promise((r) => setTimeout(r, 7000));
+    assert.deepEqual((await thread(staff, quiet)).filter((event) => event?.Typing || event?.Posted), []);
+    assert.deepEqual(await people(owner, { Pause: { person: scout, paused: false } }), { Ok: "Accepted" });
+    await answered(await mention("@Scout now?"));
+  });
+  await step("removing the agent while it works posts no answer", async () => {
+    const asked = await mention("@Scout one more?");
     assert.deepEqual(await people(owner, { Remove: { person: scout } }), { Ok: "Accepted" });
+    await new Promise((r) => setTimeout(r, 7000));
+    await polled(staff, ["rooms.v1", "members/front-desk"]);
+    assert.deepEqual((await thread(staff, asked)).filter((event) => event?.Posted), []);
+  });
+  await step("removing the agent takes it out of its rooms and its listing", async () => {
     const [members, listed] = await polled(owner, ["rooms.v1", "members/front-desk"], ["people.v1", "people"]);
     assert.equal(members.at(-1).Members.some((member) => member.id === scout), false);
     assert.deepEqual(listed.at(-1).People.agents, []);

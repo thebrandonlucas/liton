@@ -124,6 +124,7 @@ import transformers.LimitsTransformer
 import transformers.NeedsYou
 import transformers.Transformer
 import Auth
+import RoomAgents
 import RoomStore
 import TicketStore
 import Sha256
@@ -524,11 +525,13 @@ people! = |{ db, roles, access, .. }| {
 	invites = Sqlite.query_many!({ db, query: "SELECT id, name, role, rooms, expires_at, agent, person_id FROM invites WHERE expires_at > :now ORDER BY expires_at;", params: { now: now_ms!() }, limits: Sqlite.default_query_limits })?
 	agents : List({ person_id : Str, workspace : Str, agent : Str, model : Str, instructions : Str, approver : Str, paused : I64 })
 	agents = Sqlite.query_many!({ db, query: "SELECT person_id, workspace, room_agents.agent AS agent, model, instructions, approver, paused FROM room_agents JOIN persons ON persons.id = room_agents.person_id WHERE persons.role != '' ORDER BY room_agents.created_at;", params: {}, limits: Sqlite.default_query_limits })?
+	threads : List({ person_id : Str, room_id : Str, root : Str, session_id : Str })
+	threads = Sqlite.query_many!({ db, query: "SELECT person_id, room_id, root, session_id FROM agent_threads ORDER BY created_at DESC;", params: {}, limits: Sqlite.default_query_limits })?
 	Ok({
 		people: listed.map(|person| { id: person.id, name: person.name, role: person.role, agent: person.agent == 1, owner: person.owner == 1, passkeys: person.passkeys.to_u32_wrap(), devices: person.devices.to_u32_wrap() }),
 		invites: invites.map(|invite| { id: invite.id, name: invite.name, role: invite.role, rooms: Json.parse(invite.rooms) ?? [], expires: Chat.timestamp(invite.expires_at), agent: invite.agent == 1, person: invite.person_id }),
 		roles: (if (access == Operator) ["operator"] else []).concat(roles.map(|role| role.name)),
-		agents: agents.map(|row| { person: row.person_id, answers: { workspace: row.workspace, agent: row.agent, model: row.model, instructions: row.instructions }, paused: row.paused == 1, approver: row.approver }),
+		agents: agents.map(|row| { person: row.person_id, answers: { workspace: row.workspace, agent: row.agent, model: row.model, instructions: row.instructions }, paused: row.paused == 1, approver: row.approver, threads: threads.keep_if(|thread| thread.person_id == row.person_id).map(|thread| { room_id: thread.room_id, root: thread.root, session_id: thread.session_id }) }),
 	})
 }
 
@@ -1555,6 +1558,7 @@ polled_topics! = |context0, request| {
 			}
 			paseo_cycle!(context)?
 			remotes_cycle!(context)?
+			room_agents_cycle!(context)?
 			var $updates = []
 			for wanted in topics {
 				if !allows(context.access, wanted.capability) {
@@ -3032,6 +3036,10 @@ create_tables! = |db| {
 	# The agents the daemon answers as in their rooms, each a person, and
 	# what each answers with (people.v1's `AddAgent`).
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS room_agents (person_id TEXT PRIMARY KEY, workspace TEXT NOT NULL, agent TEXT NOT NULL, model TEXT NOT NULL, instructions TEXT NOT NULL, approver TEXT NOT NULL, paused INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);", params: {} })?
+	# The session behind each thread an agent was mentioned in: when it was
+	# last told what was said there (a message's created_at), whether it
+	# answers, and the entry of its timeline its answer is read after.
+	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS agent_threads (person_id TEXT NOT NULL, room_id TEXT NOT NULL, root TEXT NOT NULL, session_id TEXT NOT NULL, told_at INTEGER NOT NULL, answering INTEGER NOT NULL DEFAULT 1, read_through INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, PRIMARY KEY (person_id, room_id, root));", params: {} })?
 	# The rooms, their members, and what is said in them: a room's id is its
 	# name's, a reply has its thread's root and its parent, and each change
 	# a room's messages topic shows is an entry, with the thread it is in.
@@ -4594,6 +4602,136 @@ room_entry_added! : Sqlite.Transaction, Str, Rooms.Event, Str => Try({}, _)
 room_entry_added! = |transaction, room_id, event, root|
 	transaction.execute!({ query: "INSERT INTO room_entries (room_id, thread, event) VALUES (:room_id, :thread, :event);", params: { room_id, thread: RoomStore.thread_of(event, root), event: Json.to_str(event) } })
 
+## Posts a message in the room `room_id`, a reply in the thread of `root`
+## unless that is "", noting whom it mentions, with its entry and its
+## thread's summary, and answers its id.
+message_posted! : Sqlite.Transaction, Str, { author : Str, text : Str, root : Str, parent : Str, mentioned : List(Str) } => Try(Str, _)
+message_posted! = |transaction, room_id, { author, text: said, root, parent, mentioned }| {
+	now = now_ms!()
+	made : { id : Str }
+	made = transaction.query!({ query: "INSERT INTO messages (id, room_id, author, text, root, parent, created_at) VALUES (lower(hex(randomblob(8))), :room_id, :author, :text, :root, :parent, :now) RETURNING id;", params: { room_id, author, text: said, root, parent, now }, limits: Sqlite.default_query_limits })?
+	for mention in mentioned {
+		transaction.execute!({ query: "INSERT INTO mentions (message_id, person_id) VALUES (:message_id, :person_id);", params: { message_id: made.id, person_id: mention } })?
+	}
+	room_entry_added!(transaction, room_id, Posted(RoomStore.message({ id: made.id, room_id, author, text: said, root, parent, created_at: now }, mentioned)), root)?
+	if root != "" {
+		replies : List(MessageRow)
+		replies = transaction.query_many!({ query: "SELECT id, room_id, author, text, root, parent, created_at FROM messages WHERE room_id = :room_id AND root = :root ORDER BY created_at, rowid;", params: { room_id, root }, limits: Sqlite.default_query_limits })?
+		room_entry_added!(transaction, room_id, Threaded(Rooms.thread(replies.map(|row| RoomStore.message(row, [])), root)), "")?
+	}
+	Ok(made.id)
+}
+
+## An agent added (people.v1's `AddAgent`), as its row and its person's
+## keep it.
+RoomAgent : { person_id : Str, name : Str, workspace : Str, agent : Str, model : Str, instructions : Str, approver : Str }
+
+## How often, at most, polls look at the turns room agents' sessions work
+## on (`room_agents_cycle!`). It reads the timelines the daemon keeps, which
+## Paseo's cycle fetches no more often than it does for a client's poll.
+room_agents_interval_ms : I64
+room_agents_interval_ms = 1_000
+
+## The agents the daemon answers as among `people`, in the room `room_id`:
+## added, neither paused nor removed, and members there.
+room_agents_in! : Sqlite.Db, Str, List(Str) => Try(List(RoomAgent), _)
+room_agents_in! = |db, room_id, people|
+	Sqlite.query_many!({ db, query: "SELECT room_agents.person_id AS person_id, persons.name AS name, workspace, room_agents.agent AS agent, model, instructions, approver FROM room_agents JOIN persons ON persons.id = room_agents.person_id JOIN members ON members.person_id = room_agents.person_id AND members.room_id = :room_id WHERE persons.role != '' AND paused = 0 AND room_agents.person_id IN (SELECT value FROM json_each(:people));", params: { room_id, people: Json.to_str(people) }, limits: Sqlite.default_query_limits })
+
+## Tells each agent among `mentioned` what was said in the thread of `root`
+## of the room `room` since it was last told (`agent_told!`). An agent that
+## can't be told is logged; the message was posted all the same.
+mentions_routed! : Context, RoomStore.Kept, Str, List(Str) => Try({}, _)
+mentions_routed! = |context, room, root, mentioned| {
+	for agent in room_agents_in!(context.db, room.id, mentioned.drop_if(|id| id == context.person))? {
+		match agent_told!(context, room, root, agent) {
+			Ok({}) => {}
+			Err(err) => logged!("liton: ${agent.name} wasn't told of its mention in ${room.id}: ${Str.inspect(err)}")
+		}
+	}
+	Ok({})
+}
+
+## Tells `agent` what was said in the thread of `root` of the room `room`
+## since it was last told, by whom: the thread's session's first prompt,
+## which starts it in the agent's workspace, or a message to it, which
+## steers the turn it works on, if one runs. The room shows the agent
+## typing there until it answers (`room_agents_cycle!`); a session that
+## can't start or be told answers why at once.
+agent_told! : Context, RoomStore.Kept, Str, RoomAgent => Try({}, _)
+agent_told! = |context, room, root, agent| {
+	db = context.db
+	threads : List({ session_id : Str, told_at : I64, answering : I64 })
+	threads = Sqlite.query_many!({ db, query: "SELECT session_id, told_at, answering FROM agent_threads WHERE person_id = :person AND room_id = :room_id AND root = :root;", params: { person: agent.person_id, room_id: room.id, root }, limits: Sqlite.default_query_limits })?
+	told_at = threads.first().map_ok(|thread| thread.told_at) ?? 0
+	said : List({ name : Str, text : Str, created_at : I64 })
+	said = Sqlite.query_many!({ db, query: "SELECT coalesce(persons.name, messages.author) AS name, text, messages.created_at AS created_at FROM messages LEFT JOIN persons ON persons.id = messages.author WHERE room_id = :room_id AND (messages.id = :root OR root = :root) AND deleted_at = 0 AND messages.created_at > :told_at AND author != :person ORDER BY messages.created_at, messages.rowid;", params: { room_id: room.id, root, told_at, person: agent.person_id }, limits: Sqlite.default_query_limits })?
+	prompt = |first| RoomAgents.prompt({ name: agent.name, room: room.name, instructions: agent.instructions, said: said.map(|row| { name: row.name, text: row.text }), first })
+	told = said.last().map_ok(|row| row.created_at) ?? told_at
+	answer =
+		match threads {
+			[] => chat_call!(context, Err(Missing), Create({ place: Workspace(agent.workspace), agent: agent.agent, model: if (agent.model == "") Err(Missing) else Ok(agent.model), mode: Err(Missing), thinking: Err(Missing), prompt: prompt(Bool.True) }))?
+			[thread, ..] => {
+				last = visible!(db, thread.session_id, 0)?.last().map_ok(|entry| entry.sequence.to_i64_wrap()) ?? 0
+				sent = chat_call!(context, Err(Missing), SendMessage({ session_id: thread.session_id, text: prompt(Bool.False), while_running: if (thread.answering == 1) Ok(Steer) else Err(Missing), attachments: Err(Missing) }))?
+				if sent == Ok(Accepted) {
+					Sqlite.execute!({ db, query: "UPDATE agent_threads SET told_at = :told, read_through = CASE WHEN answering = 1 THEN read_through ELSE max(read_through, :last) END, answering = 1 WHERE person_id = :person AND room_id = :room_id AND root = :root;", params: { told, last, person: agent.person_id, room_id: room.id, root } })?
+				}
+				sent
+			}
+		}
+	transaction = Sqlite.begin!(db, Immediate)?
+	match answer {
+		Ok(Started({ session_id })) => {
+			transaction.execute!({ query: "INSERT INTO agent_threads (person_id, room_id, root, session_id, told_at, created_at) VALUES (:person, :room_id, :root, :session_id, :told, :now);", params: { person: agent.person_id, room_id: room.id, root, session_id, told, now: now_ms!() } })?
+			room_entry_added!(transaction, room.id, Typing({ member: agent.person_id, place: Reply({ root, parent: root }) }), root)?
+		}
+		Ok(Accepted) => room_entry_added!(transaction, room.id, Typing({ member: agent.person_id, place: Reply({ root, parent: root }) }), root)?
+		Ok(Rejected(why)) | Err({ message: why, .. }) => message_posted!(transaction, room.id, { author: agent.person_id, text: RoomAgents.reply({ answer: "", failed: why }), root, parent: root, mentioned: [] }).map_ok(|_| {})?
+		Ok(_) => {}
+	}
+	transaction.commit!()
+}
+
+## Posts, as each room agent, in its thread, the answer of each turn of its
+## sessions that ended, unless the agent was paused or removed meanwhile,
+## and denies what they ask permission for: a room agent runs no commands.
+## At most every `room_agents_interval_ms`, while one answers.
+room_agents_cycle! : Context => Try({}, _)
+room_agents_cycle! = |context| {
+	db = context.db
+	answering : List({ person_id : Str, room_id : Str, root : Str, session_id : Str, read_through : I64 })
+	answering = Sqlite.query_many!({ db, query: "SELECT person_id, room_id, root, session_id, read_through FROM agent_threads WHERE answering = 1;", params: {}, limits: Sqlite.default_query_limits })?
+	if answering.is_empty() {
+		return Ok({})
+	}
+	if recently_checked!(db, "room_agents", room_agents_interval_ms)? {
+		return Ok({})
+	}
+	for thread in answering {
+		timeline = timelines!(context, [{ session_id: thread.session_id, after: thread.read_through.to_u64_wrap() }])?.first().map_ok(|shown| shown.entries) ?? []
+		match RoomAgents.turn(timeline) {
+			Working => {}
+			Asking(pending) =>
+				for { request_id, choice } in pending {
+					_ = chat_call!(context, Err(Missing), AnswerPermission({ session_id: thread.session_id, request_id, allowed: Bool.False, choice }))?
+				}
+			Ended({ through, answer, failed }) => {
+				transaction = Sqlite.begin!(db, Immediate)?
+				claimed : List({ person_id : Str })
+				claimed = transaction.query_many!({ query: "UPDATE agent_threads SET answering = 0, read_through = :through WHERE person_id = :person AND room_id = :room_id AND root = :root AND answering = 1 AND read_through = :read_through RETURNING person_id;", params: { through: through.to_i64_wrap(), person: thread.person_id, room_id: thread.room_id, root: thread.root, read_through: thread.read_through }, limits: Sqlite.default_query_limits })?
+				active : List({ person_id : Str })
+				active = transaction.query_many!({ query: "SELECT room_agents.person_id AS person_id FROM room_agents JOIN persons ON persons.id = room_agents.person_id JOIN members ON members.person_id = room_agents.person_id AND members.room_id = :room_id WHERE room_agents.person_id = :person AND persons.role != '' AND paused = 0;", params: { person: thread.person_id, room_id: thread.room_id }, limits: Sqlite.default_query_limits })?
+				if !claimed.is_empty() and !active.is_empty() {
+					_ = message_posted!(transaction, thread.room_id, { author: thread.person_id, text: RoomAgents.reply({ answer, failed }), root: thread.root, parent: thread.root, mentioned: [] })?
+				}
+				transaction.commit!()?
+			}
+		}
+	}
+	Ok({})
+}
+
 ## Answers a rooms.v1 request of the room `room`, one the daemon keeps, by
 ## the person asking, unless `RoomStore.refusal` refuses it. Each change and
 ## its entry are written together.
@@ -4624,20 +4762,10 @@ kept_call! = |context, room, asked| {
 				refused("there is no thread ${root} to reply to ${parent} in")
 			} else {
 				transaction = Sqlite.begin!(db, Immediate)?
-				now = now_ms!()
-				made : { id : Str }
-				made = transaction.query!({ query: "INSERT INTO messages (id, room_id, author, text, root, parent, created_at) VALUES (lower(hex(randomblob(8))), :room_id, :author, :text, :root, :parent, :now) RETURNING id;", params: { room_id: room.id, author: person, text: said, root, parent, now }, limits: Sqlite.default_query_limits })?
-				for mention in mentioned {
-					transaction.execute!({ query: "INSERT INTO mentions (message_id, person_id) VALUES (:message_id, :person_id);", params: { message_id: made.id, person_id: mention } })?
-				}
-				room_entry_added!(transaction, room.id, Posted(RoomStore.message({ id: made.id, room_id: room.id, author: person, text: said, root, parent, created_at: now }, mentioned)), root)?
-				if root != "" {
-					replies : List(MessageRow)
-					replies = transaction.query_many!({ query: "SELECT id, room_id, author, text, root, parent, created_at FROM messages WHERE room_id = :room_id AND root = :root ORDER BY created_at, rowid;", params: { room_id: room.id, root }, limits: Sqlite.default_query_limits })?
-					room_entry_added!(transaction, room.id, Threaded(Rooms.thread(replies.map(|row| RoomStore.message(row, [])), root)), "")?
-				}
+				made_id = message_posted!(transaction, room.id, { author: person, text: said, root, parent, mentioned })?
 				transaction.commit!()?
-				Ok(Ok(Sent({ message_id: made.id })))
+				mentions_routed!(context, room, if (root == "") made_id else root, mentioned)?
+				Ok(Ok(Sent({ message_id: made_id })))
 			}
 		}
 		React({ message_id, emoji, .. }) | Unreact({ message_id, emoji, .. }) => {
