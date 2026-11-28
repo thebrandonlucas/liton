@@ -2726,12 +2726,22 @@ derived! = |context, manifest, part| {
 transformer_call! : Context, Manifest.Offered, Transformer.Part, Str => Try(Str, _)
 transformer_call! = |context, manifest, part, body| {
 	inputs = inputs!(context, manifest, part)?
-	answered! = || {
-		stored = transformer_state!(context.db, state_key(context, part))?
-		called = (part.call)(inputs, stored, body, now_ms!())
-		if (state_swapped!(context.db, state_key(context, part), stored, called.state)?) Ok(called.answer) else answered!()
-	}
-	answered!()
+	transformer_answered!(context, part, inputs, body)
+}
+
+# A function of its own, not a closure in `transformer_call!` that calls
+# itself: built with --opt=dev on nightly-2026-11-15-f25da45, that closure
+# crashed the daemon with SIGILL on about half of attention.v1's calls. Not
+# reported upstream yet (roc-issues roc/BUG-040); keep this until a Roc
+# nightly that fixes it is pinned.
+
+## What a transformer answers a call with, given its inputs, asking it again
+## when a request stored another state since its state was read.
+transformer_answered! : Context, Transformer.Part, List(Transformer.Input), Str => Try(Str, _)
+transformer_answered! = |context, part, inputs, body| {
+	stored = transformer_state!(context.db, state_key(context, part))?
+	called = (part.call)(inputs, stored, body, now_ms!())
+	if (state_swapped!(context.db, state_key(context, part), stored, called.state)?) Ok(called.answer) else transformer_answered!(context, part, inputs, body)
 }
 
 ## Whether the offered transformers that guard `capability` let a call of
