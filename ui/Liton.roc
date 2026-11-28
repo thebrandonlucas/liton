@@ -1046,9 +1046,11 @@ Liton := [].{
 	## menu to change, switch off or on, or remove it, a removal asking to be
 	## confirmed; and Add host, opening the dialog.
 	## Settings' People (ui/PeopleDesk.roc): an invite to write, into a role
-	## and the box's rooms, its link once made; the invites not used,
-	## each to cancel; and the people holding a role, each to remove, once
-	## confirmed, as that revokes their devices.
+	## and the box's rooms, its link once made, or an agent to add; the
+	## agent being added or the agent page open (`agent_card`); the invites
+	## not used, each to cancel; and the people holding a role, each to
+	## remove, once confirmed, as that revokes their devices, an agent's to
+	## open.
 	people_section : State(Ctx, Model.State) -> Elem(Ctx)
 	people_section = |model| {
 		desk = model.signal().map(|state| state.people)
@@ -1069,7 +1071,7 @@ Liton := [].{
 									[Engine.class("choices"), Engine.attr("role", "group"), Engine.attr("aria-label", "Role")],
 									[
 										Engine.each(
-											desk.map(|shown| shown.listed.roles),
+											desk.map(PeopleDesk.invite_roles),
 											|role| role,
 											|row| Html.button_s(row.key(), [Html.flag("aria-pressed", row.key().map2(model.signal().lift_row(), |role, state| state.people.form.role == role))], model.lift_row().update_by(row.key(), |state, role| { ..state, people: { ..state.people, form: { ..state.people.form, role } } })),
 										),
@@ -1099,6 +1101,7 @@ Liton := [].{
 							"settings-row",
 							[
 								Html.button("Make the invite link", [Engine.class("primary")], model.update(Model.invite)),
+								Html.button("Add agent", [], model.update(|state| Model.open_agent(state, ""))),
 								Html.p_s(form.map(|shown| shown.failed), [Engine.class("help"), Engine.attr("role", "alert"), Engine.test_id("invite-failed")]),
 							],
 						),
@@ -1109,6 +1112,7 @@ Liton := [].{
 						),
 					],
 				),
+				Engine.when(desk.map(|shown| shown.agent.open), || Liton.agent_card(model), || Engine.text("")),
 				Liton.settings_card(
 					"Invites",
 					[
@@ -1143,7 +1147,12 @@ Liton := [].{
 								Html.div(
 									"settings-row",
 									[
-										Html.div("device-text", [Html.span_s(row.field(|person| person.name), [Engine.class("settings-row-title")]), Html.p_s(row.field(|person| person.role), [Engine.class("help")])]),
+										Html.div("device-text", [Html.span_s(row.field(|person| person.name), [Engine.class("settings-row-title")]), Html.p_s(row.key().map2(model.signal().lift_row(), |id, state| Liton.person_detail(state, id)), [Engine.class("help")])]),
+										Engine.when(
+											row.field(|person| person.agent),
+											|| Html.button_s(row.field(|person| "Open ${person.name}"), [], model.lift_row().update_by(row.key(), Model.open_agent)),
+											|| Engine.text(""),
+										),
 										Engine.when(
 											removing,
 											|| Html.button_s(row.field(|person| "Remove ${person.name} and revoke their devices"), [Engine.class("danger")], model.lift_row().update_by(row.key(), |state, id| Model.ask_people(state, Remove({ person: id })))),
@@ -1152,6 +1161,76 @@ Liton := [].{
 									],
 								)
 							},
+						),
+					],
+				),
+			],
+		)
+	}
+
+	## What People says of a person: their role, and an agent's paused.
+	person_detail : Model.State, Str -> Str
+	person_detail = |state, id| {
+		listed = PeopleDesk.shown(state.people)
+		role = listed.people.find_first(|person| person.id == id).map_ok(|person| person.role) ?? ""
+		paused = listed.agents.any(|agent| agent.person == id and agent.paused)
+		if (paused) "${role} · paused" else role
+	}
+
+	## The agent being added, or the page of one: its name and rooms when
+	## added, the workspace and agent it answers from, its model and
+	## instructions, and who approves its replies; and on its page, Pause or
+	## Resume, and Remove, once confirmed.
+	agent_card : State(Ctx, Model.State) -> Elem(Ctx)
+	agent_card = |model| {
+		form = model.signal().map(|state| state.people.agent)
+		adding = form.map(|shown| shown.person == "")
+		set = |change| model.set_value(|state, text| { ..state, people: { ..state.people, agent: change(state.people.agent, text) } })
+		set_answers = |change| set(|shown, text| { ..shown, answers: change(shown.answers, text) })
+		models = model.signal().map(|state| (state.agents.find_first(|kind| kind.agent == state.people.agent.answers.agent and Model.agent_kinds(state, state.people.agent.answers.workspace).contains(kind.agent)).map_ok(|kind| kind.models ?? []) ?? []).map(|offered| { value: offered.id, label: offered.label }))
+		paused = model.signal().map(|state| PeopleDesk.shown(state.people).agents.any(|agent| agent.person == state.people.agent.person and agent.paused))
+		Html.div(
+			"settings-card-group",
+			[
+				Engine.element("h3", [], [Engine.text_s(form.map(|shown| if (shown.person == "") "Add agent" else shown.name))]),
+				Html.div(
+					"settings-card",
+					[
+						Engine.when(adding, || Html.div("settings-row", [Html.text_input(Engine.const("The agent's name"), "text", form.map(|shown| shown.name), [Engine.attr("placeholder", "Scout")], set(|shown, name| { ..shown, name }))]), || Engine.text("")),
+						Html.div("settings-row", [Engine.text("Workspace"), Dropdown.select(Engine.const("Workspace"), form.map(|shown| shown.answers.workspace), [], Liton.choices(model.signal().map(|state| state.workspaces.workspaces.map(|listed| { value: listed.id, label: listed.name }))), model.set_value(Model.pick_agent_workspace))]),
+						Html.div("settings-row", [Engine.text("Agent"), Dropdown.select(Engine.const("Agent"), form.map(|shown| shown.answers.agent), [], Liton.choices(model.signal().map(|state| Model.agent_kinds(state, state.people.agent.answers.workspace).map(|agent| { value: agent, label: agent }))), set_answers(|answers, agent| { ..answers, agent, model: "" }))]),
+						Html.div("settings-row", [Engine.text("Model"), Dropdown.select(Engine.const("Model"), form.map(|shown| shown.answers.model), [], [Dropdown.option("", "Default")].concat(Liton.choices(models)), set_answers(|answers, chosen| { ..answers, model: chosen }))]),
+						Html.div("settings-row", [Html.textarea(Engine.const("Instructions"), form.map(|shown| shown.answers.instructions), [Engine.attr("rows", "3"), Engine.attr("placeholder", "What it is for, and how it answers")], set_answers(|answers, instructions| { ..answers, instructions }))]),
+						Engine.when(
+							adding,
+							||
+								Engine.each(
+									model.signal().map(|state| state.rooms.keep_if(|room| room.provider == "rooms").map(|room| room.id)),
+									|room_id| room_id,
+									|row| Html.div("settings-row", [Engine.element("label", [Engine.class("toggle")], [Html.checkbox(row.key().map(|room_id| "Answers in #${room_id}"), row.key().map2(model.signal().lift_row(), |room_id, state| state.people.agent.rooms.contains(room_id)), [], model.lift_row().set_value_by(row.key(), |state, room_id, wanted| { ..state, people: { ..state.people, agent: { ..state.people.agent, rooms: if (wanted) state.people.agent.rooms.drop_if(|room| room == room_id).append(room_id) else state.people.agent.rooms.drop_if(|room| room == room_id) } } })), Engine.text_s(row.key().map(|room_id| "#${room_id}"))])]),
+								),
+							|| Engine.text(""),
+						),
+						Html.div("settings-row", [Engine.text("Replies approved by"), Dropdown.select(Engine.const("Replies approved by"), form.map(|shown| shown.approver), [], [Dropdown.option("", "No one")].concat(Liton.choices(model.signal().map(|state| PeopleDesk.invite_roles(state.people).map(|role| { value: role, label: role })))), set(|shown, approver| { ..shown, approver }))]),
+						Html.div(
+							"settings-row",
+							[
+								Html.button_s(adding.map(|yes| if (yes) "Add the agent" else "Save"), [Engine.class("primary")], model.update(Model.submit_agent)),
+								Html.button("Cancel", [], model.update(|state| { ..state, people: { ..state.people, agent: PeopleDesk.no_agent } })),
+								Html.p_s(form.map(|shown| shown.failed), [Engine.class("help"), Engine.attr("role", "alert"), Engine.test_id("agent-failed")]),
+							],
+						),
+						Engine.when(
+							adding.map(|yes| !yes),
+							||
+								Html.div(
+									"settings-row",
+									[
+										Html.button_s(paused.map(|yes| if (yes) "Resume" else "Pause"), [], model.update(|state| Model.ask_people(state, Pause({ person: state.people.agent.person, paused: !PeopleDesk.shown(state.people).agents.any(|agent| agent.person == state.people.agent.person and agent.paused) })))),
+										Html.button("Remove the agent", [Engine.class("danger")], model.update(|state| Model.ask_people({ ..state, people: { ..state.people, agent: PeopleDesk.no_agent } }, Remove({ person: state.people.agent.person })))),
+									],
+								),
+							|| Engine.text(""),
 						),
 					],
 				),

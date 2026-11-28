@@ -2575,7 +2575,8 @@ Model := [].{
 		# The hosts, for Settings' Hosts and the host badges.
 		hosts = if (state.capabilities.contains(Capability.hosts_v1)) [HostList] else []
 		# The people, and the rooms an invite may name, while Settings shows them.
-		people = if (state.capabilities.contains(Capability.people_v1) and state.show_settings and state.settings_page.section == "people") [PeopleList].concat(if (offered(Capability.rooms_v1)) [RoomList] else []) else []
+		# and the workspaces and kinds of agent an agent added answers from.
+		people = if (state.capabilities.contains(Capability.people_v1) and state.show_settings and state.settings_page.section == "people") [PeopleList].concat(if (offered(Capability.rooms_v1)) [RoomList] else []).concat(if (offered(Capability.workspaces_v1)) [WorkspaceList] else []).concat(if (offered(Capability.chat_v1)) [Agents] else []) else []
 		# The accounts' usage while Settings' Usage & limits or the
 		# connection menu shows it, and the limits always, for the meter
 		# beside Settings.
@@ -4249,6 +4250,35 @@ Model := [].{
 		match PeopleDesk.request_of(desk.form) {
 			Err(why) => { ..state, people: { ..desk, form: { ..desk.form, failed: why } } }
 			Ok(request) => Model.ask_people({ ..state, people: { ..desk, form: PeopleDesk.blank, link: "" } }, request)
+		}
+	}
+
+	## Opens the form that adds an agent, its workspace and agent the first
+	## listed, or the page of the agent `person`.
+	open_agent : State, Str -> State
+	open_agent = |state, person| {
+		desk = state.people
+		workspace = state.workspaces.workspaces.first().map_ok(|listed| listed.id) ?? ""
+		fresh = { ..PeopleDesk.no_agent, open: Bool.True, answers: { ..PeopleDesk.no_agent.answers, workspace, agent: Model.agent_kinds(state, workspace).first() ?? "" } }
+		{ ..state, people: { ..desk, agent: if (person == "") fresh else PeopleDesk.agent_page(desk, person) } }
+	}
+
+	## The agent form with its workspace picked, and the first agent its
+	## provider starts.
+	pick_agent_workspace : State, Str -> State
+	pick_agent_workspace = |state, workspace| {
+		form = state.people.agent
+		{ ..state, people: { ..state.people, agent: { ..form, answers: { ..form.answers, workspace, agent: Model.agent_kinds(state, workspace).first() ?? "", model: "" } } } }
+	}
+
+	## Sends the agent form, adding the agent or saving its page, or says why
+	## it can't. Sent, the form closes and the agent shows as asked at once.
+	submit_agent : State -> State
+	submit_agent = |state| {
+		desk = state.people
+		match PeopleDesk.agent_request(desk.agent) {
+			Err(why) => { ..state, people: { ..desk, agent: { ..desk.agent, failed: why } } }
+			Ok(request) => Model.ask_people({ ..state, people: { ..desk, agent: PeopleDesk.no_agent } }, request)
 		}
 	}
 

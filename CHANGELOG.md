@@ -6,6 +6,7 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Added
 
+- Add agents to your box's rooms from Settings → People: **Add agent**, beside the invite, names the agent and picks its rooms and what it answers with: a workspace, the kind of agent, its model and its instructions. It is a member of those rooms at once, shown as an agent, with no link to open. Its page, from **Open** beside it in People, edits what it answers with, and pauses or removes it. people.v1's `AddAgent`, `SetAgent` and `Pause` do the same, and its topic lists the agents added.
 - A chat's context meter turns amber near its session's context limit and red past it, and its popover sets the session's own limit with a slider and compacts it (`/compact`, for Claude and Codex). Near or past a limit, a bar above the composer says so, and past one offers Compact and Start fresh, a new agent of its kind in its workspace, or, past the weekly limit, to raise it; a message the daemon refuses says why in place.
 - Settings → Usage & limits, beside Hosts, shows each account's plan windows, such as its 5-hour and weekly limits, with how much of each is used and when it resets, and Refresh; and sets the weekly limit of each account and the default limit of each session's context, each a slider. The connection menu shows each account's 5-hour and weekly use as bars, and goes there.
 - Limits, each a percent, on how much of its context window a session fills and how much of its weekly quota an account uses (`limits.v1`, with the accounts' usage in `usage.v1`): past one, the daemon refuses new messages to the session, but `/compact`, and new agents on the account, while a turn already running finishes. The Inbox says when a session nears or passed its limit.
@@ -14,6 +15,10 @@ All notable changes to liton are documented in this file. The format is based on
 - Start on a ticket of liton's own sets an agent working on it: the ticket moves to In progress, a worktree of its project's repo is made on a branch named for it, as lit-1-attach-images-and, which links the two, and the agent picked beside Start, the last one started at first, is asked to do the ticket and say when it's done or blocked.
 - A meter beside Settings shows, for the 5-hour window and the week, how much the account nearest its limit has used, a bar that fills up to your limit and turns amber near it and red past it, and opens Usage & limits. A 5-hour limit joins the weekly one there: set either below 100% to keep the rest in reserve, as past it liton refuses new messages and agents on the account.
 - Attach images and text files to a chat message: drop them on the composer, paste a screenshot, or pick them with Attach. Each shows in the composer at once, a thumbnail for an image, with × to take it off, and goes to the agent with the message. Up to 10 MB together; other kinds of file say why they weren't attached.
+
+### Changed
+
+- Settings → People's invite no longer offers the `agent` role: people are invited, agents added. `liton invite --role agent` and `examples/room-agent/agent.mjs` still bring an agent that runs itself.
 
 ### Fixed
 
