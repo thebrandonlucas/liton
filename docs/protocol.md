@@ -646,12 +646,32 @@ open, else by its admins and operators, who add its members with people.v1's
 such as "you aren't a member of this room: ask one of its admins to add you".
 The box's people are people.v1's: its topic `people` lists them, each
 `{"id", "name", "role", "agent", "owner", "passkeys", "devices"}`, with the
-invites not used and the roles whoever asks may invite into, and its
+invites not used, the roles whoever asks may invite into and the agents
+added, and its
 requests invite (`Invite`, `Relink`), remove (`Remove`), rename (`Rename`),
 cancel an invite (`Cancel`), make a room (`CreateRoom`) and add or take a
 person out of one (`AddMember`, `RemoveMember`). Its topic `audit`, which
 operators alone follow, is the latest 200 changes to people, passkeys,
 devices, invites, rooms and their members, who made each and when.
+
+An agent the daemon answers as is added, not invited: an operator's
+`AddAgent` makes a person holding the role `agent`, a member of its rooms
+at once, with no device or link, and answers `{"Added": {"person"}}`. The
+topic `people` lists each such agent under `agents`, `{"person",
+"answers", "paused", "approver"}`: what it answers with, `{"workspace",
+"agent", "model", "instructions"}`, the workspace (workspaces.v1) whose
+provider runs its sessions, the kind of agent (chat.v1's `agents`), its
+model, "" for the agent's default, and what each session starts with;
+whether it is paused; and the role whose people approve its replies, ""
+for none. An operator changes these with `SetAgent` and `Pause`, and
+`Remove` takes the agent out of its rooms, as it does a person.
+
+```json
+{ "capability": "people.v1", "request": { "AddAgent": { "name": "Scout", "rooms": ["front-desk"], "answers": { "workspace": "main", "agent": "claude", "model": "", "instructions": "You answer the front desk." }, "approver": "" } } }
+{ "Ok": { "Added": { "person": "5f1c0a7e2b9d4c13" } } }
+{ "capability": "people.v1", "request": { "Pause": { "person": "5f1c0a7e2b9d4c13", "paused": true } } }
+{ "Ok": "Accepted" }
+```
 
 ### Tickets
 
