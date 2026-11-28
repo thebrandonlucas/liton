@@ -1,6 +1,8 @@
 ## attention.v1 as a transformer: an item for each of chat.v1's sessions,
 ## from its timeline, ranked (see Attention), warned when limits.v1, if
-## offered, says it nears or passed its context limit. Its state (`Kept`) is the
+## offered, says it nears or passed its context limit, and needing you
+## while rooms.v1, if offered, holds a reply of its session for you to
+## approve. Its state (`Kept`) is the
 ## settles and snoozes that still hold, the sessions seen, and when it saw
 ## each session change whose provider doesn't say.
 import cap.Attention
@@ -18,7 +20,7 @@ AttentionTransformer := [].{
 		name: "Attention",
 		offers: { capability: Capability.attention_v1, patterns: ["items"] },
 		uses: [{ capability: "chat.v1", topic: "sessions" }],
-		follows: |inputs| sessions(inputs).map(|session| { capability: "chat.v1", topic: "timeline/${session.id}" }).append({ capability: "limits.v1", topic: "status" }),
+		follows: |inputs| sessions(inputs).map(|session| { capability: "chat.v1", topic: "timeline/${session.id}" }).append({ capability: "limits.v1", topic: "status" }).append({ capability: "rooms.v1", topic: "held" }),
 		derive: |inputs, stored, now| {
 			{ kept, items } = attended(inputs, stored, now)
 			{ state: Json.to_str(kept), topics: [{ topic: "items", events: [Items(items)] }] }
@@ -71,7 +73,14 @@ attended = |inputs, stored, now| {
 			Ok(Limits(status)) => Attention.warned(shown, status)
 			_ => shown
 		}
-	listed = sessions(inputs).map(|session| warned(Attention.item(session, timeline(session.id))))
+	held = inputs.join_map(|input| input.events).join_map(
+		|event|
+			match event {
+				Held(replies) => replies
+				_ => []
+			},
+	)
+	listed = sessions(inputs).map(|session| Attention.with_held(warned(Attention.item(session, timeline(session.id))), held))
 	decoded : Try(AttentionTransformer.Kept, _)
 	decoded = Json.parse(stored)
 	asides_only : Try(List(Attention.Aside), _)
@@ -121,7 +130,16 @@ fixture = [
 called : Str, Str -> { state : Str, answer : Str }
 called = |stored, request| (AttentionTransformer.part.call)(fixture, stored, "{\"capability\":\"attention.v1\",\"request\":${request}}", 0)
 
-expect (AttentionTransformer.part.follows)(fixture) == [{ capability: "chat.v1", topic: "timeline/s1" }, { capability: "chat.v1", topic: "timeline/s2" }, { capability: "limits.v1", topic: "status" }]
+expect (AttentionTransformer.part.follows)(fixture) == [{ capability: "chat.v1", topic: "timeline/s1" }, { capability: "chat.v1", topic: "timeline/s2" }, { capability: "limits.v1", topic: "status" }, { capability: "rooms.v1", topic: "held" }]
+
+# A session's reply held for approval makes its item need you.
+expect {
+	held = { id: "h1", room_id: "front-desk", root: "m1", asked: "", agent: "scout", session_id: "s2", text: "In the drawer.", time: "" }
+	match (AttentionTransformer.part.derive)(fixture.append({ capability: "rooms.v1", topic: "held", events: [Held([held])] }), "", 0).topics {
+		[{ topic: "items", events: [Items([first, second])] }] => first.held == Err(Missing) and second.held == Ok([held]) and second.state == NeedsYou
+		_ => Bool.False
+	}
+}
 
 # A session past its context limit is warned, as limits.v1 tells.
 expect {

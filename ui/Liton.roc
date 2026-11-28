@@ -2503,6 +2503,11 @@ Liton := [].{
 													|| Html.div_attrs([apart], [Liton.permission_card(model, id.map(|session_id| "inbox/${session_id}/permission"), permission.map(|asked| asked ?? Liton.no_permission), title)]),
 													|| Engine.text(""),
 												),
+												Engine.when(
+													shown_item.map2(model.signal(), |item, state| !Model.held_shown(state, item).is_empty()),
+													|| Html.div_attrs([apart], [Liton.held_card(model, shown_item.map2(model.signal(), |item, state| Model.held_shown(state, item).first() ?? Liton.no_held))]),
+													|| Engine.text(""),
+												),
 												Html.span_s(id.map2(model.signal(), |session_id, state| Str.join_with(Model.unconfirmed(state, session_id).keep_oks(Liton.answering), " ")), [Engine.class("sent-status"), Engine.test_id("answer-status")]),
 											],
 										),
@@ -2543,6 +2548,30 @@ Liton := [].{
 				),
 			],
 		)
+
+	## A reply an agent's session wrote in a room, held for approval: what
+	## it answers, the reply, to edit, and Approve, which posts it as edited,
+	## or Drop, each hiding it at once.
+	held_card : State(ctx, Model.State), Signal(ctx, Rooms.Held) -> Elem(ctx)
+	held_card = |model, held|
+		Html.div_attrs(
+			[Engine.class("permission held-reply"), Engine.attr("data-part", "held")],
+			[
+				Html.p_s(held.map(|reply| "Its reply in #${reply.room_id} to \"${reply.asked}\" waits for your approval."), [Engine.class("help")]),
+				Html.textarea(Engine.const("Reply to approve"), held.map2(model.signal(), |reply, state| if (Model.draft(state, "held/${reply.id}") == "") reply.text else Model.draft(state, "held/${reply.id}")), [Engine.attr("rows", "3")], model.set_value_by(held.map(|reply| "held/${reply.id}"), Model.set_draft)),
+				Html.div(
+					"permission-actions",
+					[
+						Html.button("Approve", [Engine.class("primary")], model.update_by(held, Model.approve_held)),
+						Html.button("Drop", [], model.update_by(held, |state, reply| Model.ask_rooms(state, Drop({ held_id: reply.id })))),
+					],
+				),
+			],
+		)
+
+	## No held reply, while none shows.
+	no_held : Rooms.Held
+	no_held = { id: "", room_id: "", root: "", asked: "", agent: "", session_id: "", text: "", time: "" }
 
 	## How long ago, as `Model.ago` says it, as a row's right side does.
 	ago_text : Str -> Str

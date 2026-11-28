@@ -5793,7 +5793,29 @@ Model := [].{
 			Send({ room_id, .. }) => room_id
 			React({ room_id, .. }) | Unreact({ room_id, .. }) => room_id
 			Join({ room_id }) | Leave({ room_id }) => room_id
+			Approve(_) | Drop(_) => ""
 		}
+
+	## The replies of an Inbox item's session held for approval, but those
+	## approved or dropped meanwhile, which go at once.
+	held_shown : State, Attention.Item -> List(Rooms.Held)
+	held_shown = |state, item| {
+		decided = state.room_asks.keep_oks(
+			|asked|
+				match asked.request {
+					Approve({ held_id, .. }) | Drop({ held_id }) => Ok(held_id)
+					_ => Err(Undecided)
+				},
+		)
+		(item.held ?? []).drop_if(|held| decided.contains(held.id))
+	}
+
+	## Approves a held reply as its draft says, if edited, or as written.
+	approve_held : State, Rooms.Held -> State
+	approve_held = |state, held| {
+		rewritten = Model.draft(state, "held/${held.id}")
+		Model.ask_rooms(state, Approve({ held_id: held.id, text: if (rewritten.trim() == "") held.text else rewritten }))
+	}
 
 	## Without the messages sent that a log has posted.
 	posted_sent : State -> State

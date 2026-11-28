@@ -153,10 +153,39 @@ try {
     await polled(staff, ["rooms.v1", "members/front-desk"]);
     assert.deepEqual((await thread(staff, asked)).filter((event) => event?.Posted), []);
   });
+  await step("an agent whose replies staff approve shows nothing in the room until one approves, edited, from their Inbox, or drops it", async () => {
+    const desk = (await people(owner, { AddAgent: { name: "Desk", rooms: ["front-desk"], answers, approver: "staff" } })).Ok.Added.person;
+    const ask = async (text) => (await call(staff, "rooms.v1", { Send: { room_id: "front-desk", text, place: "TopLevel", mentions: [desk] } })).Ok.Sent.message_id;
+    // The reply its session holds for approval, as the staff's Inbox shows it, within 20 s.
+    const waiting = async () => {
+      for (const begin = Date.now(); ; await new Promise((r) => setTimeout(r, 300))) {
+        const [items] = await polled(staff, ["attention.v1", "items"]);
+        const held = items.at(-1).Items.flatMap((item) => item.held ?? []);
+        if (held.length) return held[0];
+        if (Date.now() - begin > 20000) throw new Error("no reply held after 20 s");
+      }
+    };
+    const asked = await ask("@Desk is the shop open on Sunday?");
+    const held = await waiting();
+    assert.deepEqual([held.room_id, held.root, held.asked, held.agent, held.text], ["front-desk", asked, "@Desk is the shop open on Sunday?", desk, "Okay, I left src/Main.roc alone."]);
+    assert.deepEqual((await thread(staff, asked)).filter((event) => event?.Typing || event?.Posted), []);
+    assert.deepEqual(await call(staff, "rooms.v1", { Approve: { held_id: held.id, text: " " } }), { Ok: { Rejected: "a reply says something" } });
+    assert.deepEqual(await call(staff, "rooms.v1", { Approve: { held_id: held.id, text: "Yes, from 10 to 4." } }), { Ok: "Accepted" });
+    assert.deepEqual((await thread(staff, asked)).flatMap((event) => (event?.Posted ? [[event.Posted.author, event.Posted.text]] : [])), [[desk, "Yes, from 10 to 4."]]);
+    assert.deepEqual(await call(staff, "rooms.v1", { Drop: { held_id: held.id } }), { Ok: { Rejected: `there is no held reply ${held.id}` } });
+    const dropped = await ask("@Desk and on Monday?");
+    const again = await waiting();
+    assert.deepEqual(await call(staff, "rooms.v1", { Drop: { held_id: again.id } }), { Ok: "Accepted" });
+    assert.deepEqual((await thread(staff, dropped)).filter((event) => event?.Posted), []);
+    const [items] = await polled(staff, ["attention.v1", "items"]);
+    assert.deepEqual(items.at(-1).Items.flatMap((item) => item.held ?? []), []);
+    const [audit] = await polled(owner, ["people.v1", "audit"]);
+    assert.deepEqual(audit.at(-1).Audit.filter((entry) => entry.action.startsWith("reply.")).map((entry) => [entry.action, entry.person]), [["reply.approved", "Dana"], ["reply.dropped", "Dana"]]);
+  });
   await step("removing the agent takes it out of its rooms and its listing", async () => {
     const [members, listed] = await polled(owner, ["rooms.v1", "members/front-desk"], ["people.v1", "people"]);
     assert.equal(members.at(-1).Members.some((member) => member.id === scout), false);
-    assert.deepEqual(listed.at(-1).People.agents, []);
+    assert.equal(listed.at(-1).People.agents.some((agent) => agent.person === scout), false);
     assert.deepEqual(await people(owner, { Pause: { person: scout, paused: true } }), { Ok: { Rejected: `there is no agent ${scout}` } });
   });
 } catch (error) {

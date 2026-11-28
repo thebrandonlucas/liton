@@ -319,7 +319,10 @@ then the rest by when they last changed, the latest first. An item is
 message; `updated` when the session last changed, as
 `2026-01-01T09:00:00.000Z`, as its provider tells or else as the daemon saw
 it; and `unread` whether it changed since it was seen, unless its agent is
-working. `{"Seen": [{"session_id", "through"}]}` marks each session seen as
+working. Where rooms.v1 holds replies of the session's agent for the person
+asking to approve, its `held` lists them, as rooms.v1's topic `held` does,
+and it needs them; it leaves `held` out otherwise.
+`{"Seen": [{"session_id", "through"}]}` marks each session seen as
 its item was `updated` (a client sends it when the user opens one); through
 `""`, it is unread again. Sessions it doesn't list are ignored. `Settle` and
 `Snooze` take the item's `signature` and set it aside until that changes.
@@ -396,6 +399,7 @@ events when nothing changed:
 | `rooms.v1` | `members/<room_id>` | snapshot | `{"Members": [Member]}` |
 | `rooms.v1` | `messages/<room_id>` | append-only | `{"RoomEntry": {"sequence", "event"}}`: the room's top level and its threads' summaries |
 | `rooms.v1` | `thread/<room_id>/<root>` | append-only | `{"RoomEntry": {"sequence", "event"}}`: a thread's replies |
+| `rooms.v1` | `held` | snapshot | `{"Held": [Held]}`: the agents' replies held for the person asking to approve (see Rooms) |
 | `rooms.v1` | `inbox` | append-only | `{"RoomEntry": {"sequence", "event"}}`: the messages, by others, that mention the person asking, in the rooms they are a member of, each `Posted` |
 | `tickets.v1` | `list` | snapshot | `{"Tickets": {"sources", "tickets"}}` |
 | `tickets.v1` | `ticket/<ticket_id>` | snapshot | `{"Ticket": {"summary", "body", "comments"}}` |
@@ -682,6 +686,16 @@ second, from the timelines it keeps, so it asks a provider such as Paseo
 nothing a poll of them wouldn't. A paused or removed agent answers no
 more. Each agent's `threads` lists `{"room_id", "root", "session_id"}`,
 the latest first.
+
+An agent with an `approver` holds its replies until a person of that role,
+or an operator, decides: the room sees nothing of the turn meanwhile, not
+even its typing. rooms.v1's topic `held` lists the replies held for the
+person asking, each `{"id", "room_id", "root", "asked", "agent",
+"session_id", "text", "time"}`, `asked` the text of the thread's first
+message; attention.v1's item of the session shows them too. `{"Approve":
+{"held_id", "text"}}` posts one in its thread as its agent, as `text`
+says, edited or not, and `{"Drop": {"held_id"}}` throws it away, each
+answering `Accepted` or `Rejected` with why, and noted in the audit.
 
 ```json
 { "capability": "people.v1", "request": { "AddAgent": { "name": "Scout", "rooms": ["front-desk"], "answers": { "workspace": "main", "agent": "claude", "model": "", "instructions": "You answer the front desk." }, "approver": "" } } }
