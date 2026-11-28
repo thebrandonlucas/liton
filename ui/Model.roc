@@ -2737,8 +2737,8 @@ Model := [].{
 			(RoomMembers(room_id), Members(members)) => { ..state, room_members: state.room_members.drop_if(|known| known.room_id == room_id).append({ room_id, members }) }
 			(RoomMessages(room_id), RoomEntry(entry)) => Model.logged(state, room_id, "", [entry])
 			(RoomThread({ room_id, root }), RoomEntry(entry)) => Model.logged(state, room_id, root, [entry])
-			(_, Listed(workspaces)) => Model.relisted({ ..state, listed: { ..state.listed, workspaces } })
-			(_, Agents(listed)) => { ..state, agents: listed }
+			(_, Listed(workspaces)) => Model.agent_defaults(Model.relisted({ ..state, listed: { ..state.listed, workspaces } }))
+			(_, Agents(listed)) => Model.agent_defaults({ ..state, agents: listed })
 			(_, Tickets(listing)) => { ..state, tickets: TicketDesk.received(state.tickets, Listing(listing)) }
 			(_, Ticket(ticket)) => { ..state, tickets: TicketDesk.received(state.tickets, Opened(ticket)) }
 			(_, Links(links)) => { ..state, tickets: TicketDesk.received(state.tickets, Links(links)) }
@@ -4265,6 +4265,24 @@ Model := [].{
 
 	## The agent form with its workspace picked, and the first agent its
 	## provider starts.
+
+	## The agent form, while it adds an agent, with its workspace and agent
+	## the first listed where it has none listed yet: the listings may
+	## arrive after the form opens, and a dropdown only says what it shows.
+	agent_defaults : State -> State
+	agent_defaults = |state| {
+		form = state.people.agent
+		if !form.open or form.person != "" {
+			state
+		} else {
+			listed = state.workspaces.workspaces.map(|workspace| workspace.id)
+			workspace = if (listed.contains(form.answers.workspace)) form.answers.workspace else listed.first() ?? ""
+			kinds = Model.agent_kinds(state, workspace)
+			agent = if (kinds.contains(form.answers.agent)) form.answers.agent else kinds.first() ?? ""
+			model = if (agent == form.answers.agent) form.answers.model else ""
+			if (workspace == form.answers.workspace and agent == form.answers.agent) state else { ..state, people: { ..state.people, agent: { ..form, answers: { ..form.answers, workspace, agent, model } } } }
+		}
+	}
 	pick_agent_workspace : State, Str -> State
 	pick_agent_workspace = |state, workspace| {
 		form = state.people.agent
