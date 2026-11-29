@@ -1,6 +1,14 @@
 // An agent in the box's rooms, for an agent written in any language: it
 // joins once with an invite and then speaks with the token that gives it.
 //
+// An agent the daemon answers as needs none of this: add it in Settings →
+// People (Add agent), and each mention of it gets an answer from a chat
+// session of its own, in a workspace the daemon reaches, posted in the
+// thread. Run a script like this one instead when the agent is a program
+// of yours rather than a chat session, such as a bot that looks things up
+// in another system or answers on a schedule, or when it runs on a machine
+// the daemon can't reach, with a token that you revoke by removing it.
+//
 //   node agent.mjs join <invite link> <file>
 //     redeems the invite (an operator's or admin's
 //     `liton invite --role agent --rooms dispatch dispatch-bot`) for a token

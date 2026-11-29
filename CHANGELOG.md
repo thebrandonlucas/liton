@@ -6,6 +6,9 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Added
 
+- Mention an agent added in Settings → People in a room, and it answers in the thread: each thread has a session of its own in the agent's workspace, told the room's name, who said what in the thread and the agent's instructions, and the room shows the agent typing until its answer is posted. A mention while it works joins the turn under way. A room agent reads its project and runs no commands, as liton denies what its session asks permission for. Open session, beside each thread on the agent's page, shows the chat behind it; a paused or removed agent answers no more.
+- An agent added in Settings → People can have its replies approved first: pick who approves them, a role or operators, on its page. Its answer then waits, the room seeing nothing of it, in the Inbox of the people of that role, where they approve it as written or edited, or drop it. rooms.v1 lists the replies held (`held`) and decides them (`Approve`, `Drop`), and attention.v1 shows them on their session's item. The example Kai box's staff get an Inbox for this.
+- Add agents to your box's rooms from Settings → People: **Add agent**, beside the invite, names the agent and picks its rooms and what it answers with: a workspace, the kind of agent, its model and its instructions. It is a member of those rooms at once, shown as an agent, with no link to open. Its page, from **Open** beside it in People, edits what it answers with, and pauses or removes it. people.v1's `AddAgent`, `SetAgent` and `Pause` do the same, and its topic lists the agents added.
 - A chat's context meter turns amber near its session's context limit and red past it, and its popover sets the session's own limit with a slider and compacts it (`/compact`, for Claude and Codex). Near or past a limit, a bar above the composer says so, and past one offers Compact and Start fresh, a new agent of its kind in its workspace, or, past the weekly limit, to raise it; a message the daemon refuses says why in place.
 - Settings → Usage & limits, beside Hosts, shows each account's plan windows, such as its 5-hour and weekly limits, with how much of each is used and when it resets, and Refresh; and sets the weekly limit of each account and the default limit of each session's context, each a slider. The connection menu shows each account's 5-hour and weekly use as bars, and goes there.
 - Limits, each a percent, on how much of its context window a session fills and how much of its weekly quota an account uses (`limits.v1`, with the accounts' usage in `usage.v1`): past one, the daemon refuses new messages to the session, but `/compact`, and new agents on the account, while a turn already running finishes. The Inbox says when a session nears or passed its limit.
@@ -19,8 +22,15 @@ All notable changes to liton are documented in this file. The format is based on
 - **Breaking:** a setup's role now has `projects`. Add `projects: []` (every project) to each role a Litonfile declares; a `liton.setup.json` written before reads as every project.
 - Attach images and text files to a chat message: drop them on the composer, paste a screenshot, or pick them with Attach. Each shows in the composer at once, a thumbnail for an image, with × to take it off, and goes to the agent with the message. Up to 10 MB together; other kinds of file say why they weren't attached.
 
+### Changed
+
+- The Kai box example (`examples/litonfile-kai-box`) gives its staff a Tickets deck beside Rooms and Inbox: liton's Board, where they write tickets in the box's own projects, work on them and Start an agent on one.
+- Settings → People's invite no longer offers the `agent` role: people are invited, agents added. `liton invite --role agent` and `examples/room-agent/agent.mjs` still bring an agent that runs itself.
+
 ### Fixed
 
+- Settings → People's Add agent picks the first workspace and agent once they're listed, when it opened before they were, so its Model offers that agent's models, where it offered only Default and the workspace and agent it showed weren't picked.
+- Settings → People's invite shows which role it is into: its role buttons are labelled Role, and the one picked is highlighted, where none looked picked.
 - A box whose database predates 0.2.0's people, without the Nostr relay's tables, starts again: its devices, pairing codes and invites gain the columns 0.2.0 added, and its devices stay signed in as the owner's, with no expiry, where every request failed with "no such column: person_id" and the browser said it couldn't reach the daemon.
 
 ## [0.2.0] - 2026-11-24

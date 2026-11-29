@@ -2575,7 +2575,8 @@ Model := [].{
 		# The hosts, for Settings' Hosts and the host badges.
 		hosts = if (state.capabilities.contains(Capability.hosts_v1)) [HostList] else []
 		# The people, and the rooms an invite may name, while Settings shows them.
-		people = if (state.capabilities.contains(Capability.people_v1) and state.show_settings and state.settings_page.section == "people") [PeopleList].concat(if (offered(Capability.rooms_v1)) [RoomList] else []) else []
+		# and the workspaces and kinds of agent an agent added answers from.
+		people = if (state.capabilities.contains(Capability.people_v1) and state.show_settings and state.settings_page.section == "people") [PeopleList].concat(if (offered(Capability.rooms_v1)) [RoomList] else []).concat(if (offered(Capability.workspaces_v1)) [WorkspaceList] else []).concat(if (offered(Capability.chat_v1)) [Agents] else []) else []
 		# The accounts' usage while Settings' Usage & limits or the
 		# connection menu shows it, and the limits always, for the meter
 		# beside Settings.
@@ -2736,8 +2737,8 @@ Model := [].{
 			(RoomMembers(room_id), Members(members)) => { ..state, room_members: state.room_members.drop_if(|known| known.room_id == room_id).append({ room_id, members }) }
 			(RoomMessages(room_id), RoomEntry(entry)) => Model.logged(state, room_id, "", [entry])
 			(RoomThread({ room_id, root }), RoomEntry(entry)) => Model.logged(state, room_id, root, [entry])
-			(_, Listed(workspaces)) => Model.relisted({ ..state, listed: { ..state.listed, workspaces } })
-			(_, Agents(listed)) => { ..state, agents: listed }
+			(_, Listed(workspaces)) => Model.agent_defaults(Model.relisted({ ..state, listed: { ..state.listed, workspaces } }))
+			(_, Agents(listed)) => Model.agent_defaults({ ..state, agents: listed })
 			(_, Tickets(listing)) => { ..state, tickets: TicketDesk.received(state.tickets, Listing(listing)) }
 			(_, Ticket(ticket)) => { ..state, tickets: TicketDesk.received(state.tickets, Opened(ticket)) }
 			(_, Links(links)) => { ..state, tickets: TicketDesk.received(state.tickets, Links(links)) }
@@ -4257,6 +4258,53 @@ Model := [].{
 		}
 	}
 
+	## Opens the form that adds an agent, its workspace and agent the first
+	## listed, or the page of the agent `person`.
+	open_agent : State, Str -> State
+	open_agent = |state, person| {
+		desk = state.people
+		workspace = state.workspaces.workspaces.first().map_ok(|listed| listed.id) ?? ""
+		fresh = { ..PeopleDesk.no_agent, open: Bool.True, answers: { ..PeopleDesk.no_agent.answers, workspace, agent: Model.agent_kinds(state, workspace).first() ?? "" } }
+		{ ..state, people: { ..desk, agent: if (person == "") fresh else PeopleDesk.agent_page(desk, person) } }
+	}
+
+	## The agent form with its workspace picked, and the first agent its
+	## provider starts.
+
+	## The agent form, while it adds an agent, with its workspace and agent
+	## the first listed where it has none listed yet: the listings may
+	## arrive after the form opens, and a dropdown only says what it shows.
+	agent_defaults : State -> State
+	agent_defaults = |state| {
+		form = state.people.agent
+		if !form.open or form.person != "" {
+			state
+		} else {
+			listed = state.workspaces.workspaces.map(|workspace| workspace.id)
+			workspace = if (listed.contains(form.answers.workspace)) form.answers.workspace else listed.first() ?? ""
+			kinds = Model.agent_kinds(state, workspace)
+			agent = if (kinds.contains(form.answers.agent)) form.answers.agent else kinds.first() ?? ""
+			model = if (agent == form.answers.agent) form.answers.model else ""
+			if (workspace == form.answers.workspace and agent == form.answers.agent) state else { ..state, people: { ..state.people, agent: { ..form, answers: { ..form.answers, workspace, agent, model } } } }
+		}
+	}
+	pick_agent_workspace : State, Str -> State
+	pick_agent_workspace = |state, workspace| {
+		form = state.people.agent
+		{ ..state, people: { ..state.people, agent: { ..form, answers: { ..form.answers, workspace, agent: Model.agent_kinds(state, workspace).first() ?? "", model: "" } } } }
+	}
+
+	## Sends the agent form, adding the agent or saving its page, or says why
+	## it can't. Sent, the form closes and the agent shows as asked at once.
+	submit_agent : State -> State
+	submit_agent = |state| {
+		desk = state.people
+		match PeopleDesk.agent_request(desk.agent) {
+			Err(why) => { ..state, people: { ..desk, agent: { ..desk.agent, failed: why } } }
+			Ok(request) => Model.ask_people({ ..state, people: { ..desk, agent: PeopleDesk.no_agent } }, request)
+		}
+	}
+
 	## Takes the daemon's answer to a people.v1 request: an invite made
 	## shows the link that redeems it; refused, a request is undone, with why.
 	people_answered : State, U64, Str -> State
@@ -5773,7 +5821,29 @@ Model := [].{
 			Send({ room_id, .. }) => room_id
 			React({ room_id, .. }) | Unreact({ room_id, .. }) => room_id
 			Join({ room_id }) | Leave({ room_id }) => room_id
+			Approve(_) | Drop(_) => ""
 		}
+
+	## The replies of an Inbox item's session held for approval, but those
+	## approved or dropped meanwhile, which go at once.
+	held_shown : State, Attention.Item -> List(Rooms.Held)
+	held_shown = |state, item| {
+		decided = state.room_asks.keep_oks(
+			|asked|
+				match asked.request {
+					Approve({ held_id, .. }) | Drop({ held_id }) => Ok(held_id)
+					_ => Err(Undecided)
+				},
+		)
+		(item.held ?? []).drop_if(|held| decided.contains(held.id))
+	}
+
+	## Approves a held reply as its draft says, if edited, or as written.
+	approve_held : State, Rooms.Held -> State
+	approve_held = |state, held| {
+		rewritten = Model.draft(state, "held/${held.id}")
+		Model.ask_rooms(state, Approve({ held_id: held.id, text: if (rewritten.trim() == "") held.text else rewritten }))
+	}
 
 	## Without the messages sent that a log has posted.
 	posted_sent : State -> State

@@ -5,6 +5,7 @@
 ## runs out. An item is unread once it changes after the user saw it.
 import Chat
 import Limits
+import Rooms
 
 Attention := [].{
 
@@ -20,7 +21,8 @@ Attention := [].{
 	## as 2026-01-01T09:00:00.000Z: as its provider tells, else when the daemon
 	## saw it change. `unread`: it changed since the user saw it (`Seen`) and
 	## its agent isn't working. `warning` says it nears or passed its context
-	## limit (limits.v1), when it does.
+	## limit (limits.v1), when it does. `held` is its agent's replies in rooms
+	## held for you to approve (rooms.v1's `held`), left out for none.
 	Item : {
 		session_id : Str,
 		provider : Str,
@@ -34,6 +36,7 @@ Attention := [].{
 		unread : Bool,
 		set_aside : [No, Settled, Snoozed],
 		warning : Try(Str, [Missing]),
+		held : Try(List(Rooms.Held), [Missing]),
 	}
 
 	## `Seen` marks each session seen as its item was `updated`; marked seen
@@ -106,8 +109,18 @@ Attention := [].{
 			unread: Bool.False,
 			set_aside: No,
 			warning: Err(Missing),
+			held: Err(Missing),
 		}
 	}
+
+	## `item` with the replies of its session `held` for approval, if any:
+	## it needs you, and a settle or snooze before a reply was held ends.
+	with_held : Item, List(Rooms.Held) -> Item
+	with_held = |shown, held|
+		match held.keep_if(|reply| reply.session_id == shown.session_id) {
+			[] => shown
+			mine => { ..shown, held: Ok(mine), state: NeedsYou, signature: Str.join_with([shown.signature].concat(mine.map(|reply| reply.id)), " ") }
+		}
 
 	## `item` warned that it nears or passed its context limit, as limits.v1's
 	## `status` tells, its signature changed so that a settle or snooze of
@@ -204,4 +217,11 @@ expect {
 	done = Attention.item(session(Finished), [])
 	snoozed = [{ session_id: "s1", signature: done.signature, snoozed_until: 1000 }]
 	Attention.ranked([done], snoozed, [], 999).map(|shown| shown.set_aside) == [Snoozed] and Attention.ranked([done], snoozed, [], 1000).map(|shown| shown.set_aside) == [No]
+}
+
+expect {
+	shown = Attention.item(Chat.session({ id: "s1", provider: "mock", agent: "claude", title: "Scout in #Front desk", status: Idle }), [])
+	held = [{ id: "h1", room_id: "front-desk", root: "m1", asked: "@Scout where?", agent: "scout", session_id: "s1", text: "In the drawer.", time: "" }, { id: "h2", room_id: "front-desk", root: "m2", asked: "", agent: "scout", session_id: "s9", text: "", time: "" }]
+	waiting = Attention.with_held(shown, held)
+	(waiting.state, waiting.held.map_ok(|replies| replies.map(|reply| reply.id)), waiting.signature, Attention.with_held(shown, []) == shown) == (NeedsYou, Ok(["h1"]), "Idle 0 h1", Bool.True)
 }

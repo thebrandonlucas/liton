@@ -1,9 +1,10 @@
 ## `people.v1`: the people and agents of the daemon's box, each holding a
 ## role, and the invites that bring more. An invite is a link, used once
 ## within 7 days: a person's makes a passkey on the device opening it, an
-## agent's gives a token, of a new person with the invite's role and rooms. The daemon offers it itself, to operators
-## and to the roles allowed it, its admins, who invite into any role but
-## `operator`.
+## agent's gives a token, of a new person with the invite's role and rooms.
+## An agent the daemon answers as itself is added, not invited. The daemon
+## offers it itself, to operators and to the roles allowed it, its admins,
+## who invite into any role but `operator`.
 import Rooms
 
 People := [].{
@@ -18,15 +19,31 @@ People := [].{
 	## the person it relinks, "" for a new one.
 	Invite : { id : Str, name : Str, role : Str, rooms : List(Str), expires : Str, agent : Bool, person : Str }
 
+	## What an added agent answers with: the workspace its sessions work in
+	## (workspaces.v1), whose provider runs them, the kind of agent they are
+	## (chat.v1's `agents`), its model ("" for the agent's default), and the
+	## instructions each session starts with.
+	Answers : { workspace : Str, agent : Str, model : Str, instructions : Str }
+
+	## An agent the daemon answers as (`AddAgent`): its person, what it
+	## answers with, whether it is paused, the role whose people approve each
+	## of its replies before its room sees it ("" for none), and the threads
+	## it was mentioned in, the latest first.
+	Agent : { person : Str, answers : Answers, paused : Bool, approver : Str, threads : List(Thread) }
+
+	## A thread an agent was mentioned in, of the top-level message `root`
+	## of a room, and the session (chat.v1) that answers there.
+	Thread : { room_id : Str, root : Str, session_id : Str }
+
 	## What happened in the topic `audit`, which operators alone follow: its
 	## place, when, by whom and from which device, what (`person.removed`,
 	## `member.added`, `device.signed_in` and the like), to what, and its
 	## details as JSON.
 	Audited : { seq : U64, at : Str, person : Str, device : Str, action : Str, subject : Str, detail : Str }
 
-	## What the topic `people` holds, and the roles whoever asks may invite
-	## into.
-	Listing : { people : List(Person), invites : List(Invite), roles : List(Str) }
+	## What the topic `people` holds, the roles whoever asks may invite
+	## into, and the agents added.
+	Listing : { people : List(Person), invites : List(Invite), roles : List(Str), agents : List(Agent) }
 
 	## `Invite` answers `Invited` with the invite's secret, which no answer
 	## holds again: `/ui/index.html#invite=<secret>` redeems it, an agent's
@@ -41,14 +58,24 @@ People := [].{
 	## makes a person a member of a room, and its admin if `admin`, which an
 	## operator alone asks; `RemoveMember` takes them out, as an operator or
 	## an admin of the room. `Rename` names a person: yourself, or anyone as
-	## an operator.
-	Request : [Invite({ name : Str, role : Str, rooms : List(Str), agent : Bool }), Relink({ person : Str }), Remove({ person : Str }), Cancel({ id : Str }), CreateRoom({ name : Str, about : Str, kind : Rooms.Kind, private : Bool }), AddMember({ room : Str, person : Str, admin : Bool }), RemoveMember({ room : Str, person : Str }), Rename({ person : Str, name : Str })]
+	## an operator. `AddAgent` makes an agent the daemon answers as, a member
+	## of its rooms at once, answering `Added` with its person's id;
+	## `SetAgent` changes what it answers with and who approves it, and
+	## `Pause` stops or restarts its answers, each an operator's to ask.
+	Request : [Invite({ name : Str, role : Str, rooms : List(Str), agent : Bool }), Relink({ person : Str }), Remove({ person : Str }), Cancel({ id : Str }), CreateRoom({ name : Str, about : Str, kind : Rooms.Kind, private : Bool }), AddMember({ room : Str, person : Str, admin : Bool }), RemoveMember({ room : Str, person : Str }), Rename({ person : Str, name : Str }), AddAgent({ name : Str, rooms : List(Str), answers : Answers, approver : Str }), SetAgent({ person : Str, answers : Answers, approver : Str }), Pause({ person : Str, paused : Bool })]
 
-	Response : [Invited({ id : Str, secret : Str }), RoomCreated({ room_id : Str }), Accepted, Rejected(Str)]
+	Response : [Invited({ id : Str, secret : Str }), RoomCreated({ room_id : Str }), Added({ person : Str }), Accepted, Rejected(Str)]
 }
 
 expect {
 	asked : Try(List(People.Request), _)
 	asked = Json.parse("[{\"Invite\":{\"name\":\"Dana\",\"role\":\"staff\",\"rooms\":[\"dispatch\"],\"agent\":false}},{\"Relink\":{\"person\":\"ab\"}},{\"Remove\":{\"person\":\"ab\"}},{\"Cancel\":{\"id\":\"i1\"}},{\"CreateRoom\":{\"name\":\"Front desk\",\"about\":\"\",\"kind\":\"Forum\",\"private\":true}},{\"AddMember\":{\"room\":\"dispatch\",\"person\":\"ab\",\"admin\":false}}]")
 	asked == Ok([Invite({ name: "Dana", role: "staff", rooms: ["dispatch"], agent: Bool.False }), Relink({ person: "ab" }), Remove({ person: "ab" }), Cancel({ id: "i1" }), CreateRoom({ name: "Front desk", about: "", kind: Forum, private: Bool.True }), AddMember({ room: "dispatch", person: "ab", admin: Bool.False })])
+}
+
+expect {
+	answers = { workspace: "w1", agent: "claude", model: "", instructions: "Answer the front desk." }
+	asked : List(People.Request)
+	asked = [AddAgent({ name: "Scout", rooms: ["dispatch"], answers, approver: "staff" }), SetAgent({ person: "ab", answers, approver: "" }), Pause({ person: "ab", paused: Bool.True })]
+	Json.to_str(asked) == "[{\"AddAgent\":{\"answers\":{\"agent\":\"claude\",\"instructions\":\"Answer the front desk.\",\"model\":\"\",\"workspace\":\"w1\"},\"approver\":\"staff\",\"name\":\"Scout\",\"rooms\":[\"dispatch\"]}},{\"SetAgent\":{\"answers\":{\"agent\":\"claude\",\"instructions\":\"Answer the front desk.\",\"model\":\"\",\"workspace\":\"w1\"},\"approver\":\"\",\"person\":\"ab\"}},{\"Pause\":{\"paused\":true,\"person\":\"ab\"}}]"
 }
