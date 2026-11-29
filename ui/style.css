@@ -672,7 +672,7 @@ kbd:empty { display: none; }
 /* A room: its header over its messages, each its author, time and text,
    reactions and thread; a forum's posts are cards. */
 .room { container-type: inline-size; flex: 1; min-height: 0; display: flex; }
-.room-main, .room-thread-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.room-main, .room-thread-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .room-thread-pane { border-left: 1px solid var(--edge); }
 .pane > .room-thread-pane { border-left: none; }
 /* A thread shows beside its room, or in its place in a narrow pane. */
@@ -935,6 +935,9 @@ kbd:empty { display: none; }
 .ticket-fields { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
 .ticket-field { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; margin: 0; padding: 0; border: none; }
 .ticket-field .field-name { flex: none; width: 80px; padding: 0; }
+/* Start's row says why it offers no kind of agent in place of its empty choices. */
+.ticket-start-missing { color: var(--muted); }
+.ticket-start-missing:empty, .ticket-start:has(.ticket-start-missing:not(:empty)) select { display: none; }
 .ticket-saving { font: 11px var(--font-mono); color: var(--muted); }
 /* The Board preset: scopes, the tickets in dense single-line rows grouped
    by status, and the properties of the one under the cursor. */
