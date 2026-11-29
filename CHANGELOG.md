@@ -30,6 +30,8 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Fixed
 
+- A passkey the daemon refuses says why, such as a kind of key liton doesn't take or a malformed answer from the browser, where it said only "The daemon refused this passkey."; and the daemon logs each refused passkey, so its operator can see why.
+- Make a passkey with Windows Hello and other authenticators whose keys are RS256: joining from an invite, or signing in, ended in "The daemon refused this passkey."
 - A room's thread in the Thread pane scrolls, opening at its latest reply, so a long one, such as an agent's answer to a mention, can be read in full, where the pane showed only what fit.
 - A ticket's Start row is labelled Agent, and where it has no kind of agent to offer it says why, that no repo is picked or that none are listed there yet, in place of two dropdowns with nothing to pick.
 - Settings → People's Add agent picks the first workspace and agent once they're listed, when it opened before they were, so its Model offers that agent's models, where it offered only Default and the workspace and agent it showed weren't picked.

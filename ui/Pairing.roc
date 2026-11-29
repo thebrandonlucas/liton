@@ -102,7 +102,7 @@ Pairing := [].{
 				}
 			}
 			(Err(Status(503)), Pair(code)) => Pairing.send({ ..state, pairing: { ..state.pairing, code, ceremony: { ..ceremony, busy: Bool.False } } })
-			(Err(error), purpose) => Pairing.ceremony_failed(state, Pairing.refusal(purpose, error))
+			(Err(error), purpose) => Pairing.ceremony_failed(state, Pairing.refusal(purpose, error, ""))
 		}
 	}
 
@@ -110,9 +110,10 @@ Pairing := [].{
 	ceremony_failed : Model.State, Str -> Model.State
 	ceremony_failed = |state, why| { ..state, pairing: { ..state.pairing, ceremony: { ..state.pairing.ceremony, busy: Bool.False, failed: why } } }
 
-	## Why the daemon refused a passkey for `purpose`, for a person.
-	refusal : Model.Purpose, Engine.HttpError -> Str
-	refusal = |purpose, error|
+	## Why the daemon refused a passkey for `purpose`, for a person, with
+	## the reason it gave, `said`, if any.
+	refusal : Model.Purpose, Engine.HttpError, Str -> Str
+	refusal = |purpose, error, said|
 		match (error, purpose) {
 			(Status(503), _) => "Passkeys aren't set up on this box: its operator sets LITON_RP_ID."
 			(Status(403), _) => "Passkeys work at the box's own name: open liton there."
@@ -122,6 +123,7 @@ Pairing := [].{
 			(Status(401), Register) => "Sign in again, then make the passkey."
 			(Status(409), _) => "This passkey is made already."
 			(Status(429), _) => "Too many tries. Wait a minute, then try again."
+			(Status(400), _) if said.trim() != "" => "The daemon refused this passkey: ${said.trim()}."
 			(Status(400), _) => "The daemon refused this passkey."
 			_ => "The daemon didn't answer. Try again."
 		}
@@ -164,16 +166,24 @@ Pairing := [].{
 
 	## The daemon's answer to the passkey of the ceremony numbered `serial`:
 	## signed in, the manifest is asked for again; one more made, the
-	## passkeys are listed again; else why not.
-	finished : Model.State, U64, Try(Str, Engine.HttpError) -> Model.State
-	finished = |state, serial, res| {
+	## passkeys are listed again; else why not, as the daemon says.
+	finished : Model.State, U64, Try(Engine.Response, Engine.HttpFailure) -> Model.State
+	finished = |state, serial, answer| {
 		ceremony = state.pairing.ceremony
 		done = { ..ceremony, busy: Bool.False, options: "", failed: "" }
+		res =
+			match answer {
+				Ok({ status, .. }) if status >= 200 and status < 300 => Ok({})
+				Ok({ status, body, .. }) => Err((Status(status), body))
+				Err(Network(why)) => Err((Network(why), ""))
+				Err(Timeout) => Err((Timeout, ""))
+				Err(Refused) => Err((Refused, ""))
+			}
 		match res {
 			_ if serial != ceremony.serial => state
 			Ok(_) if ceremony.purpose == Register => { ..state, pairing: { ..state.pairing, ceremony: done, listings: state.pairing.listings + 1 }, notice: "This browser has a passkey now." }
 			Ok(_) => { ..state, pairing: { ..state.pairing, ceremony: done, unpaired: Bool.False, code: "", paired: state.pairing.paired + 1 } }
-			Err(error) => Pairing.ceremony_failed({ ..state, pairing: { ..state.pairing, ceremony: { ..ceremony, options: "" } } }, Pairing.refusal(ceremony.purpose, error))
+			Err((error, said)) => Pairing.ceremony_failed({ ..state, pairing: { ..state.pairing, ceremony: { ..ceremony, options: "" } } }, Pairing.refusal(ceremony.purpose, error, said))
 		}
 	}
 
@@ -523,7 +533,7 @@ Pairing := [].{
 		),
 		Engine.watch_changes(
 			model.signal().map(|state| state.pairing.ceremony.finish),
-			|{ route, body, .. }| [Engine.http_body({ method: "POST", url: route, headers: [("Content-Type", "application/json")], body, timeout: Ms(10000) })],
+			|{ route, body, .. }| [Engine.http({ method: "POST", url: route, headers: [("Content-Type", "application/json")], body, timeout: Ms(10000) })],
 			model.on_result(|state, { ceremony, .. }, res| Pairing.finished(state, ceremony, res)),
 		),
 		Engine.watch(

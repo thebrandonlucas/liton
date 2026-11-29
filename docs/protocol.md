@@ -58,11 +58,15 @@ a device signed in, and `401` to any other. The UI (`/ui`) and the docs
   bytes as base64url, used once within 5 minutes, and what the browser asks
   for; each `finish` takes the browser's answer, its bytes base64url. There
   is no CBOR: registering, the browser sends `getPublicKey()` (SPKI) and
-  `getPublicKeyAlgorithm()`, ES256 or Ed25519, with attestation `none`.
+  `getPublicKeyAlgorithm()`, ES256, Ed25519 or RS256, as Windows Hello
+  makes, of 2048 to 4096 bits, with attestation `none`.
   The daemon checks the client data's type, challenge and origin, the
   authenticator data's site and its user present and verified, and that the
   signature counter grew (or stays 0, as a synced passkey's does), and the
-  signature with `liton-verify`.
+  signature with `liton-verify`. A `finish` refused answers why as text, such as
+  a malformed answer, a kind of key liton doesn't take or a challenge not
+  the one set, which the UI shows, and the daemon logs it, without the
+  challenge, key or signature.
 
   ```json
   POST /liton/v1/passkeys/register/begin   {} or { "code": "K7QM-4XWP" }
