@@ -20,6 +20,7 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Changed
 
+- The Kai box example (`examples/litonfile-kai-box`) gives its staff a Tickets deck beside Rooms and Inbox: liton's Board, where they write tickets in the box's own projects, work on them and Start an agent on one.
 - Settings → People's invite no longer offers the `agent` role: people are invited, agents added. `liton invite --role agent` and `examples/room-agent/agent.mjs` still bring an agent that runs itself.
 
 ### Fixed
