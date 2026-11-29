@@ -1,4 +1,4 @@
-(test "Liton — Settings' Passkeys & devices lists your devices, this browser marked; Sign out shows Signing out… at once and drops it, or brings it back with why; Add a device shows Making a code… at once, then the code and its link"
+(test "Liton — Settings' Passkeys & devices lists your devices, this browser marked; Sign out shows Signing out… at once and drops it, or brings it back with why; Add a device shows Making a code… at once, then the code and its link, which Copy copies"
   (steps
     (stub-http "manifest" :url "/liton/v1/manifest" :status 200 :body "{\"protocol\":1,\"daemon\":{\"id\":\"liton\",\"name\":\"liton\"},\"providers\":[{\"capabilities\":[{\"name\":\"chat\",\"version\":1}],\"id\":\"mock\",\"name\":\"Mock\"}],\"transformers\":[],\"topics\":[]}")
     (run-effect 1)
@@ -30,5 +30,8 @@
     (run-effect 7)
     (expect-text (test-id "pair-offered-code") "K7QM-4XWP")
     (expect-text (test-id "pair-link") "https://liton.example/ui/index.html#pair=K7QM-4XWP")
+    (click (role button :name "Copy the link"))
+    ; Copied before the clipboard answers.
+    (expect-text (role button :name "Copy the link") "Copied")
   )
 )

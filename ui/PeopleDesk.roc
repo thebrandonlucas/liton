@@ -23,14 +23,15 @@ PeopleDesk := [].{
 	AgentForm : { person : Str, open : Bool, name : Str, rooms : List(Str), answers : People.Answers, approver : Str, failed : Str }
 
 	## The listing as polls answered it, the requests on their way, the
-	## invite being written, the link that redeems the last one made, and the
-	## page's address, before its `#`, which links name; the person asked
+	## invite being written, the link that redeems the last one made, the
+	## page's path, before its `#`, and the box's address, as the manifest
+	## gives it ("" for a daemon that gives none), which links name; the person asked
 	## to confirm their removal ("" for none), and the agent being added or
 	## shown.
-	State : { listed : People.Listing, asked : List(Asked), form : Form, link : Str, page : Str, removing : Str, agent : AgentForm }
+	State : { listed : People.Listing, asked : List(Asked), form : Form, link : Str, page : Str, address : Str, removing : Str, agent : AgentForm }
 
 	initial : State
-	initial = { listed: { people: [], invites: [], roles: [], agents: [] }, asked: [], form: PeopleDesk.blank, link: "", page: "", removing: "", agent: PeopleDesk.no_agent }
+	initial = { listed: { people: [], invites: [], roles: [], agents: [] }, asked: [], form: PeopleDesk.blank, link: "", page: "", address: "", removing: "", agent: PeopleDesk.no_agent }
 
 	blank : Form
 	blank = { name: "", role: "", rooms: [], failed: "" }

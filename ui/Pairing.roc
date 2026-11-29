@@ -2,7 +2,7 @@
 ## the daemon answers only devices signed in (docs/protocol.md,
 ## Authentication), and Settings' Passkeys & devices, the person's own. The token is an HttpOnly cookie the daemon sets, which the page's
 ## requests carry and its code never sees.
-import pf.Engine exposing [Elem, State]
+import pf.Engine exposing [Elem, Signal, State]
 import pf.Html
 import Model
 import Ports
@@ -258,7 +258,7 @@ Pairing := [].{
 
 	## Asks for a code for another device, shown as being made at once.
 	make_code : Model.State -> Model.State
-	make_code = |state| { ..state, pairing: { ..state.pairing, offer: { serial: state.pairing.offer.serial + 1, asking: Bool.True, code: "", link: "" } } }
+	make_code = |state| { ..state, copied: if (state.copied == "pair-link") "" else state.copied, pairing: { ..state.pairing, offer: { serial: state.pairing.offer.serial + 1, asking: Bool.True, code: "", link: "" } } }
 
 	## The code the daemon made for another device.
 	code_made : Model.State, U64, Try(Str, Engine.HttpError) -> Model.State
@@ -386,6 +386,11 @@ Pairing := [].{
 			],
 		)
 
+	## A Copy button for `text`, which says Copied at once (`Model.copy`),
+	## its key `key`, labelled `label` for a screen reader.
+	copy_button : State(ctx, Model.State), Str, Signal(ctx, Str), Str -> Elem(ctx)
+	copy_button = |model, key, text, label| Html.button_s(model.signal().map(|state| if (state.copied == key) "Copied" else "Copy"), [Engine.class("copy"), Html.aria_label(label)], model.update_by(text, |state, shown| Model.copy(state, { key, text: shown })))
+
 	## What the sign-in screen's button is for: the passkey a code or an
 	## invite grants, else signing in.
 	wanted : Model.Ceremony -> Model.Purpose
@@ -468,6 +473,7 @@ Pairing := [].{
 											[
 												Html.span_s(offer.map(|asked| asked.code), [Engine.class("pair-offered-code"), Engine.test_id("pair-offered-code")]),
 												Html.p_s(offer.map(|asked| asked.link), [Engine.class("help pair-link"), Engine.test_id("pair-link")]),
+												Pairing.copy_button(model, "pair-link", offer.map(|asked| asked.link), "Copy the link"),
 											],
 										),
 									|| Engine.text(""),
