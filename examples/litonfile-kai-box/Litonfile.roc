@@ -22,8 +22,8 @@ setup = {
 	default_theme: Default.sky.name,
 	deck: [Default.rooms.name],
 	roles: [
-		{ name: "staff", capabilities: ["rooms.v1", "voice.v1", "attention.v1"], presets: [Default.rooms.name], locked: Bool.True },
-		{ name: "agent", capabilities: ["rooms.v1"], presets: [], locked: Bool.True },
+		{ name: "staff", capabilities: ["rooms.v1", "voice.v1", "attention.v1"], presets: [Default.rooms.name], locked: Bool.True, projects: [] },
+		{ name: "agent", capabilities: ["rooms.v1"], presets: [], locked: Bool.True, projects: [] },
 	],
 }
 
