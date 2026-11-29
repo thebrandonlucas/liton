@@ -4553,6 +4553,11 @@ Model := [].{
 		if (kinds.any(|kind| kind.agent == state.start_choice.agent)) state.start_choice else { agent: kinds.first().map_ok(|kind| kind.agent) ?? "", model: "" }
 	}
 
+	## Why Start offers no kind of agent in `repo`, "" when it offers some:
+	## no repo picked, or none listed there yet.
+	start_missing : State, Str -> Str
+	start_missing = |state, repo| if (repo.is_empty()) "Pick a repo to start an agent in" else if (Model.repo_agents(state, repo).is_empty()) "No kinds of agent listed in its repo yet" else ""
+
 	## The models of the agent Start offers in `repo`, each a value and its
 	## label.
 	start_models : State, Str -> List({ value : Str, label : Str })

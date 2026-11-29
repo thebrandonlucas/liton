@@ -26,6 +26,7 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Fixed
 
+- A ticket's Start row is labelled Agent, and where it has no kind of agent to offer it says why, that no repo is picked or that none are listed there yet, in place of two dropdowns with nothing to pick.
 - Settings → People's Add agent picks the first workspace and agent once they're listed, when it opened before they were, so its Model offers that agent's models, where it offered only Default and the workspace and agent it showed weren't picked.
 - Settings → People's invite shows which role it is into: its role buttons are labelled Role, and the one picked is highlighted, where none looked picked.
 - A box whose database predates 0.2.0's people, without the Nostr relay's tables, starts again: its devices, pairing codes and invites gain the columns 0.2.0 added, and its devices stay signed in as the owner's, with no expiry, where every request failed with "no such column: person_id" and the browser said it couldn't reach the daemon.
