@@ -25,6 +25,7 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Fixed
 
+- A passkey the daemon refuses says why, such as a kind of key liton doesn't take or a malformed answer from the browser, where it said only "The daemon refused this passkey."; and the daemon logs each refused passkey, so its operator can see why.
 - Make a passkey with Windows Hello and other authenticators whose keys are RS256: joining from an invite, or signing in, ended in "The daemon refused this passkey."
 - Settings → People's Add agent picks the first workspace and agent once they're listed, when it opened before they were, so its Model offers that agent's models, where it offered only Default and the workspace and agent it showed weren't picked.
 - Settings → People's invite shows which role it is into: its role buttons are labelled Role, and the one picked is highlighted, where none looked picked.
