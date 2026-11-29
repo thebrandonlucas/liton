@@ -2797,9 +2797,14 @@ Model := [].{
 	confirmed = |state, sent| {
 		timeline = Model.entries(state, sent.session_id)
 		match sent.request {
-			# With attachments, a provider may show the message otherwise, as
-			# the mock does, naming them after it: any message after it is it.
-			SendMessage({ text, attachments, .. }) => timeline.any(|entry| entry.sequence > sent.after and (entry.event == UserMessage({ text: text }) or (attachments.is_ok() and Model.is_user_message(entry.event))))
+			SendMessage({ text, .. }) =>
+				timeline.any(
+					|entry|
+						match entry.event {
+							UserMessage({ text: said, .. }) => entry.sequence > sent.after and said == text
+							_ => Bool.False
+						},
+				)
 			AnswerPermission({ request_id, .. }) => !Chat.pending_permissions(timeline).contains(request_id) and !state.attention.any(|item| item.permissions.any(|asked| asked.request_id == request_id))
 			Cancel({ session_id }) => !Model.busy(Model.session(state, session_id).status)
 			_ => Bool.True
@@ -2990,14 +2995,6 @@ Model := [].{
 	## Takes an attachment off its composer.
 	detach : State, U64 -> State
 	detach = |state, id| { ..state, attachments: state.attachments.drop_if(|kept| kept.id == id) }
-
-	## Whether a timeline's event is a message the user sent.
-	is_user_message : Chat.Event -> Bool
-	is_user_message = |event|
-		match event {
-			UserMessage(_) => Bool.True
-			_ => Bool.False
-		}
 
 	## Sends a pane's draft and attachments to the session the pane shows,
 	## and clears its composer. While its agent works, the draft steers the

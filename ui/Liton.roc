@@ -3481,6 +3481,7 @@ Liton := [].{
 												Plain => Html.pre_s(row.field(|entry| Liton.describe(entry.event)), [])
 											},
 									),
+									Liton.sent_files(row.field(|entry| Liton.files_of(entry.event))),
 								],
 							),
 					),
@@ -5288,7 +5289,7 @@ Liton := [].{
 	message : Chat.Event -> Try(Str, [NotMessage])
 	message = |event|
 		match event {
-			UserMessage({ text }) | AgentMessage({ text }) => Ok(text)
+			UserMessage({ text, .. }) | AgentMessage({ text }) => Ok(text)
 			_ => Err(NotMessage)
 		}
 
@@ -5409,7 +5410,7 @@ Liton := [].{
 	describe : Chat.Event -> Str
 	describe = |event|
 		match event {
-			UserMessage({ text }) => text
+			UserMessage({ text, .. }) => text
 			AgentMessage({ text }) => text
 			ToolCall({ tool, input, .. }) => "${tool}: ${input}"
 			ToolResult({ output, .. }) => output
@@ -5437,6 +5438,56 @@ Liton := [].{
 			SendMessage({ attachments: Ok(attached), .. }) if !attached.is_empty() => "📎 ${Str.join_with(attached.map(Model.attachment_name), ", ")}"
 			_ => ""
 		}
+
+	## The files a user's message was sent with.
+	files_of : Chat.Event -> List(Chat.Attached)
+	files_of = |event|
+		match event {
+			UserMessage({ attachments: Ok(files), .. }) => files
+			_ => []
+		}
+
+	## A sent file's id, name, and whether it is an image.
+	file_facts : Chat.Attached -> { id : Str, name : Str, image : Bool }
+	file_facts = |file|
+		match file {
+			Image({ id, name, .. }) => { id, name, image: Bool.True }
+			Text({ id, name }) => { id, name, image: Bool.False }
+		}
+
+	## The files a message was sent with, each an image's thumbnail or a text
+	## file's name, which opens the file, full size, in a new tab.
+	sent_files : Signal(ctx, List(Chat.Attached)) -> Elem(ctx)
+	sent_files = |files|
+		Engine.when(
+			files.map(|shown| !shown.is_empty()),
+			||
+				Html.div(
+					"sent-files",
+					[
+						Engine.each(
+							files.map(|shown| shown.map(Liton.file_facts)),
+							|file| file.id,
+							|row| {
+								href = row.field(|file| "/liton/v1/attachments/${file.id}")
+								name = row.field(|file| file.name)
+								Engine.element(
+									"a",
+									[Engine.attr_s("href", href), Engine.attr("target", "_blank"), Engine.attr("rel", "noopener"), Engine.class_s(row.field(|file| if (file.image) "sent-file image" else "sent-file")), Engine.attr_s("title", name), Html.aria_label_s(name.map(|shown| "Open ${shown}"))],
+									[
+										Engine.when(
+											row.field(|file| file.image),
+											|| Engine.element("img", [Engine.attr_s("src", href), Engine.attr_s("alt", name), Engine.attr("loading", "lazy"), Engine.class("sent-thumb"), Engine.test_id("sent-thumb")], []),
+											|| Html.span_s(name.map(|shown| "📄 ${shown}"), [Engine.class("sent-file-name")]),
+										),
+									],
+								)
+							},
+						),
+					],
+				),
+			|| Engine.text(""),
+		)
 
 	## A chat composer's attachments, each an image's thumbnail or a text
 	## file's name, with × to take it off.

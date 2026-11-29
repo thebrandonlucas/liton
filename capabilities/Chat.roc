@@ -67,13 +67,14 @@ Chat := [].{
 	## Reject: whether it allows, and how the provider would show it.
 	Choice : { id : Str, label : Str, allows : Bool, style : [Primary, Secondary, Danger] }
 
-	## A permission's answer names the choice taken, when the request offered
-	## its own. `TurnEnded` follows the last event of a turn, the agent's
+	## A user's message names the files sent with it, if any. A permission's
+	## answer names the choice taken, when the request offered its own.
+	## `TurnEnded` follows the last event of a turn, the agent's
 	## work on what it was asked, once it finished, failed or was stopped or
 	## interrupted: when the turn started, if the provider tells, and when it
 	## ended, as times such as 2026-01-01T09:00:00.000Z.
 	Event : [
-		UserMessage({ text : Str }),
+		UserMessage({ text : Str, attachments : Try(List(Attached), [Missing]) }),
 		AgentMessage({ text : Str }),
 		ToolCall({ call_id : Str, tool : Str, input : Str }),
 		ToolResult({ call_id : Str, output : Str, failed : Bool }),
@@ -121,6 +122,15 @@ Chat := [].{
 	## A file sent with a message: an image, its bytes in base64, or a text
 	## file's text, each with its file's name.
 	Attachment : [Image({ name : Str, mime_type : Str, data : Str }), Text({ name : Str, text : Str })]
+
+	## A file a timeline's message was sent with: an image or a text file, by
+	## its name, and the `id` the daemon serves its bytes at, as
+	## `GET /liton/v1/attachments/<id>`, so a timeline holds no file.
+	Attached : [Image({ id : Str, name : Str, mime_type : Str }), Text({ id : Str, name : Str })]
+
+	## A user's message sent with no files.
+	user_message : Str -> Event
+	user_message = |text| UserMessage({ text, attachments: Err(Missing) })
 
 	## A session to start: where it works (a workspace, or a directory), the
 	## agent and, if not their defaults, the model, mode and thinking level,

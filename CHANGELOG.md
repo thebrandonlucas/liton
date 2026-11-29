@@ -33,6 +33,8 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Fixed
 
+- A chat message sent with images or text files shows them in the conversation once sent, and after a reload: each image as a thumbnail and each text file by its name, opening the file, full size, in a new tab. The daemon keeps the files, as Paseo keeps a message's text alone, so files sent from elsewhere, such as Paseo's own app, still don't show.
+- A message sent to a Paseo agent while it works, which joins its turn, shows as sent in its place in the conversation, and the turn it joined goes on, where it stayed greyed "Sending…" at the end of the conversation, after the replies to it.
 - A passkey the daemon refuses says why, such as a kind of key liton doesn't take or a malformed answer from the browser, where it said only "The daemon refused this passkey."; and the daemon logs each refused passkey, so its operator can see why.
 - Make a passkey with Windows Hello and other authenticators whose keys are RS256: joining from an invite, or signing in, ended in "The daemon refused this passkey."
 - A room's thread in the Thread pane scrolls, opening at its latest reply, so a long one, such as an agent's answer to a mention, can be read in full, where the pane showed only what fit.

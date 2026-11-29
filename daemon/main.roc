@@ -124,6 +124,7 @@ import transformers.LimitsTransformer
 import transformers.NeedsYou
 import transformers.Transformer
 import Auth
+import Base64
 import RoomAgents
 import RoomStore
 import TicketFlow
@@ -397,6 +398,7 @@ routed! = |started, request, headers| {
 		(_, POST, "/liton/v1/login/finish") => login_finished!(context, request, headers)
 		(Ok(Device(id)), POST, "/liton/v1/logout") => logged_out!(context, id)
 		(_, POST, _) if path.starts_with(audio_route) => audio_chunk!(context, request, path.drop_prefix(audio_route))
+		(_, GET, _) if path.starts_with(attachments_route) => attachment!(context, path.drop_prefix(attachments_route))
 		(_, GET, _) if path.starts_with(TicketStore.image_route) => ticket_image!(context.db, path.drop_prefix(TicketStore.image_route))
 		_ => Ok(text(404, "Not found"))
 	}
@@ -1356,11 +1358,14 @@ scoped_projects = |access|
 	}
 
 ## Whether `access` lets a device use the route `path`: voice's audio is
-## voice.v1's, and tickets' images tickets.v1's.
+## voice.v1's, a message's files chat.v1's, and tickets' images
+## tickets.v1's.
 route_allowed : Access, Str -> Bool
 route_allowed = |access, path|
 	if path.starts_with(audio_route) {
 		allows(access, "voice.v1")
+	} else if path.starts_with(attachments_route) {
+		allows(access, "chat.v1")
 	} else if path.starts_with(TicketStore.image_route) {
 		allows(access, "tickets.v1")
 	} else {
@@ -1880,22 +1885,37 @@ chat_call! = |context, provider, asked| {
 				NoSession => Ok(no_session(session_id))
 				_ => Ok(Ok(Entries(timelines!(context, [{ session_id, after }])?.first().map_ok(|timeline| timeline.entries) ?? [])))
 			}
-		SendMessage({ session_id, text: message, while_running, attachments }) =>
-			match routed_provider!(context, provider, session_id)? {
-				MockSession => {
+		SendMessage({ session_id, text: message, while_running, attachments }) => {
+			request_id = "liton-send-${now_ms!().to_str()}"
+			routed = routed_provider!(context, provider, session_id)?
+			kept =
+				match routed {
+					NoSession => Ok([])
+					_ => attachments_kept!(db, session_id, request_id, attachments ?? [])?
+				}
+			match (routed, kept) {
+				(_, Err(Invalid)) => Ok(Err({ code: BadRequest, message: "an image's data is its bytes in base64" }))
+				(MockSession, Ok(attached)) => {
 					timeline = visible!(db, session_id, 0)?
-					attached = Mock.attached(message, attachments ?? [])
-					schedule!(db, session_id, |next| if (while_running == Ok(Steer) and Mock.status(timeline) == Running) Mock.on_steer(attached, next) else Mock.on_message(attached, next))?
+					with_files = |event|
+						match event {
+							UserMessage({ text: said, .. }) if said == message and !attached.is_empty() => UserMessage({ text: said, attachments: Ok(attached) })
+							_ => event
+						}
+					schedule!(db, session_id, |next| (if (while_running == Ok(Steer) and Mock.status(timeline) == Running) Mock.on_steer(message, next) else Mock.on_message(message, next)).map(|scheduled| { ..scheduled, event: with_files(scheduled.event) }))?
 					Ok(Ok(Accepted))
 				}
-				PaseoSession(daemon) => {
-					request_id = "liton-send-${now_ms!().to_str()}"
+				(PaseoSession(daemon), Ok(_)) => {
 					outcome = written!(daemon, Paseo.send_request(session_id, message, while_running, attachments ?? [], request_id), request_id, Paseo.sent)
+					if outcome.is_err() {
+						Sqlite.execute!({ db, query: "DELETE FROM attachments WHERE message_id = :request_id;", params: { request_id } })?
+					}
 					forget_check!(db, "cycle")?
 					Ok(paseo_answer(outcome))
 				}
-				NoSession => Ok(no_session(session_id))
+				(_, _) => Ok(no_session(session_id))
 			}
+		}
 		AnswerPermission({ session_id, request_id, allowed, choice }) => {
 			timeline = visible!(db, session_id, 0)?
 			if !Chat.pending_permissions(timeline).contains(request_id) {
@@ -3202,6 +3222,8 @@ create_tables! = |db| {
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, agent TEXT NOT NULL, title TEXT NOT NULL, position INTEGER NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS entries (session_id TEXT NOT NULL, sequence INTEGER NOT NULL, visible_at INTEGER NOT NULL, event TEXT NOT NULL, PRIMARY KEY (session_id, sequence));", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS paseo_states (session_id TEXT PRIMARY KEY, state TEXT NOT NULL);", params: {} })?
+	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS attachments (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, message_id TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, mime_type TEXT NOT NULL, bytes BLOB NOT NULL, created_at INTEGER NOT NULL);", params: {} })?
+	Sqlite.execute!({ db, query: "CREATE INDEX IF NOT EXISTS attachments_by_session ON attachments (session_id);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS paseo_checks (what TEXT PRIMARY KEY, checked_at INTEGER NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS transformer_states (transformer TEXT PRIMARY KEY, state TEXT NOT NULL);", params: {} })?
 	# Settles and snoozes kept before transformers came are attention's state.
@@ -3347,6 +3369,52 @@ schedule! = |db, session_id, plan| {
 	now = now_ms!()
 	start = if (now > last.visible_at) now else last.visible_at
 	insert_events!(db, session_id, next, Mock.ended(Mock.turn_started(timed!(db, session_id, start)?), start, plan(next)), start)
+}
+
+## Keeps the files a message is sent with, under the id it is sent by, for
+## its timeline to name (`files_sent!`) and /liton/v1/attachments to serve;
+## `Invalid` when an image's bytes aren't base64.
+attachments_kept! : Sqlite.Db, Str, Str, List(Chat.Attachment) => Try(Try(List(Chat.Attached), [Invalid]), _)
+attachments_kept! = |db, session_id, message_id, attachments| {
+	files = attachments.map(
+		|attachment|
+			match attachment {
+				Image({ name, mime_type, data }) => Base64.decoded(data).map_ok(|bytes| { name, mime_type, bytes, image: Bool.True })
+				Text({ name, text: content }) => Ok({ name, mime_type: "text/plain; charset=utf-8", bytes: content.to_utf8(), image: Bool.False })
+			},
+	)
+	if files.any(|file| file.is_err()) {
+		return Ok(Err(Invalid))
+	}
+	now = now_ms!()
+	var $kept = []
+	for file in files.keep_oks(|file| file) {
+		made : { id : Str }
+		made = Sqlite.query!({ db, query: "SELECT lower(hex(randomblob(16))) AS id;", params: {}, limits: Sqlite.default_query_limits })?
+		Sqlite.execute!({ db, query: "INSERT INTO attachments (id, session_id, message_id, position, name, mime_type, bytes, created_at) VALUES (:id, :session_id, :message_id, :position, :name, :mime_type, :bytes, :now);", params: { id: made.id, session_id, message_id, position: $kept.len().to_i64_wrap(), name: file.name, mime_type: file.mime_type, bytes: Sqlite.Blob.from_bytes(file.bytes), now } })?
+		$kept = $kept.append(if (file.image) Image({ id: made.id, name: file.name, mime_type: file.mime_type }) else Text({ id: made.id, name: file.name }))
+	}
+	Ok(Ok($kept))
+}
+
+## The files of the messages liton sent a session (`attachments_kept!`).
+files_sent! : Sqlite.Db, Str => Try(List(Paseo.Sent), _)
+files_sent! = |db, session_id| {
+	rows : List({ id : Str, message_id : Str, name : Str, mime_type : Str })
+	rows = Sqlite.query_many!({ db, query: "SELECT id, message_id, name, mime_type FROM attachments WHERE session_id = :session_id ORDER BY created_at, position;", params: { session_id }, limits: Sqlite.default_query_limits })?
+	Ok(rows.map(|row| { message_id: row.message_id, attached: if (row.mime_type.starts_with("image/")) Image({ id: row.id, name: row.name, mime_type: row.mime_type }) else Text({ id: row.id, name: row.name }) }))
+}
+
+## Answers GET /liton/v1/attachments/<id>: a file a message was sent with,
+## as its type, which never changes. Its own scripts, as an SVG's, don't run.
+attachment! : Context, Str => Try(Response, _)
+attachment! = |context, id| {
+	rows : List({ mime_type : Str, bytes : Sqlite.Blob })
+	rows = Sqlite.query_many!({ db: context.db, query: "SELECT mime_type, bytes FROM attachments WHERE id = :id;", params: { id }, limits: { ..Sqlite.default_query_limits, max_bytes: call_limit_bytes } })?
+	match rows {
+		[file] => Ok(Response.from_status(200).with_headers([{ name: "Content-Type", value: file.mime_type }, { name: "Cache-Control", value: "private, max-age=31536000, immutable" }, { name: "X-Content-Type-Options", value: "nosniff" }, { name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; sandbox" }]).with_body(file.bytes.to_bytes()))
+		_ => Ok(text(404, "no attachment ${id}"))
+	}
 }
 
 ## A session's events, each with when it becomes visible, up to `until`.
@@ -4128,7 +4196,8 @@ fetch! = |db, connection, session_id, request_id, pages| {
 				Paseo.agent_snapshot(exchange!(connection, Paseo.agent_request(session_id, agent_id), agent_id)?, agent_id)?
 			}
 		}
-	updated = Paseo.update(known.state, page, snapshot)
+	sent = if (page.entries.any(|entry| entry.item.client_message_id.is_ok())) files_sent!(db, session_id)? else []
+	updated = Paseo.update(known.state, page, snapshot, sent)
 	if updated.state != known.state or !updated.events.is_empty() {
 		store!(db, session_id, known.stored, updated)?
 	}
@@ -4574,6 +4643,10 @@ kept_private! = |path| {
 ## Where clients post an utterance's audio, `<utterance_id>/<seq>` after it.
 audio_route : Str
 audio_route = "/liton/v1/audio/voice.v1/"
+
+## Where clients get a file a message was sent with, by its id after it.
+attachments_route : Str
+attachments_route = "/liton/v1/attachments/"
 
 ## The most a chunk of audio may hold: a 1 s chunk is 32,000 bytes.
 chunk_limit_bytes : U64

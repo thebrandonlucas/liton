@@ -99,8 +99,8 @@ expect {
 
 expect {
 	entries = |events| events.map_with_index(|event, index| { sequence: index.to_u64() + 4, event })
-	asking = entries([UserMessage({ text: "hi" }), StatusChanged(Running), AgentMessage({ text: "Looking" }), PermissionRequested(Chat.permission({ request_id: "p1", tool: "bash", description: "ls" }))])
-	denied = asking.concat(entries([PermissionAnswered({ request_id: "p1", allowed: Bool.False, choice: Err(Missing) }), AgentMessage({ text: "It's in the drawer." }), TurnEnded({ started: Err(Missing), ended: "" }), StatusChanged(Idle), UserMessage({ text: "next" })]).map(|entry| { ..entry, sequence: entry.sequence + 4 }))
+	asking = entries([Chat.user_message("hi"), StatusChanged(Running), AgentMessage({ text: "Looking" }), PermissionRequested(Chat.permission({ request_id: "p1", tool: "bash", description: "ls" }))])
+	denied = asking.concat(entries([PermissionAnswered({ request_id: "p1", allowed: Bool.False, choice: Err(Missing) }), AgentMessage({ text: "It's in the drawer." }), TurnEnded({ started: Err(Missing), ended: "" }), StatusChanged(Idle), Chat.user_message("next")]).map(|entry| { ..entry, sequence: entry.sequence + 4 }))
 	(RoomAgents.turn(asking), RoomAgents.turn(asking.take_first(3)), RoomAgents.turn(denied))
 		== (Asking([{ request_id: "p1", choice: Err(Missing) }]), Working, Ended({ through: 10, answer: "It's in the drawer.", failed: "" }))
 }

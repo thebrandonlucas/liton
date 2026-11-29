@@ -100,7 +100,7 @@ PaseoSummaries := [].{
 		}
 		lines = entries.keep_oks(
 			|entry| match entry.event {
-				UserMessage({ text }) => Ok("User: ${first_line(text, 600)}")
+				UserMessage({ text, .. }) => Ok("User: ${first_line(text, 600)}")
 				AgentMessage({ text }) => Ok("Agent: ${first_line(text, 600)}")
 				ToolCall({ tool, input, .. }) => Ok("Tool ${tool}: ${first_line(input, 160)}")
 				ToolResult({ failed: Bool.True, output, .. }) => Ok("  failed: ${first_line(output, 160)}")
@@ -197,6 +197,6 @@ expect {
 		and PaseoSummaries.finished(answer("\"status\":\"permission\",\"final\":null,\"error\":null,\"lastMessage\":null"), "r") == Ok(Failed("the agent ended permission"))
 }
 
-expect PaseoSummaries.digest([{ sequence: 1, event: UserMessage({ text: "Fix it\nplease" }) }, { sequence: 2, event: ToolCall({ call_id: "c", tool: "bash", input: "zig build" }) }, { sequence: 3, event: ToolResult({ call_id: "c", output: "1 failed", failed: Bool.True }) }]) == "User: Fix it\nTool bash: zig build\n  failed: 1 failed"
+expect PaseoSummaries.digest([{ sequence: 1, event: Chat.user_message("Fix it\nplease") }, { sequence: 2, event: ToolCall({ call_id: "c", tool: "bash", input: "zig build" }) }, { sequence: 3, event: ToolResult({ call_id: "c", output: "1 failed", failed: Bool.True }) }]) == "User: Fix it\nTool bash: zig build\n  failed: 1 failed"
 
 expect PaseoSummaries.prompt(Ok({ goal: "g", done: "d", now: "n", at: "" }), [{ sequence: 1, event: AgentMessage({ text: "Done." }) }]).ends_with("Use no tools.\nAnswer with JSON alone: {\"goal\": \"...\", \"done\": \"...\", \"now\": \"...\"}, one plain sentence of at most 25 words each:\ngoal, what the session is for as a whole; done, what the agent has achieved so far; now, what it is doing or waits on.\n\nThe summary so far:\nGoal: g\nDone: d\nNow: n\n\nWhat happened since:\nAgent: Done.")
