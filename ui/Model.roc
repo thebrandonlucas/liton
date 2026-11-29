@@ -24,6 +24,7 @@ import Highlight
 import History
 import HostDesk
 import LimitDesk
+import Markdown
 import PeopleDesk
 import ReviewDesk
 import ScheduleDesk
@@ -178,6 +179,11 @@ Model := [].{
 		## counted on from `attachment_serial`, not sent yet.
 		attachments : List({ pane : Str, id : U64, attachment : Chat.Attachment }),
 		attachment_serial : U64,
+
+		## The images pasted into or dropped on a ticket's description being
+		## written, under the key of its draft, on their way to the daemon:
+		## the draft names each by its `placeholder` until the daemon answers.
+		ticket_images : List({ draft : Str, placeholder : Str, name : Str, mime_type : Str, data : Str }),
 
 		## How many times a draft changed other than by typing, sent or
 		## How many times a draft changed other than by typing, sent, dictated or
@@ -565,6 +571,7 @@ Model := [].{
 				drafts: [],
 				attachments: [],
 				attachment_serial: 0,
+				ticket_images: [],
 				drafts_rewritten: { pane: "", count: 0 },
 				coarse_pointer: Bool.False,
 				operating_system: Other,
@@ -2951,13 +2958,15 @@ Model := [].{
 
 	## Takes the files the page read for a composer (`Ports.attach`): each
 	## that fits under `attachments_limit` with those there joins them at
-	## once; those the page refused, or that don't fit, say why.
+	## once; those the page refused, or that don't fit, say why. A ticket's
+	## editor's, as `ticket:<pane>`, go to its description (`attach_to_ticket`).
 	attached : State, Str -> State
 	attached = |state, text| {
 		given : Try({ pane : Str, attachments : List(Chat.Attachment), refused : List(Str) }, _)
 		given = Json.parse(text)
 		match given {
 			Err(_) => state
+			Ok({ pane: ticket_pane, attachments, refused: not_taken }) if ticket_pane.starts_with("ticket:") => Model.attach_to_ticket(state, ticket_pane.drop_prefix("ticket:"), attachments, not_taken)
 			Ok({ pane: pane_id, attachments, refused: not_taken }) => {
 				held = Model.attachments_of(state, pane_id).fold(0, |total, kept| total + Model.attachment_size(kept.attachment))
 				added = attachments.fold(
@@ -4251,7 +4260,7 @@ Model := [].{
 		desk = state.people
 		match PeopleDesk.request_of(desk.form) {
 			Err(why) => { ..state, people: { ..desk, form: { ..desk.form, failed: why } } }
-			Ok(request) => Model.ask_people({ ..state, people: { ..desk, form: PeopleDesk.blank, link: "" } }, request)
+			Ok(request) => Model.ask_people({ ..state, people: { ..desk, form: PeopleDesk.blank, link: "" }, copied: if (state.copied == "invite-link") "" else state.copied }, request)
 		}
 	}
 
@@ -4311,7 +4320,7 @@ Model := [].{
 		undone = |reason| { ..state, people: PeopleDesk.answered(state.people, serial, Refused(reason)), notice: reason }
 		accepted = |desk| Model.poll({ ..state, people: PeopleDesk.answered(desk, serial, Accepted(state.poll.serial + 1)) })
 		match answered {
-			Ok(Ok(Invited({ secret, .. }))) => accepted({ ..state.people, link: "${state.people.page}#invite=${secret}" })
+			Ok(Ok(Invited({ secret, .. }))) => accepted({ ..state.people, link: "${state.people.address}${state.people.page}#invite=${secret}" })
 			Ok(Ok(Rejected(reason))) => undone(reason)
 			Ok(Ok(_)) => accepted(state.people)
 			Ok(Err({ message, .. })) => undone(message)
@@ -4691,6 +4700,8 @@ Model := [].{
 		labels = Model.draft(state, "${pane_id}/edit-labels").split_on(",").map(Str.trim).drop_if(Str.is_empty)
 		if title.is_empty() {
 			{ ..state, notice: "Give the ticket a title." }
+		} else if state.ticket_images.any(|image| image.draft == "${pane_id}/edit-body") {
+			{ ..state, notice: "Wait for its images to attach." }
 		} else {
 			asked = Model.ask_tickets(state, EditTicket({ ticket_id, title, body: Model.draft(state, "${pane_id}/edit-body").trim(), labels }))
 			{ ..asked, tickets: TicketDesk.edit(asked.tickets, pane_id, "") }
@@ -4700,6 +4711,69 @@ Model := [].{
 	## Closes pane `pane_id`'s editor of a ticket.
 	cancel_edit : State, { pane_id : Str, ticket_id : Str } -> State
 	cancel_edit = |state, { pane_id, .. }| { ..state, tickets: TicketDesk.edit(state.tickets, pane_id, "") }
+
+	## Takes images pasted into or dropped on pane `pane_id`'s editor of a
+	## ticket of the daemon's own: each shows in its description at once, as
+	## `![name](attaching:<n>)` with its thumbnail, while the daemon keeps it
+	## (`AttachImage`), one after another. Other files say why they didn't.
+	attach_to_ticket : State, Str, List(Chat.Attachment), List(Str) -> State
+	attach_to_ticket = |state, pane_id, attachments, page_refused| {
+		key = "${pane_id}/edit-body"
+		source = (TicketDesk.ticket_shown(state.tickets, TicketDesk.editing_in(state.tickets, pane_id)) ?? TicketDesk.missing).summary.source
+		images = attachments.keep_oks(
+			|attachment| match attachment {
+				Image(image) => Ok(image)
+				Text(_) => Err(NotImage)
+			},
+		)
+		not_taken = page_refused.concat(attachments.drop_if(|attachment| Model.image_source(attachment).is_ok()).map(Model.attachment_name))
+		numbered = images.map_with_index(|image, index| { draft: key, placeholder: "attaching:${(state.attachment_serial + index.to_u64() + 1).to_str()}", name: image.name, mime_type: image.mime_type, data: image.data })
+		written = numbered.fold(Model.draft(state, key), |text, image| Str.join_with([text.trim_end(), "![${image.name}](${image.placeholder})"].drop_if(Str.is_empty), "\n\n"))
+		kept = { ..Model.set_draft(state, key, written), ticket_images: state.ticket_images.concat(numbered), attachment_serial: state.attachment_serial + numbered.len().to_u64(), drafts_rewritten: { pane: key, count: state.drafts_rewritten.count + 1 } }
+		asked =
+			match numbered.map(|image| AttachImage({ source, name: image.name, mime_type: image.mime_type, data: image.data })) {
+				[first, .. as rest] => {
+					sent = Model.ask_tickets(kept, first)
+					{ ..sent, tickets: { ..sent.tickets, waiting: sent.tickets.waiting.concat(rest) } }
+				}
+				[] => kept
+			}
+		{ ..asked, notice: if (not_taken.is_empty()) asked.notice else "Only images of up to 10 MB attach to a ticket: ${Str.join_with(not_taken, ", ")}." }
+	}
+
+	## Takes the daemon's answer to an image a ticket's editor attached: the
+	## description names the URL the daemon keeps it at, or, refused, no
+	## longer holds it.
+	image_answered : State, U64, Str -> State
+	image_answered = |state, serial, text|
+		match state.tickets.asked.find_first(|asked| asked.serial == serial).map_ok(|asked| asked.request) {
+			Ok(AttachImage({ data, .. })) =>
+				match state.ticket_images.find_first(|image| image.data == data) {
+					Ok(image) => {
+						answered : Try(Protocol.Answer(Tickets.Response), _)
+						answered = Json.parse(text)
+						named = "![${image.name}](${image.placeholder})"
+						written =
+							match (answered, Model.draft(state, image.draft).split_first(named)) {
+								(Ok(Ok(Attached({ url }))), Ok({ before, after })) => "${before}![${image.name}](${url})${after}"
+								(_, Ok({ before, after })) => "${before.trim_end()}${after}".trim()
+								(_, Err(_)) => Model.draft(state, image.draft)
+							}
+						{ ..Model.set_draft(state, image.draft, written), ticket_images: state.ticket_images.drop_if(|kept| kept.placeholder == image.placeholder), drafts_rewritten: { pane: image.draft, count: state.drafts_rewritten.count + 1 } }
+					}
+					Err(_) => state
+				}
+			_ => state
+		}
+
+	## The images a ticket's description written under `key` shows: those
+	## the daemon keeps, then those on their way to it, each its source, its
+	## name and whether it is on its way.
+	draft_images : State, Str -> List({ key : Str, source : Str, name : Str, pending : Bool })
+	draft_images = |state, key| {
+		kept = Markdown.blocks(Model.draft(state, key)).join_map(|block| block.spans.concat(block.items.join_map(|item| item.spans))).keep_if(|span| span.class == "image").map(|span| { key: span.href, source: span.href, name: span.text, pending: Bool.False })
+		kept.concat(state.ticket_images.keep_if(|image| image.draft == key).map(|image| { key: image.placeholder, source: "data:${image.mime_type};base64,${image.data}", name: image.name, pending: Bool.True }))
+	}
 
 	## Links the session the focus shows to a ticket by hand: the one
 	## focused, or the focused workspace's that needs you most.

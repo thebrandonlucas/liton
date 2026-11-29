@@ -69,6 +69,7 @@ try {
   }
   await step("the manifest lists the mock, attention as a transformer, and topics", () => {
     assert.equal(manifest.protocol, 1);
+    assert.equal(manifest.address, `http://127.0.0.1:${port}`);
     assert.deepEqual(manifest.providers.map((p) => p.id), ["mock", "review", "rooms", "tickets", "hosts", "people"]);
     assert.deepEqual(manifest.transformers.map((t) => [t.id, t.offers.name, t.uses.map((u) => u.name).join(",")]), [["attention", "attention", "chat"], ["limits", "limits", "chat,usage"]]);
     assert.deepEqual(manifest.topics.find((t) => t.capability.name === "chat").patterns, ["sessions", "timeline/<session_id>", "importable", "agents"]);
@@ -289,6 +290,19 @@ try {
     assert.equal((await call("tickets.v1", { LinkRepo: { source: "tickets/nope", repo: "p-app" } })).Err.message, "there is no project tickets/nope");
     const relisted = (await call("tickets.v1", { ListTickets: ours })).Ok.Listed;
     assert.equal(relisted.sources.find((s) => s.id === project.id).repo, "p-app");
+  });
+  await step("tickets.v1 keeps an image a project's ticket shows and serves it, refusing SVG and more than 10 MB", async () => {
+    const project = (await call("tickets.v1", { CreateProject: { name: "Images", prefix: "" } })).Ok.Created;
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const attach = (mime_type, data, source = project.id) => call("tickets.v1", { AttachImage: { source, name: "shot.png", mime_type, data } });
+    const { url } = (await attach("image/png", png.toString("base64"))).Ok.Attached;
+    assert.match(url, /^\/liton\/v1\/tickets\/images\/[0-9a-f]{32}$/);
+    const served = await fetch(`http://127.0.0.1:${port}${url}`);
+    assert.deepEqual([served.status, served.headers.get("content-type"), Buffer.from(await served.arrayBuffer()).equals(png)], [200, "image/png", true]);
+    assert.equal((await fetch(`${base}/tickets/images/nope`)).status, 404);
+    assert.equal((await attach("image/svg+xml", png.toString("base64"))).Err.code, "BadRequest");
+    assert.equal((await attach("image/png", png.toString("base64"), "mock/liton")).Err.message, "there is no project mock/liton");
+    assert.equal((await attach("image/png", Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64"))).Err.message, "an image attaches up to 10 MB");
   });
   await step("chat.v1's ListHistory pages through the mock's sessions, archived ones too, and Unarchive lists one again", async () => {
     const history = async (request) => (await call("chat.v1", { ListHistory: request })).Ok.History;

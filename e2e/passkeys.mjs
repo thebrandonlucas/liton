@@ -104,6 +104,8 @@ try {
   await step("the owner adds a second device with a code of their own, which registers a passkey there", async () => {
     const offered = await page.evaluate(`liton.post("devices/code", {})`);
     assert.equal(offered.status, 200);
+    assert.equal(offered.body.link, `${daemon}/ui/index.html#pair=${offered.body.code}`);
+    assert.equal(await page.evaluate(`fetch("/liton/v1/manifest").then((r) => r.json()).then((manifest) => manifest.address)`), daemon);
     const registered = await phone.evaluate(`liton.register("Phone", ${JSON.stringify(offered.body.code)})`);
     assert.equal(registered.status, 200, registered.body);
     assert.equal(registered.body.person.name, "Ada");

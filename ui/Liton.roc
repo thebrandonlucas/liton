@@ -408,7 +408,7 @@ Liton := [].{
 					# The setup's presets and themes, which a daemon may leave out.
 					match (res, decoded) {
 						(Err(Status(401)), _) => Pairing.refused(state)
-						(_, Ok(offered)) => Model.set_up({ ..Model.advertise(state, offered), locked: Liton.locked_by(text) }, Setup.offered_from_json(text) ?? Setup.offered(Setup.empty))
+						(_, Ok(offered)) => Model.set_up({ ..Model.advertise(state, offered), locked: Liton.locked_by(text), people: { ..state.people, address: Liton.address_in(text) } }, Setup.offered_from_json(text) ?? Setup.offered(Setup.empty))
 						(_, Err(_)) => { ..state, notice: "Could not read the daemon's manifest.", unreachable: Bool.True }
 					}
 				},
@@ -483,7 +483,7 @@ Liton := [].{
 					match outbox.key {
 						"review.v1" => Model.reviewed(state, outbox.serial, res ?? "")
 						"rooms.v1" => Model.rooms_answered(state, outbox.serial, res ?? "")
-						"tickets.v1" => Model.tickets_answered(state, outbox.serial, res ?? "")
+						"tickets.v1" => Model.tickets_answered(Model.image_answered(state, outbox.serial, res ?? ""), outbox.serial, res ?? "")
 						"start" => Model.start_answered(state, outbox.serial, res ?? "")
 						"schedules.v1" => Model.schedules_answered(state, outbox.serial, res ?? "")
 						"hosts.v1" => Model.hosts_answered(state, outbox.serial, res ?? "")
@@ -599,6 +599,15 @@ Liton := [].{
 				),
 			],
 		)
+
+	## Where the box's UI is, as a manifest's `address` says, such as
+	## `https://box.example.ts.net`; "" from a daemon that doesn't say.
+	address_in : Str -> Str
+	address_in = |text| {
+		said : Try({ address : Str }, _)
+		said = Json.parse(text)
+		said.map_ok(|{ address }| address) ?? ""
+	}
 
 	## Whether a manifest's `access` says this device's UI is locked; one
 	## from before roles says nothing, so it isn't.
@@ -1107,7 +1116,7 @@ Liton := [].{
 						),
 						Engine.when(
 							desk.map(|shown| !shown.link.is_empty()),
-							|| Html.div("settings-row", [Html.p_s(desk.map(|shown| shown.link), [Engine.class("help pair-link"), Engine.test_id("invite-link")]), Html.p("It joins one device, once, within 7 days: open it there. It isn't shown again.", "help")]),
+							|| Html.div("settings-row", [Html.p_s(desk.map(|shown| shown.link), [Engine.class("help pair-link"), Engine.test_id("invite-link")]), Pairing.copy_button(model, "invite-link", desk.map(|shown| shown.link), "Copy the invite link"), Html.p("It lets one person in, once, within 7 days, with no pairing code: send it to them. It isn't shown again.", "help")]),
 							|| Engine.text(""),
 						),
 					],
@@ -2778,10 +2787,11 @@ Liton := [].{
 			asked.map2(model.signal(), |editor, state| editor.ticket_id != "" and TicketDesk.editing_in(state.tickets, editor.pane_id) == editor.ticket_id),
 			||
 				Html.div_attrs(
-					[Engine.class("ticket-editor"), Engine.attr("data-part", "editor")],
+					[Engine.class("ticket-editor"), Engine.attr("data-part", "editor"), Engine.attr_s("data-attach-to", id.map(|pane_id| "ticket:${pane_id}"))],
 					[
 						Html.text_input(Engine.const("Ticket title"), "text", drafted("edit-title"), [], set_draft("edit-title")),
-						Html.textarea(Engine.const("Ticket body"), drafted("edit-body"), [Engine.attr("rows", "6"), Engine.attr("placeholder", "Describe it, in Markdown")], set_draft("edit-body")),
+						Html.textarea(Engine.const("Ticket body"), drafted("edit-body"), [Engine.attr("rows", "6"), Engine.attr("placeholder", "Describe it, in Markdown, pasting or dropping images"), Engine.ref_s(id.map(|pane_id| "composer-${pane_id}/edit-body"))], set_draft("edit-body")),
+						Liton.draft_images(model, id.map(|pane_id| "${pane_id}/edit-body")),
 						Html.text_input(Engine.const("Labels"), "text", drafted("edit-labels"), [Engine.attr("placeholder", "bug, ui")], set_draft("edit-labels")),
 						Html.div("ticket-editor-actions", [Html.button("Save", [Engine.class("primary")], model.update_by(asked, Model.save_ticket)), Html.button("Cancel", [], model.update_by(asked, Model.cancel_edit))]),
 					],
@@ -2796,6 +2806,28 @@ Liton := [].{
 				),
 		)
 	}
+
+	## The images a ticket's description being written under `key` shows,
+	## each a thumbnail, one on its way to the daemon marked Attaching….
+	draft_images : State(PaneCtx, Model.State), Signal(PaneCtx, Str) -> Elem(PaneCtx)
+	draft_images = |model, key|
+		Html.div(
+			"ticket-images",
+			[
+				Engine.each(
+					key.map2(model.signal(), |shown_key, state| Model.draft_images(state, shown_key)),
+					|image| image.key,
+					|row|
+						Html.div_attrs(
+							[Engine.class_s(row.field(|image| if (image.pending) "ticket-image pending" else "ticket-image"))],
+							[
+								Engine.element("img", [Engine.attr_s("src", row.field(|image| image.source)), Engine.attr_s("alt", row.field(|image| image.name))], []),
+								Html.span_s(row.field(|image| if (image.pending) "Attaching…" else ""), [Engine.class("ticket-image-status"), Engine.test_id("ticket-image-status")]),
+							],
+						),
+				),
+			],
+		)
 
 	## A ticket's key and a link to it where its source keeps it, if it
 	## has one.
@@ -5308,8 +5340,8 @@ Liton := [].{
 			],
 		)
 
-	## Inline Markdown: text, set as its class says, and links, which open in
-	## a new tab.
+	## Inline Markdown: text, set as its class says, links, which open in a
+	## new tab, and images the daemon keeps, each a link to itself.
 	spans : Signal(ctx, List(Markdown.Span)) -> Elem(ctx)
 	spans = |listed|
 		Engine.each(
@@ -5322,7 +5354,18 @@ Liton := [].{
 					[
 						Engine.when(
 							row.field(|keyed| !keyed.span.href.is_empty()),
-							|| Engine.element("a", [Engine.attr_s("href", row.field(|keyed| keyed.span.href)), Engine.attr("target", "_blank"), Engine.attr("rel", "noopener noreferrer")], [Engine.text_s(row.field(|keyed| keyed.span.text))]),
+							||
+								Engine.element(
+									"a",
+									[Engine.attr_s("href", row.field(|keyed| keyed.span.href)), Engine.attr("target", "_blank"), Engine.attr("rel", "noopener noreferrer")],
+									[
+										Engine.when(
+											row.field(|keyed| keyed.span.class == "image"),
+											|| Engine.element("img", [Engine.attr_s("src", row.field(|keyed| keyed.span.href)), Engine.attr_s("alt", row.field(|keyed| keyed.span.text)), Engine.test_id("markdown-image")], []),
+											|| Engine.text_s(row.field(|keyed| keyed.span.text)),
+										),
+									],
+								),
 							|| Engine.text_s(row.field(|keyed| keyed.span.text)),
 						),
 					],

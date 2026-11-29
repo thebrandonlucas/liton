@@ -383,7 +383,7 @@ routed! = |started, request, headers| {
 			Ok(text(401, "this device isn't signed in: sign in with a passkey, or pair it with a code from `liton pair` on the daemon's machine or Settings → Passkeys & devices on a device signed in").add_header("WWW-Authenticate", "Bearer realm=\"liton\""))
 		(_, _, _) if !route_allowed(context.access, path) => Ok(text(403, "this device's role can't use ${path}"))
 		(_, GET, "/") => Ok(Response.from_status(302).with_headers([{ name: "Location", value: "/ui/index.html" }]))
-		(_, GET, "/liton/v1/manifest") => manifest!(context)
+		(_, GET, "/liton/v1/manifest") => manifest!(context, ui_address(context, request, headers))
 		(_, POST, "/liton/v1/call") => call!(context, request)
 		(_, POST, "/liton/v1/poll") => polled_topics!(context, request)
 		(_, POST, "/liton/v1/refresh") => refreshed!(context)
@@ -399,6 +399,7 @@ routed! = |started, request, headers| {
 		(Ok(Device(id)), POST, "/liton/v1/logout") => logged_out!(context, id)
 		(_, POST, _) if path.starts_with(audio_route) => audio_chunk!(context, request, path.drop_prefix(audio_route))
 		(_, GET, _) if path.starts_with(attachments_route) => attachment!(context, path.drop_prefix(attachments_route))
+		(_, GET, _) if path.starts_with(TicketStore.image_route) => ticket_image!(context.db, path.drop_prefix(TicketStore.image_route))
 		_ => Ok(text(404, "Not found"))
 	}
 }
@@ -911,10 +912,10 @@ devices! = |{ db, person, .. }, asking| {
 
 ## Answers /liton/v1/devices/code: a new pairing code for another device of
 ## the person asking, for `pairing_code_ms`, when it expires, and the link
-## to the UI that pairs a browser with it, at the address the request came
-## to.
+## to the UI that pairs a browser with it, at the box's `ui_address`.
 pairing_code! : Context, Server.Request, List({ name : Str, value : Str }) => Try(Response, _)
-pairing_code! = |{ db, person, .. }, request, headers| {
+pairing_code! = |context, request, headers| {
+	{ db, person, .. } = context
 	now = now_ms!()
 	Sqlite.execute!({ db, query: "DELETE FROM pairing_codes WHERE expires_at <= :now;", params: { now } })?
 	random : { bytes : Sqlite.Blob }
@@ -922,16 +923,7 @@ pairing_code! = |{ db, person, .. }, request, headers| {
 	code = Auth.code(random.bytes.to_bytes())
 	expires_at = now + pairing_code_ms
 	Sqlite.execute!({ db, query: "INSERT INTO pairing_codes (code, expires_at, person_id) VALUES (:code, :expires_at, :person);", params: { code, expires_at, person } })?
-	served =
-		match request.authority() {
-			Present(named) =>
-				match named.port() {
-					Present(port) => "${named.host()}:${port.to_str()}"
-					Absent => named.host()
-				}
-			Absent => "localhost"
-		}
-	link = "${if (Auth.secure(headers)) "https" else "http"}://${served}/ui/index.html#pair=${code}"
+	link = "${ui_address(context, request, headers)}/ui/index.html#pair=${code}"
 	Ok(json(Json.to_str({ code, expires_at, link })))
 }
 
@@ -970,24 +962,46 @@ challenge_ms = 300_000
 ## The site passkeys are for, LITON_RP_ID, and the origin a browser on it
 ## shows, when the request came to it; else why passkeys can't be used.
 passkey_site : Context, Server.Request, List({ name : Str, value : Str }) -> Try({ rp_id : Str, origin : Str }, Response)
-passkey_site = |{ rp_id, .. }, request, headers| {
-	(host, port) =
-		match request.authority() {
-			Present(named) =>
-				match named.port() {
-					Present(number) => (named.host(), ":${number.to_str()}")
-					Absent => (named.host(), "")
-				}
-			Absent => ("", "")
-		}
+passkey_site = |context, request, headers| {
+	rp_id = context.rp_id
+	(host, _) = served_at(request)
 	if rp_id == "" {
 		Err(text(503, "passkeys need the box's name: set LITON_RP_ID, such as box.example.ts.net"))
 	} else if !host.caseless_ascii_equals(rp_id) {
 		Err(text(403, "passkeys are for ${rp_id}: open https://${rp_id}/ui/index.html to use them"))
-	} else if rp_id == "localhost" and !Auth.secure(headers) {
-		Ok({ rp_id, origin: "http://localhost${port}" })
 	} else {
-		Ok({ rp_id, origin: "https://${rp_id}${port}" })
+		Ok({ rp_id, origin: ui_address(context, request, headers) })
+	}
+}
+
+## The host and the port, as `:8095` or "", a request came to.
+served_at : Server.Request -> (Str, Str)
+served_at = |request|
+	match request.authority() {
+		Present(named) =>
+			match named.port() {
+				Present(number) => (named.host(), ":${number.to_str()}")
+				Absent => (named.host(), "")
+			}
+		Absent => ("", "")
+	}
+
+## Where the box's UI is, for the links it gives: at its name
+## (`LITON_RP_ID`), where passkeys work, `https://<name>`, with the port
+## the request came to if it came to that name, or `http://localhost:<port>`;
+## without a name, where the request came to.
+ui_address : Context, Server.Request, List({ name : Str, value : Str }) -> Str
+ui_address = |{ rp_id, .. }, request, headers| {
+	(host, port) = served_at(request)
+	secure = Auth.secure(headers)
+	if rp_id == "" {
+		"${if (secure) "https" else "http"}://${if (host == "") "localhost" else host}${port}"
+	} else if rp_id == "localhost" and !secure {
+		"http://localhost${port}"
+	} else if host.caseless_ascii_equals(rp_id) {
+		"https://${rp_id}${port}"
+	} else {
+		"https://${rp_id}"
 	}
 }
 
@@ -1300,15 +1314,15 @@ read_json! = |request| {
 ## Answers /liton/v1/manifest, once the remotes due are asked, with the
 ## presets the setup offers clients, as the device asking sees them, and
 ## its `access`: its role, and whether its UI is locked.
-manifest! : Context => Try(Response, _)
-manifest! = |context| {
+manifest! : Context, Str => Try(Response, _)
+manifest! = |context, address_given| {
 	remotes_cycle!(context)?
 	{ protocol, daemon, providers, transformers, topics } = offered_to(context.access, offered!(context)?)
 	access = match context.access {
 		Operator => { role: "operator", locked: Bool.False }
 		Holding(role) => { role: role.name, locked: role.locked }
 	}
-	Ok(json(Json.to_str({ protocol, daemon, providers, transformers, topics, setup: setup_to(context.access, context.setup), access })))
+	Ok(json(Json.to_str({ protocol, daemon, providers, transformers, topics, setup: setup_to(context.access, context.setup), access, address: address_given })))
 }
 
 ## What a device's role lets it do: everything, the owner's and any key's
@@ -1344,16 +1358,31 @@ scoped_projects = |access|
 	}
 
 ## Whether `access` lets a device use the route `path`: voice's audio is
-## voice.v1's, and a message's files chat.v1's.
+## voice.v1's, a message's files chat.v1's, and tickets' images
+## tickets.v1's.
 route_allowed : Access, Str -> Bool
 route_allowed = |access, path|
 	if path.starts_with(audio_route) {
 		allows(access, "voice.v1")
 	} else if path.starts_with(attachments_route) {
 		allows(access, "chat.v1")
+	} else if path.starts_with(TicketStore.image_route) {
+		allows(access, "tickets.v1")
 	} else {
 		Bool.True
 	}
+
+## An image a ticket shows, by its id, as kept (`AttachImage`): never
+## changed, so kept by the browser, and never taken for another type.
+ticket_image! : Sqlite.Db, Str => Try(Response, _)
+ticket_image! = |db, id| {
+	rows : List({ mime_type : Str, data : Sqlite.Blob })
+	rows = Sqlite.query_many!({ db, query: "SELECT mime_type, data FROM ticket_images WHERE id = :id;", params: { id }, limits: Sqlite.default_query_limits })?
+	match rows {
+		[{ mime_type, data }] => Ok(Response.from_status(200).with_headers([{ name: "Content-Type", value: mime_type }, { name: "Cache-Control", value: "private, max-age=31536000, immutable" }, { name: "X-Content-Type-Options", value: "nosniff" }]).with_body(data.to_bytes()))
+		_ => Ok(text(404, "no such image"))
+	}
+}
 
 ## The manifest as `access` sees it: the providers, transformers and topics
 ## of the capabilities it allows.
@@ -2490,6 +2519,17 @@ tickets_call! = |context, provider, asked| {
 					Ok(Ok(Accepted))
 				}
 			}
+		AttachImage({ source, name, mime_type, data }) =>
+			match TicketStore.refusal(ticket_projects!(db)?, asked).map_ok(|_| TicketStore.image_bytes(mime_type, data)) {
+				Ok(Err(why)) => refused(why)
+				Err(why) => refused(why)
+				Ok(Ok(bytes)) => {
+					random : { id : Str }
+					random = Sqlite.query!({ db, query: "SELECT lower(hex(randomblob(16))) AS id;", params: {}, limits: Sqlite.default_query_limits })?
+					Sqlite.execute!({ db, query: "INSERT INTO ticket_images (id, project_id, name, mime_type, data, created_by, created_at) VALUES (:id, :project_id, :name, :mime_type, :data, :created_by, :now);", params: { id: random.id, project_id: TicketStore.project_of(source) ?? "", name, mime_type, data: Sqlite.Blob.from_bytes(bytes), created_by: context.person, now } })?
+					Ok(Ok(Attached({ url: "${TicketStore.image_route}${random.id}" })))
+				}
+			}
 		CreateTicket({ source, title, body, labels }) => {
 			projects = ticket_projects!(db)?
 			match (TicketStore.refusal(projects, asked), projects.find_first(|project| TicketStore.project_of(source) == Ok(project.id))) {
@@ -3213,6 +3253,7 @@ create_tables! = |db| {
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS tickets (seq INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, number INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL, labels TEXT NOT NULL, assignees TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE (project_id, number));", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_flow (ticket_seq INTEGER NOT NULL, session_id TEXT NOT NULL, seen_at INTEGER NOT NULL, was_ahead INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (ticket_seq, session_id));", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_comments (seq INTEGER PRIMARY KEY AUTOINCREMENT, ticket_seq INTEGER NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL);", params: {} })?
+	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_images (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL, mime_type TEXT NOT NULL, data BLOB NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS file_cache (directory TEXT NOT NULL, what TEXT NOT NULL, fetched_at INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (directory, what));", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS remotes (name TEXT PRIMARY KEY, manifest TEXT NOT NULL DEFAULT '', manifest_at INTEGER NOT NULL DEFAULT 0, checked_at INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS remote_topics (remote TEXT NOT NULL, capability TEXT NOT NULL, topic TEXT NOT NULL, wanted_at INTEGER NOT NULL, cursor TEXT NOT NULL DEFAULT '', event TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', PRIMARY KEY (remote, capability, topic));", params: {} })?
@@ -5353,7 +5394,7 @@ expect {
 	(held == Holding(staff), access_of([staff], "") == Holding({ ..staff, name: "", capabilities: [], presets: [] }), access_of([staff], "operator"), access_of([], "staff") == Holding({ ..staff, capabilities: [], presets: [] }))
 		== (Bool.True, Bool.True, Operator, Bool.True)
 		and [allows(held, "rooms.v1"), allows(held, "chat.v1"), allows(Operator, "chat.v1")] == [Bool.True, Bool.False, Bool.True]
-		and ["/liton/v1/devices", "/liton/v1/devices/code", "/liton/v1/manifest", audio_route].map(|path| route_allowed(held, path)) == [Bool.True, Bool.True, Bool.True, Bool.False]
+		and ["/liton/v1/devices", "/liton/v1/devices/code", "/liton/v1/manifest", audio_route, "${TicketStore.image_route}abc"].map(|path| route_allowed(held, path)) == [Bool.True, Bool.True, Bool.True, Bool.False, Bool.False]
 }
 
 expect {
