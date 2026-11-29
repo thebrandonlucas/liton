@@ -20,6 +20,7 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Changed
 
+- Opened from an invite's link, the sign-in screen offers only the passkey the invite grants, with no pairing-code box: an invite needs no code.
 - Settings → People shows an invite as its whole link, at the box's name (`LITON_RP_ID`) or where you opened liton, such as `https://box.example.ts.net/ui/index.html#invite=…`, where it showed only `/ui/index.html#invite=…`, with a **Copy** button that says Copied; so does Add a device's link in Passkeys & devices. The manifest gives the box's `address`.
 - The Kai box example (`examples/litonfile-kai-box`) gives its staff a Tickets deck beside Rooms and Inbox: liton's Board, where they write tickets in the box's own projects, work on them and Start an agent on one.
 - Settings → People's invite no longer offers the `agent` role: people are invited, agents added. `liton invite --role agent` and `examples/room-agent/agent.mjs` still bring an agent that runs itself.

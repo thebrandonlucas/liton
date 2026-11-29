@@ -301,12 +301,20 @@ Pairing := [].{
 
 	## What the browser shows in place of the UI while it isn't signed in:
 	## signing in with a passkey, or making the one a link's pairing code or
-	## invite grants, with the owner's name if they have none; and a box for
-	## a pairing code, which pairs this browser as it is.
+	## invite grants, with the owner's name if they have none; and, but for an
+	## invite, which needs none, a box for a pairing code, which pairs this
+	## browser as it is.
 	screen : State(ctx, Model.State) -> Elem(ctx)
 	screen = |model| {
 		ceremony = model.signal().map(|state| state.pairing.ceremony)
 		granted = ceremony.map(|shown| shown.purpose != SignIn and shown.purpose != Register)
+		invited =
+			ceremony.map(
+				|shown| match shown.purpose {
+					Invite(_) => Bool.True
+					_ => Bool.False
+				},
+			)
 		Engine.when(
 			model.signal().map(|state| state.pairing.unpaired),
 			||
@@ -346,16 +354,21 @@ Pairing := [].{
 								Html.p_s(ceremony.map(|shown| shown.failed), [Engine.class("pair-failed"), Engine.attr("role", "alert"), Engine.test_id("passkey-failed")]),
 							],
 						),
-						Html.form(
-							"Pair this browser",
-							[Engine.class("pair-card"), Engine.on("submit", model.update(Pairing.send))],
-							[
-								Html.h2("Pair this browser", ""),
-								Html.p("Or pair it with a code: run liton pair on the daemon's machine, or Add a device in Settings → Passkeys & devices on one signed in.", "help"),
-								Html.text_input(Engine.const("Pairing code"), "text", model.signal().map(|state| state.pairing.code), [Engine.attr("placeholder", "ABCD-EFGH"), Engine.attr("autocomplete", "one-time-code"), Engine.attr("autocapitalize", "characters"), Engine.attr("spellcheck", "false"), Engine.class("pair-code")], model.set_value(|state, code| { ..state, pairing: { ..state.pairing, code } })),
-								Html.action_button(model.signal().map(|state| if (state.pairing.sending) "Pairing…" else "Pair"), model.signal().map(|state| state.pairing.sending), [Engine.attr("type", "submit")], model.update(Pairing.send)),
-								Html.p_s(model.signal().map(|state| state.pairing.failed), [Engine.class("pair-failed"), Engine.attr("role", "alert"), Engine.test_id("pair-failed")]),
-							],
+						Engine.when(
+							invited.map(|joining| !joining),
+							||
+								Html.form(
+									"Pair this browser",
+									[Engine.class("pair-card"), Engine.on("submit", model.update(Pairing.send))],
+									[
+										Html.h2("Pair this browser", ""),
+										Html.p("Or pair it with a code: run liton pair on the daemon's machine, or Add a device in Settings → Passkeys & devices on one signed in.", "help"),
+										Html.text_input(Engine.const("Pairing code"), "text", model.signal().map(|state| state.pairing.code), [Engine.attr("placeholder", "ABCD-EFGH"), Engine.attr("autocomplete", "one-time-code"), Engine.attr("autocapitalize", "characters"), Engine.attr("spellcheck", "false"), Engine.class("pair-code")], model.set_value(|state, code| { ..state, pairing: { ..state.pairing, code } })),
+										Html.action_button(model.signal().map(|state| if (state.pairing.sending) "Pairing…" else "Pair"), model.signal().map(|state| state.pairing.sending), [Engine.attr("type", "submit")], model.update(Pairing.send)),
+										Html.p_s(model.signal().map(|state| state.pairing.failed), [Engine.class("pair-failed"), Engine.attr("role", "alert"), Engine.test_id("pair-failed")]),
+									],
+								),
+							|| Engine.text(""),
 						),
 					],
 				),
