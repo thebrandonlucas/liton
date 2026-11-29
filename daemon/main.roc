@@ -1068,7 +1068,7 @@ session_made! = |transaction, context, person_id, passkey_id, name| {
 ## Answers /liton/v1/passkeys/register/finish: the new passkey of the person
 ## the challenge is for, once the browser's answer is checked
 ## (`WebAuthn.checked`): its credential id, its public key as SPKI, its
-## algorithm, ES256 or Ed25519, the authenticator data and client data, each
+## algorithm, ES256, Ed25519 or RS256, the authenticator data and client data, each
 ## base64url, and a name for it.
 register_finished! : Context, Server.Request, List({ name : Str, value : Str }) => Try(Response, _)
 register_finished! = |context, request, headers| {
@@ -1086,7 +1086,7 @@ register_finished! = |context, request, headers| {
 						Ok({ person_id, grant }) =>
 							match (WebAuthn.checked({ type: "webauthn.create", challenge: made.challenge, origin, rp_id }, client_data, authenticator_data), WebAuthn.public_key(made.alg, spki)) {
 								(Err(why), _) => Ok(text(400, why))
-								(_, Err(Unsupported)) => Ok(text(400, "liton takes passkeys of ES256 or Ed25519 alone"))
+								(_, Err(Unsupported)) => Ok(text(400, "this kind of passkey (COSE algorithm ${made.alg.to_str()}) isn't one liton takes: ES256, Ed25519, or RS256 of 2048 to 4096 bits"))
 								(Ok(data), Ok(key)) => {
 									now = now_ms!()
 									name = Str.from_utf8_lossy((made.name ?? "").trim().to_utf8().take_first(80))

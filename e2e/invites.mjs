@@ -1,11 +1,13 @@
 // node e2e/invites.mjs CDP, after `zig build daemon cli`: a box's invites,
 // against a daemon on a free port with a fresh database that requires
-// pairing, its site LITON_RP_ID=localhost: a person invited makes a passkey
-// in headless Chrome (e2e/passkey-page.mjs) and talks in the invite's room;
+// pairing, its site LITON_RP_ID=localhost: a person invited makes an RS256
+// passkey, as Windows Hello does, in headless Chrome (e2e/passkey-page.mjs),
+// signs in with it and talks in the invite's room;
 // an agent's invite gives a token alone, which the room agent example posts
 // with; and `liton people relink` gives a person a passkey again.
 // CDP is roc-signals's DevTools client, which `zig build e2e` passes; CHROME
-// names the browser (default `chromium` on PATH).
+// names the browser (default `chromium` on PATH). It stays within the 10
+// pairing and sign-in attempts the daemon takes a minute.
 import { execFile, spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -73,7 +75,8 @@ try {
     assert.equal((await liton(["login", pairing.stdout.split("\n")[0]])).code, 0);
   });
   const browser = await launch({ executablePath: process.env.CHROME || "chromium" });
-  const laptop = await opened(browser, daemon);
+  // Dana's laptop makes RS256 passkeys alone, as Windows Hello does.
+  const laptop = await opened(browser, daemon, [-257]);
   const phone = await opened(await browser.createBrowserContext(), daemon);
   const poll = (page, topics) => page.evaluate(`liton.post("poll", { topics: ${JSON.stringify(topics.map(([capability, topic]) => ({ capability, topic, after: "" })))} })`);
   let invited;
@@ -82,11 +85,22 @@ try {
     const secret = secret_of(invited);
     const redeemed = await laptop.evaluate(`liton.redeem(${JSON.stringify(secret)}, "Laptop")`);
     assert.equal(redeemed.status, 200, redeemed.body);
+    assert.equal(redeemed.alg, -257);
     assert.deepEqual([redeemed.body.person.name, redeemed.body.person.role], ["Dana", "staff"]);
     const polled = await poll(laptop, [["rooms.v1", "members/front-desk"]]);
     assert.deepEqual(polled.body.topics[0].events.at(-1).Members.map((member) => [member.name, member.role]), [["Owner", "Owner"], ["Dana", "Member"]]);
     const sent = await laptop.evaluate(`liton.post("call", { capability: "rooms.v1", request: { Send: { room_id: "front-desk", text: "Hello from Dana", place: "TopLevel", mentions: [] } } })`);
     assert.ok(sent.body.Ok.Sent, JSON.stringify(sent.body));
+  });
+  await step("Dana's RS256 passkey signs her in again, its signature checked, and one it didn't sign is refused", async () => {
+    assert.equal(await laptop.evaluate(`liton.post("logout", {}).then((r) => r.status)`), 200);
+    // One challenge, answered tampered and then intact, as the daemon takes
+    // 10 attempts a minute.
+    const answered = await laptop.evaluate(`liton.answer().then(async (answer) => ({ refused: await liton.post("login/finish", liton.tampered(answer)), signed: await liton.post("login/finish", answer) }))`);
+    assert.equal(answered.refused.status, 401);
+    assert.match(answered.refused.body, /signature is wrong/);
+    assert.equal(answered.signed.status, 200, answered.signed.body);
+    assert.equal(answered.signed.body.person.name, "Dana");
   });
   await step("an invite is used once, and a person's isn't redeemed for a token", async () => {
     assert.equal((await redeem({ secret: secret_of(invited) })).status, 401);
