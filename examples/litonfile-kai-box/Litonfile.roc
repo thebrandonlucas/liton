@@ -41,8 +41,8 @@ setup = {
 	deck: [Default.rooms.name, Default.inbox.name, tickets.name],
 	transformers: ["attention"],
 	roles: [
-		{ name: "staff", capabilities: ["rooms.v1", "voice.v1", "attention.v1", "tickets.v1", "chat.v1", "workspaces.v1"], presets: [Default.rooms.name, Default.inbox.name, tickets.name], locked: Bool.True },
-		{ name: "agent", capabilities: ["rooms.v1"], presets: [], locked: Bool.True },
+		{ name: "staff", capabilities: ["rooms.v1", "voice.v1", "attention.v1", "tickets.v1", "chat.v1", "workspaces.v1"], presets: [Default.rooms.name, Default.inbox.name, tickets.name], locked: Bool.True, projects: [] },
+		{ name: "agent", capabilities: ["rooms.v1"], presets: [], locked: Bool.True, projects: [] },
 	],
 }
 

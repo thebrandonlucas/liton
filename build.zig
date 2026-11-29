@@ -534,6 +534,12 @@ pub fn build(b: *std.Build) void {
     run_federation.step.dependOn(&install_daemon.step);
     run_federation.step.dependOn(&install_example.step);
     e2e_step.dependOn(&run_federation.step);
+    // A box shares one ticket project with another liton.
+    const run_shared_tickets = b.addSystemCommand(&.{ "node", "e2e/shared-tickets.mjs" });
+    run_shared_tickets.has_side_effects = true;
+    run_shared_tickets.step.dependOn(&install_daemon.step);
+    run_shared_tickets.step.dependOn(&install_cli.step);
+    e2e_step.dependOn(&run_shared_tickets.step);
     // Transcribes a fixture only with LITON_STT naming a running speech
     // engine (rig/speech/), and skips that check without one.
     const run_voice = b.addSystemCommand(&.{ "node", "e2e/voice.mjs" });

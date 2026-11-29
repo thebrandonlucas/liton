@@ -76,10 +76,34 @@ TicketDesk := [].{
 			Source(source_id) => { ..TicketDesk.everything, sources: [source_id] }
 		}
 
+	## A Board pane's scope from its `scope` option: "" for the one a Scopes
+	## pane picked, "All", or a project by its name (`project_name`).
+	pane_scope : State, Str -> Scope
+	pane_scope = |desk, named|
+		match named {
+			"" => desk.scope
+			"All" => All
+			_ => Source(desk.listing.sources.find_first(|source| TicketDesk.project_name(source) == named).map_ok(|source| source.id) ?? named)
+		}
+
+	## How a Board's `scope` option names a project: by its name, a host's
+	## under the host's, as `box/Feedback`.
+	project_name : Tickets.Source -> Str
+	project_name = |source|
+		match source.provider.split_first("/") {
+			Ok({ before: host, .. }) => "${host}/${source.name}"
+			Err(_) => source.name
+		}
+
+	## Whether a provider keeps tickets as liton does: the daemon's own, or a
+	## liton host's, under its name, as `box/tickets`.
+	kept_by_liton : Str -> Bool
+	kept_by_liton = |provider| provider == "tickets" or provider.ends_with("/tickets")
+
 	## A Board pane's filter: its scope's, narrowed by what its own sets.
-	board_filter : State, Str -> Tickets.Filter
-	board_filter = |desk, pane| {
-		scoped = TicketDesk.scope_filter(desk, desk.scope)
+	board_filter : State, Str, Scope -> Tickets.Filter
+	board_filter = |desk, pane, scope| {
+		scoped = TicketDesk.scope_filter(desk, scope)
 		own = TicketDesk.board(desk, pane).filter
 		{
 			sources: if (own.sources.is_empty()) scoped.sources else own.sources,
@@ -94,9 +118,9 @@ TicketDesk := [].{
 	## those started first, leaving out kinds without tickets; on a board, in a
 	## column for each status of its one source, else for each kind, those
 	## open first. Kinds its filter leaves out have no column.
-	groups : State, Str, [List, Board] -> List(Group)
-	groups = |desk, pane, layout| {
-		filter = TicketDesk.board_filter(desk, pane)
+	groups : State, Str, Scope, [List, Board] -> List(Group)
+	groups = |desk, pane, scope, layout| {
+		filter = TicketDesk.board_filter(desk, pane, scope)
 		tickets = TicketDesk.listed(desk, { pane, filter })
 		by_kind = |kind| { key: "kind:${TicketDesk.kind_name(kind)}", title: TicketDesk.kind_name(kind), kind, tickets: tickets.keep_if(|ticket| ticket.status.kind == kind) }
 		shown_kind = |kind| filter.kinds.is_empty() or filter.kinds.contains(kind)
@@ -207,10 +231,10 @@ TicketDesk := [].{
 		{ sources, tickets: desk.listing.tickets.map(changed).concat(making) }
 	}
 
-	## The daemon's own projects, those being created too, which new
-	## tickets go in.
+	## The projects of the daemon and its liton hosts, those being created
+	## too, which new tickets go in.
 	projects : State -> List(Tickets.Source)
-	projects = |desk| TicketDesk.listing_shown(desk).sources.keep_if(|source| source.provider == "tickets")
+	projects = |desk| TicketDesk.listing_shown(desk).sources.keep_if(|source| TicketDesk.kept_by_liton(source.provider))
 
 	## The project a Board pane writes a new ticket in, if it writes one.
 	composing_in : State, Str -> Try(Str, [Closed])
@@ -408,9 +432,9 @@ expect {
 	started = { ..summary("t3", "Mine", "2026-01-03T08:00:00.000Z"), status: status("doing", Started), assignees: [{ id: "ada", name: "Ada" }] }
 	two = { ..desk, listing: { ..desk.listing, tickets: desk.listing.tickets.append(started) } }
 	titles = |groups| groups.map(|group| (group.title, group.tickets.map(|shown| shown.key)))
-	titles(TicketDesk.groups(two, "board", List)) == [("Started", ["#3"]), ("Open", ["#2", "#1"])]
-		and titles(TicketDesk.groups(two, "board", Board)) == [("open", ["#2", "#1"]), ("closed", [])]
-		and titles(TicketDesk.groups({ ..two, scope: Mine }, "board", List)) == [("Started", ["#3"])]
+	titles(TicketDesk.groups(two, "board", All, List)) == [("Started", ["#3"]), ("Open", ["#2", "#1"])]
+		and titles(TicketDesk.groups(two, "board", All, Board)) == [("open", ["#2", "#1"]), ("closed", [])]
+		and titles(TicketDesk.groups(two, "board", Mine, List)) == [("Started", ["#3"])]
 		and TicketDesk.scopes(two).map(|scope| scope.count) == [3, 1, 2, 3]
 }
 
@@ -420,4 +444,14 @@ expect {
 	asked = { ..opened, links: [{ session_id: "s", ticket_id: "t2", inferred: Bool.True }], asked: [{ serial: 4, request: Comment({ ticket_id: "t1", body: "On it" }), accepted: 0 }, { serial: 5, request: Link({ session_id: "s", ticket_id: "t1" }), accepted: 0 }] }
 	TicketDesk.ticket_shown(asked, "t1").map_ok(|shown| shown.comments.map(|comment| (comment.id, comment.author.name, comment.body))) == Ok([("pending-4", "Ada", "On it")])
 		and TicketDesk.links_shown(asked) == [{ session_id: "s", ticket_id: "t1", inferred: Bool.False }]
+}
+
+# A Board pane's scope option names a project, a host's under the host's,
+# or else follows the Scopes pane's.
+expect {
+	feedback = { id: "box/tickets/p1", provider: "box/tickets", name: "Feedback", url: "", me: Err(Missing), people: [], statuses: [], repo: Err(Missing) }
+	office = { ..feedback, id: "tickets/p2", provider: "tickets", name: "Office" }
+	shown = { ..TicketDesk.initial, listing: { sources: [feedback, office], tickets: [] }, scope: Mine }
+	[TicketDesk.pane_scope(shown, ""), TicketDesk.pane_scope(shown, "All"), TicketDesk.pane_scope(shown, "box/Feedback"), TicketDesk.pane_scope(shown, "Office"), TicketDesk.pane_scope(shown, "Feedback")] == [Mine, All, Source("box/tickets/p1"), Source("tickets/p2"), Source("Feedback")]
+		and TicketDesk.kept_by_liton("box/tickets") and !TicketDesk.kept_by_liton("github")
 }
