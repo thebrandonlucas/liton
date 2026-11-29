@@ -2836,6 +2836,8 @@ Liton := [].{
 					|| Html.div(
 						"ticket-field ticket-start",
 						[
+							Html.span_s(Engine.const("Agent"), [Engine.class("field-name"), Engine.attr("aria-hidden", "true")]),
+							Html.span_s(summary.map2(model.signal(), |listed, state| Model.start_missing(state, Model.repo_of(state, listed.source))), [Engine.class("ticket-start-missing"), Engine.test_id("ticket-start-missing")]),
 							Dropdown.select(Engine.const("Agent to start"), summary.map2(model.signal(), |listed, state| Model.start_offered(state, Model.repo_of(state, listed.source)).agent), [], Liton.choices(summary.map2(model.signal(), |listed, state| Model.repo_agents(state, Model.repo_of(state, listed.source)).map(|kind| { value: kind.agent, label: kind.agent }))), model.set_value(|state, agent| { ..state, start_choice: { agent, model: "" } })),
 							Dropdown.select(Engine.const("Model to start"), summary.map2(model.signal(), |listed, state| Model.start_offered(state, Model.repo_of(state, listed.source)).model), [], Liton.choices(summary.map2(model.signal(), |listed, state| [{ value: "", label: "Default model" }].concat(Model.start_models(state, Model.repo_of(state, listed.source))))), model.set_value_by(summary.map(|listed| listed.source), |state, source, picked| { ..state, start_choice: { ..Model.start_offered(state, Model.repo_of(state, source)), model: picked } })),
 							Html.button_s(summary.map2(model.signal(), |listed, state| if (state.ticket_start.ticket_id == listed.id) "Starting…" else "Start"), [Html.boolean("disabled", summary.map2(model.signal(), |listed, state| state.ticket_start.ticket_id == listed.id)), Engine.class("primary")], model.update_by(summary.map(|listed| listed.id), Model.start_ticket)),

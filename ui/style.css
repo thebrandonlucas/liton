@@ -935,6 +935,9 @@ kbd:empty { display: none; }
 .ticket-fields { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
 .ticket-field { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; margin: 0; padding: 0; border: none; }
 .ticket-field .field-name { flex: none; width: 80px; padding: 0; }
+/* Start's row says why it offers no kind of agent in place of its empty choices. */
+.ticket-start-missing { color: var(--muted); }
+.ticket-start-missing:empty, .ticket-start:has(.ticket-start-missing:not(:empty)) select { display: none; }
 .ticket-saving { font: 11px var(--font-mono); color: var(--muted); }
 /* The Board preset: scopes, the tickets in dense single-line rows grouped
    by status, and the properties of the one under the cursor. */
