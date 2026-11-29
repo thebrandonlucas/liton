@@ -776,12 +776,26 @@ knows (People), the person asking its `me`. `LinkRepo` names the
 workspaces.v1 project a project's tickets are worked in, `""` for none,
 which its source then gives as `repo`.
 
+`AttachImage` keeps an image with a project, for its tickets' Markdown:
+its file's `name`, `mime_type` (PNG, JPEG, GIF, WebP or AVIF; never SVG,
+which could run as a page of the daemon's) and its bytes in base64, up to
+10 MB, as a chat message's attachments hold together. The daemon keeps it
+in its database, beside the project's tickets (table `ticket_images`), so
+a backup of the database holds it, and answers `{"Attached": {"url"}}`,
+where it serves it: `GET /liton/v1/tickets/images/<id>`, to whoever may
+use `tickets.v1`, never changed, so browsers keep it. A ticket's body
+shows it as `![name](url)`; clients show as images only such URLs of the
+daemon's, any other image as a link, so reading a ticket tells no other
+site who reads it.
+
 ```json
 { "capability": "tickets.v1", "request": { "CreateProject": { "name": "liton", "prefix": "" } } }
 { "Ok": { "Created": { "id": "tickets/9f2c41d07a3e8b15", "key": "LIT" } } }
 { "capability": "tickets.v1", "request": { "CreateTicket": { "source": "tickets/9f2c41d07a3e8b15", "title": "Drop images in the composer", "body": "", "labels": ["ui"] } } }
 { "Ok": { "Created": { "id": "tickets/1", "key": "LIT-1" } } }
 { "capability": "tickets.v1", "request": { "EditTicket": { "ticket_id": "tickets/1", "title": "Drop and paste images", "body": "In the composer.", "labels": ["ui"] } } }
+{ "capability": "tickets.v1", "request": { "AttachImage": { "source": "tickets/9f2c41d07a3e8b15", "name": "shot.png", "mime_type": "image/png", "data": "iVBORw0KGgo…" } } }
+{ "Ok": { "Attached": { "url": "/liton/v1/tickets/images/5b0c2e9d41f7a8c36e1d9f0b2a4c7e18" } } }
 ```
 
 The mock provider offers it with scripted tickets of two sources, one

@@ -41,6 +41,57 @@ TicketStore := [].{
 	project_of : Str -> Try(Str, [NotOurs])
 	project_of = |source| if (source.starts_with("${TicketStore.provider}/")) Ok(source.drop_prefix("${TicketStore.provider}/")) else Err(NotOurs)
 
+	## Where the daemon serves the images its tickets show, each by its id.
+	image_route : Str
+	image_route = "/liton/v1/tickets/images/"
+
+	## The most an image attached to a ticket holds: 10 MB, as a chat
+	## message's attachments together.
+	image_limit : U64
+	image_limit = 10 * 1024 * 1024
+
+	## The kinds of image a ticket keeps: those a browser shows and can't
+	## run, so no SVG.
+	image_types : List(Str)
+	image_types = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]
+
+	## The bytes of an image an AttachImage sends as `mime_type` and base64
+	## `data`, or why the daemon won't keep it.
+	image_bytes : Str, Str -> Try(List(U8), Str)
+	image_bytes = |mime_type, data|
+		if !TicketStore.image_types.contains(mime_type) {
+			Err("a ticket keeps PNG, JPEG, GIF, WebP and AVIF images, not ${mime_type}")
+		} else {
+			match TicketStore.from_base64(data) {
+				Err(Invalid) => Err("the image isn't in base64")
+				Ok(bytes) if bytes.len() > TicketStore.image_limit => Err("an image attaches up to 10 MB")
+				Ok(bytes) => Ok(bytes)
+			}
+		}
+
+	## The bytes base64 `text` holds, its padding optional.
+	from_base64 : Str -> Try(List(U8), [Invalid])
+	from_base64 = |text| {
+		padded = text.to_utf8()
+		symbols = padded.take_first(padded.len() - (if (padded.ends_with(['=', '='])) 2 else if (padded.ends_with(['='])) 1 else 0))
+		sextet = |symbol| (if (symbol >= 'A' and symbol <= 'Z') symbol - 'A' else if (symbol >= 'a' and symbol <= 'z') symbol - 'a' + 26 else if (symbol >= '0' and symbol <= '9') symbol - '0' + 52 else if (symbol == '+') 62 else if (symbol == '/') 63 else 64).to_u32()
+		var $bytes = []
+		var $start = 0
+		var $valid = symbols.len() % 4 != 1
+		while $valid and $start < symbols.len() {
+			start = $start
+			at = |index| if (start + index < symbols.len()) sextet(symbols.get(start + index) ?? 0) else 0
+			count = symbols.len() - start
+			$valid = at(0) < 64 and at(1) < 64 and at(2) < 64 and at(3) < 64
+			value = at(0) * 262144 + at(1) * 4096 + at(2) * 64 + at(3)
+			$bytes = $bytes.append((value // 65536).to_u8_wrap())
+			$bytes = if (count > 2) $bytes.append((value // 256 % 256).to_u8_wrap()) else $bytes
+			$bytes = if (count > 3) $bytes.append((value % 256).to_u8_wrap()) else $bytes
+			$start = start + 4
+		}
+		if ($valid) Ok($bytes) else Err(Invalid)
+	}
+
 	## The id of the ticket `seq`.
 	id_of : I64 -> Str
 	id_of = |seq| "${TicketStore.provider}/${seq.to_str()}"
@@ -79,7 +130,7 @@ TicketStore := [].{
 	prefix_asked : { name : Str, prefix : Str } -> Str
 	prefix_asked = |{ name, prefix }| if (prefix.trim() == "") TicketStore.prefix_of(name) else Str.from_utf8_lossy(prefix.trim().to_utf8().map(|byte| if (byte >= 'a' and byte <= 'z') byte - 32 else byte))
 
-	## Why a CreateTicket, CreateProject or LinkRepo can't be made among
+	## Why a CreateTicket, CreateProject, LinkRepo or AttachImage can't be made among
 	## `projects`, if it can't. A prefix is 1 to 6 capitals and digits, a capital first, and
 	## one project's alone.
 	refusal : List(Project), Tickets.Request -> Try({}, Str)
@@ -91,7 +142,7 @@ TicketStore := [].{
 					Ok(project_id) if projects.any(|project| project.id == project_id) => Ok({})
 					_ => Err("there is no project ${source}")
 				}
-			LinkRepo({ source, .. }) =>
+			LinkRepo({ source, .. }) | AttachImage({ source, .. }) =>
 				match TicketStore.project_of(source) {
 					Ok(project_id) if projects.any(|project| project.id == project_id) => Ok({})
 					_ => Err("there is no project ${source}")
@@ -133,3 +184,5 @@ expect {
 	(TicketStore.refusal(projects, CreateProject({ name: "Lit", prefix: "" })), TicketStore.refusal(projects, CreateProject({ name: "kai", prefix: "" })), TicketStore.refusal(projects, CreateProject({ name: "x", prefix: "9X" })).is_err(), TicketStore.refusal(projects, CreateTicket({ source: "tickets/p1", title: " ", body: "", labels: [] })).is_err(), TicketStore.refusal(projects, CreateTicket({ source: "tickets/p2", title: "Go", body: "", labels: [] })).is_err())
 		== (Err("the prefix LIT is liton's"), Ok({}), Bool.True, Bool.True, Bool.True)
 }
+expect TicketStore.from_base64("aGk=") == Ok(['h', 'i']) and TicketStore.from_base64("aGk") == Ok(['h', 'i']) and TicketStore.from_base64("+/8=") == Ok([0xfb, 0xff]) and TicketStore.from_base64("YWJj") == Ok(['a', 'b', 'c']) and TicketStore.from_base64("a-b_") == Err(Invalid) and TicketStore.from_base64("A") == Err(Invalid)
+expect TicketStore.image_bytes("image/png", "aGk=") == Ok(['h', 'i']) and TicketStore.image_bytes("image/svg+xml", "aGk=").is_err()

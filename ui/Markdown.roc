@@ -5,9 +5,10 @@
 ## Blocks: ATX headings, paragraphs, block quotes, fenced and indented code,
 ## bullet and ordered lists (nested by indentation), thematic breaks and
 ## tables, as their source. Inline: code spans, emphasis, strong emphasis,
-## strikethrough, links (http, https and mailto only; images show as links
-## to them), autolinks (`<url>` and bare `https://` links), backslash
-## escapes, a few entities and hard line breaks. Raw HTML is text.
+## strikethrough, links (http, https and mailto only; images the daemon
+## keeps show, any other as a link to it), autolinks (`<url>` and bare
+## `https://` links), backslash escapes, a few entities and hard line
+## breaks. Raw HTML is text.
 ##
 ## roc-signals 0.5.0 draws a tree from data only to a depth fixed in the
 ## code (roc-issues RS-013), so blocks are flat: a nested list is one list
@@ -48,6 +49,12 @@ Markdown := [].{
 		marked = |spans| spans.join_map(|span| if (span.class.contains("code") or !span.href.is_empty()) [span] else mentioned(span, names))
 		parsed.map(|block| { ..block, spans: marked(block.spans), items: block.items.map(|item| { ..item, spans: marked(item.spans) }) })
 	}
+
+	## Whether an image at `url` shows as itself: one a ticket keeps in the
+	## daemon (tickets.v1's `AttachImage`), never one from elsewhere, which
+	## would tell that site who reads it.
+	shown_image : Str -> Bool
+	shown_image = |url| url.starts_with("/liton/v1/tickets/images/") and !url.contains("..")
 }
 
 ## A span split where it mentions one of `names`, the first first.
@@ -488,9 +495,9 @@ span_at = |bytes, i, style| {
 	} else if c == '*' or c == '_' or (c == '~' and next == '~') {
 		emphasis(bytes, i, style) ?? plain
 	} else if c == '!' and next == '[' {
-		link(bytes, i + 1, style) ?? plain
+		link(bytes, i + 1, style, Image) ?? plain
 	} else if c == '[' {
-		link(bytes, i, style) ?? plain
+		link(bytes, i, style, Link) ?? plain
 	} else if c == '<' {
 		autolink(bytes, i, style) ?? plain
 	} else if c == '&' {
@@ -602,9 +609,11 @@ closing_delimiter = |bytes, from, c, n| {
 safe : Str -> Bool
 safe = |url| ["https://", "http://", "mailto:"].any(|scheme| url.with_ascii_lowercased().starts_with(scheme))
 
-## `[text](url "title")`, or `![alt](src)` from the `[`, as a link to it.
-link : List(U8), U64, Style -> Try(Spanned, [NotLink])
-link = |bytes, i, style|
+## `[text](url "title")`, or `![alt](src)` from the `[`, as a link to it;
+## an image the daemon keeps (`Markdown.shown_image`) as itself, its alt its
+## text and its class `image`.
+link : List(U8), U64, Style, [Image, Link] -> Try(Spanned, [NotLink])
+link = |bytes, i, style, kind|
 	match matching(bytes, i, '[', ']') {
 		Ok(close) if (bytes.get(close + 1) ?? 0) == '(' =>
 			match matching(bytes, close + 1, '(', ')') {
@@ -612,7 +621,10 @@ link = |bytes, i, style|
 					label = bytes.sublist({ start: i + 1, len: close - i - 1 })
 					target = Str.from_utf8_lossy(bytes.sublist({ start: close + 2, len: end - close - 2 })).trim()
 					url = (target.split_first(" ").map_ok(|parts| parts.before) ?? target).drop_prefix("<").drop_suffix(">")
-					Ok({ out: Spans(spans_of(label, if (safe(url) and style.href.is_empty()) { ..style, href: url } else style)), next: end + 1 })
+					if (kind == Image and Markdown.shown_image(url))
+						Ok({ out: Spans([{ text: Str.from_utf8_lossy(label), class: "image", href: url }]), next: end + 1 })
+					else
+						Ok({ out: Spans(spans_of(label, if (safe(url) and style.href.is_empty()) { ..style, href: url } else style)), next: end + 1 })
 				}
 				Err(_) => Err(NotLink)
 			}
@@ -705,3 +717,4 @@ expect Markdown.blocks("1. Run:\n   ```\n   x\n   ```\n2. Done").map(|block| (bl
 expect Markdown.blocks("| a | b |\n|---|:-:|\n| 1 | `x|y` |\nafter").map(|block| (block.kind, block.code.text)) == [(Code, "| a | b |\n|---|:-:|\n| 1 | `x|y` |"), (Paragraph, "")]
 expect Markdown.blocks("## Plan ##").map(|block| (block.kind, block.level, block.spans)) == [(Heading, 2, [{ text: "Plan", class: "", href: "" }])]
 expect Markdown.blocks("```\na\n\nb\n```").map(|block| block.code.text) == ["a\n\nb"]
+expect inline("![shot](/liton/v1/tickets/images/ab12) ![x](https://example.org/x.png)") == [{ text: "shot", class: "image", href: "/liton/v1/tickets/images/ab12" }, { text: " ", class: "", href: "" }, { text: "x", class: "", href: "https://example.org/x.png" }]

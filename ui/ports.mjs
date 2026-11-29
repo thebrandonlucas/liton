@@ -172,7 +172,9 @@ const swipe = (_, { emit }) => {
 // into it, or picked with its Attach button, a file input whose
 // `data-attach` names the composer's pane. Images are read as base64, text
 // files (text/*, JSON and the like, or a name such files have) as text,
-// each of up to 10 MB; the rest are refused by name.
+// each of up to 10 MB; the rest are refused by name. A box marked
+// `data-attach-to`, such as a ticket's description, takes them as well,
+// named by that.
 const text_types = /^(text\/|application\/(json|xml|javascript|toml|yaml|x-sh))/;
 const text_names = /\.(md|txt|roc|zig|rs|js|mjs|ts|tsx|json|toml|ya?ml|nix|sh|py|go|c|h|css|html|csv|log|diff|patch|sql)$/i;
 const base64 = (file) =>
@@ -183,7 +185,7 @@ const base64 = (file) =>
     reader.readAsDataURL(file);
   });
 const attach = (_, { emit }) => {
-  const pane_of = (target) => (target instanceof Element ? target.closest(".composer")?.querySelector("[data-attach]")?.getAttribute("data-attach") : null);
+  const pane_of = (target) => (target instanceof Element ? target.closest("[data-attach-to]")?.getAttribute("data-attach-to") ?? target.closest(".composer")?.querySelector("[data-attach]")?.getAttribute("data-attach") : null);
   const read = async (pane, files) => {
     const attachments = [], refused = [];
     for (const file of files) {

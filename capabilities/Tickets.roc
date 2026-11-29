@@ -61,7 +61,9 @@ Tickets := [].{
 	## `LIT-12`, or with one made of its name for "": each answers `Created`
 	## with the new one's id and key. `LinkRepo` names the workspaces.v1
 	## project a source's tickets are worked in, "" for none, answering
-	## `Accepted`.
+	## `Accepted`. `AttachImage` keeps an image, its bytes in base64, with a
+	## source of the daemon's own, for its tickets' Markdown to show, and
+	## answers `Attached` with the URL the daemon serves it at.
 	Request : [
 		ListTickets(Filter),
 		GetTicket({ ticket_id : Str }),
@@ -72,13 +74,14 @@ Tickets := [].{
 		CreateTicket({ source : Str, title : Str, body : Str, labels : List(Str) }),
 		CreateProject({ name : Str, prefix : Str }),
 		LinkRepo({ source : Str, repo : Str }),
+		AttachImage({ source : Str, name : Str, mime_type : Str, data : Str }),
 		Link({ session_id : Str, ticket_id : Str }),
 		Unlink({ session_id : Str }),
 	]
 
-	## What a request answers: a listing, one ticket, what was created, or
-	## that the provider took it.
-	Response : [Listed(Listing), Ticket(Ticket), Created({ id : Str, key : Str }), Accepted]
+	## What a request answers: a listing, one ticket, what was created, an
+	## image's URL, or that the provider took it.
+	Response : [Listed(Listing), Ticket(Ticket), Created({ id : Str, key : Str }), Attached({ url : Str }), Accepted]
 
 	## Open and started tickets, of every source and assignee.
 	open : Filter
