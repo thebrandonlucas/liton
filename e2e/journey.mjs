@@ -251,6 +251,7 @@ try {
     await page.click(".settings-toggle");
     await click("Settings", "button", "Rooms preset");
     await click("Settings", ".settings-close", "Back");
+    await until("#general listed", () => page.evaluate(() => [...document.querySelectorAll(".room-name")].some((b) => b.textContent.includes("general"))), 10000);
     await page.evaluate(() => [...document.querySelectorAll(".room-name")].find((b) => b.textContent.includes("general")).click());
     await until("the thread's replies", () => page.evaluate(() => !!document.querySelector('[data-testid="room-replies"]')));
     await page.evaluate(() => document.querySelector('[data-testid="room-replies"]').click());
