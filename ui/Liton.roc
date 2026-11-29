@@ -1605,8 +1605,8 @@ Liton := [].{
 		)
 	}
 
-	## A control for one of a pane's options, from its kind: a checkbox, or a
-	## drop-down of its choices.
+	## A control for one of a pane's options, from its kind: a checkbox, a
+	## drop-down of its choices, or a text box.
 	option_control : State(PaneCtx, Model.State), Signal(PaneCtx, Model.Pane), RowRef(PaneCtx, Widgets.Option) -> Elem(Row(PaneCtx, Widgets.Option))
 	option_control = |model0, pane0, row| {
 		model = model0.lift_row()
@@ -1620,23 +1620,28 @@ Liton := [].{
 			|option|
 				match option.kind {
 					Choice({ choices: listed, .. }) => listed
-					Bool(_) => []
+					_ => []
 				},
 		)
-		checkbox = row.field(
+		control = row.field(
 			|option|
 				match option.kind {
-					Bool(_) => Bool.True
-					Choice(_) => Bool.False
+					Bool(_) => Checkbox
+					Choice(_) => Choices
+					Text(_) => Typed
 				},
 		)
 		Html.div(
 			"settings-option",
 			[
 				Engine.when(
-					checkbox,
+					control.map(|kind| kind == Checkbox),
 					|| Engine.element("label", [], [Html.checkbox(option_label, value.map(|shown| shown == "true"), [], set_checked), Engine.text_s(option_label)]),
-					|| Engine.element("label", [], [Engine.text_s(option_label), Dropdown.select(option_label, value, [], [Engine.each(option_choices, |choice| choice, |choice| Dropdown.option_s(choice.key()))], set)]),
+					|| Engine.when(
+						control.map(|kind| kind == Typed),
+						|| Engine.element("label", [], [Engine.text_s(option_label), Html.text_input(option_label, "text", value, [], set)]),
+						|| Engine.element("label", [], [Engine.text_s(option_label), Dropdown.select(option_label, value, [], [Engine.each(option_choices, |choice| choice, |choice| Dropdown.option_s(choice.key()))], set)]),
+					),
 				),
 				Html.p_s(row.field(|option| option.help), [Engine.class("help")]),
 			],
@@ -2659,7 +2664,7 @@ Liton := [].{
 					"ticket-title",
 					[
 						Engine.element("h3", [Engine.class("ticket-heading")], [Engine.text_s(summary.map(|listed| if (listed.id.is_empty()) "No such ticket" else listed.title))]),
-						Engine.when(summary.map(|listed| listed.provider == "tickets"), || Html.button("Edit", [Html.aria_label("Edit the ticket")], model.update_by(asked, Model.edit_ticket)), || Engine.text("")),
+						Engine.when(summary.map(|listed| TicketDesk.kept_by_liton(listed.provider)), || Html.button("Edit", [Html.aria_label("Edit the ticket")], model.update_by(asked, Model.edit_ticket)), || Engine.text("")),
 					],
 				),
 		)
@@ -2694,7 +2699,7 @@ Liton := [].{
 					],
 				),
 				Engine.when(
-					summary.map(|listed| listed.provider == "tickets"),
+					summary.map(|listed| TicketDesk.kept_by_liton(listed.provider)),
 					|| Html.div(
 						"ticket-field",
 						[
@@ -2705,7 +2710,7 @@ Liton := [].{
 					|| Engine.text(""),
 				),
 				Engine.when(
-					summary.map(|listed| listed.provider == "tickets"),
+					summary.map(|listed| TicketDesk.kept_by_liton(listed.provider)),
 					|| Html.div(
 						"ticket-field ticket-start",
 						[
@@ -2882,7 +2887,7 @@ Liton := [].{
 				Html.div_attrs(
 					[Engine.class("board-compose"), Engine.attr("data-part", "compose")],
 					[
-						Dropdown.select(Engine.const("Project"), source.map(|chosen| chosen ?? ""), [], Liton.choices(model.signal().map(|state| TicketDesk.projects(state.tickets).map(|project| { value: project.id, label: project.name }))).append(Dropdown.option("", "New project…")), model.set_value_by(id, Model.choose_project)),
+						Dropdown.select(Engine.const("Project"), source.map(|chosen| chosen ?? ""), [], Liton.choices(model.signal().map(|state| TicketDesk.projects(state.tickets).map(|project| { value: project.id, label: TicketDesk.project_name(project) }))).append(Dropdown.option("", "New project…")), model.set_value_by(id, Model.choose_project)),
 						Engine.when(
 							source.map(|chosen| chosen == Ok("")),
 							|| Html.div("compose-fields", [Html.text_input(Engine.const("Project name"), "text", drafted("new-project"), [Engine.attr("placeholder", "liton")], set_draft("new-project")), Html.button("Create project", [Engine.class("primary")], model.update_by(id, Model.create_project))]),
@@ -2899,7 +2904,7 @@ Liton := [].{
 	board_list : State(PaneCtx, Model.State), Signal(PaneCtx, Str) -> Elem(PaneCtx)
 	board_list = |model, id| {
 		layout = id.map2(model.signal(), |pane_id, state| Model.board_layout(state, pane_id))
-		groups = id.map2(model.signal(), |pane_id, state| TicketDesk.groups(state.tickets, pane_id, Model.board_layout(state, pane_id)))
+		groups = id.map2(model.signal(), |pane_id, state| TicketDesk.groups(state.tickets, pane_id, Model.board_scope(state, pane_id), Model.board_layout(state, pane_id)))
 		laid_out = |name, value| Html.button(name, [Engine.class("layout"), Html.aria_label("Show as a ${name.with_ascii_lowercased()}"), Html.flag("aria-pressed", layout.map(|shown| shown == value))], model.update_by(id, |state, pane_id| Model.set_option(state, pane_id, "layout", name)))
 		Engine.element(
 			"div",
@@ -2908,7 +2913,7 @@ Liton := [].{
 				Html.div(
 					"board-bar",
 					[
-						Html.span_s(model.signal().map(|state| TicketDesk.scope_name(state.tickets, state.tickets.scope)), [Engine.class("board-scope")]),
+						Html.span_s(id.map2(model.signal(), |pane_id, state| TicketDesk.scope_name(state.tickets, Model.board_scope(state, pane_id))), [Engine.class("board-scope")]),
 						Html.text_input(Engine.const("Search tickets"), "search", id.map2(model.signal(), |pane_id, state| TicketDesk.board(state.tickets, pane_id).filter.text), [Engine.attr("placeholder", "Search"), Engine.ref_s(id.map(|pane_id| "search-${pane_id}"))], model.set_value_by(id, |state, pane_id, text| Model.filter_board(state, pane_id, |filter| { ..filter, text }))),
 						Html.span_s(id.map2(model.signal(), |pane_id, state| TicketDesk.board(state.tickets, pane_id).selected.len()).map(|count| if (count == 0) "" else "${count.to_str()} selected"), [Engine.class("selected-count"), Engine.test_id("selected-count")]),
 						Html.span_s(id.map2(model.signal(), |pane_id, state| TicketDesk.described(state.tickets, { ..TicketDesk.board(state.tickets, pane_id).filter, text: "" })), [Engine.class("board-filter"), Engine.test_id("board-filter")]),
