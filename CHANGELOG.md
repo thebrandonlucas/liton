@@ -25,6 +25,7 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Fixed
 
+- A chat message sent with images or text files shows them in the conversation once sent, and after a reload: each image as a thumbnail and each text file by its name, opening the file, full size, in a new tab. The daemon keeps the files, as Paseo keeps a message's text alone, so files sent from elsewhere, such as Paseo's own app, still don't show.
 - A message sent to a Paseo agent while it works, which joins its turn, shows as sent in its place in the conversation, and the turn it joined goes on, where it stayed greyed "Sending…" at the end of the conversation, after the replies to it.
 - Settings → People's Add agent picks the first workspace and agent once they're listed, when it opened before they were, so its Model offers that agent's models, where it offered only Default and the workspace and agent it showed weren't picked.
 - Settings → People's invite shows which role it is into: its role buttons are labelled Role, and the one picked is highlighted, where none looked picked.

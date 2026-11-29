@@ -1092,6 +1092,11 @@ button.scope[aria-pressed="true"] { background: var(--selected); }
 .attach-input { display: none; }
 .sent-attachments { display: block; color: var(--muted); font-size: 12px; }
 .sent-attachments:empty { display: none; }
+.sent-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.sent-file { display: flex; align-items: center; border: 1px solid var(--edge); border-radius: 8px; color: var(--muted); font-size: 12px; text-decoration: none; overflow: hidden; }
+.sent-file:hover { color: var(--text); border-color: var(--text); }
+.sent-thumb { display: block; height: 96px; max-width: 192px; object-fit: cover; }
+.sent-file-name { padding: 4px 8px; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer .chip { max-width: 16ch; min-height: 24px; background-color: transparent; color: var(--muted); font-size: 12px; }
 .composer .chip:hover { background-color: var(--field); color: var(--text); }
 .composer .context-ring { --size: 18px; width: var(--size); height: var(--size); min-width: 0; margin: 0 4px; padding: 0; border: none; border-radius: 50%; cursor: pointer;
