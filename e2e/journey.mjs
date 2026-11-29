@@ -244,6 +244,28 @@ try {
     await drag('[data-testid="slot-main"] .tab-select.widget-files', '[data-testid="slot-right"]');
     await until("Files back in the right drawer", async () => (await tabs("right")).includes("Files") && !(await tabs("main")).includes("Files"));
   });
+  await step("a long thread scrolls in the Thread pane, opened at its latest reply", async () => {
+    const long = Array.from({ length: 80 }, (_, line) => `Line ${line + 1} of a long answer.`).join("\n\n");
+    const reply = (text) => fetch(`${base}/liton/v1/call`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ capability: "rooms.v1", request: { Send: { room_id: "general", text, place: { Reply: { root: "general-1", parent: "general-1" } }, mentions: [] } } }) }).then((r) => r.json());
+    for (const text of [long, "The last reply."]) assert.ok((await reply(text)).Ok?.Sent);
+    await page.click(".settings-toggle");
+    await click("Settings", "button", "Rooms preset");
+    await click("Settings", ".settings-close", "Back");
+    await page.evaluate(() => [...document.querySelectorAll(".room-name")].find((b) => b.textContent.includes("general")).click());
+    await until("the thread's replies", () => page.evaluate(() => !!document.querySelector('[data-testid="room-replies"]')));
+    await page.evaluate(() => document.querySelector('[data-testid="room-replies"]').click());
+    await see("Thread", ".room-message", "The last reply.");
+    // The thread's timeline fits its pane and scrolls, at its latest reply.
+    const fits = () => page.evaluate(() => {
+      const pane = document.querySelector('section[aria-label="Thread"]'), scroll = pane.querySelector(".timeline-scroll");
+      const last = [...scroll.querySelectorAll(".room-message")].at(-1);
+      return scroll.scrollHeight > scroll.clientHeight + 100 && scroll.getBoundingClientRect().bottom <= pane.getBoundingClientRect().bottom + 1 && last.getBoundingClientRect().bottom <= scroll.getBoundingClientRect().bottom + 1;
+    });
+    await until("the thread scrolling within its pane", fits);
+    await page.click(".settings-toggle");
+    await click("Settings", "button", "Developer preset");
+    await click("Settings", ".settings-close", "Back");
+  });
   await step("on a phone, the Workbench opens on the chat, and the strip scrolls to the workspaces", async () => {
     await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 800, deviceScaleFactor: 1, mobile: true });
     await page.goto(`${base}/`);
