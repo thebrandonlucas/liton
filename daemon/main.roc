@@ -126,6 +126,7 @@ import transformers.Transformer
 import Auth
 import RoomAgents
 import RoomStore
+import TicketFlow
 import TicketStore
 import Sha256
 import WebAuthn
@@ -1574,6 +1575,7 @@ polled_topics! = |context0, request| {
 			paseo_cycle!(context)?
 			remotes_cycle!(context)?
 			room_agents_cycle!(context)?
+			ticket_flow_cycle!(context)?
 			var $updates = []
 			for wanted in topics {
 				if !allows(context.access, wanted.capability) {
@@ -2262,6 +2264,106 @@ ticket_links! = |context| {
 	Ok(Tickets.links(sessions, by_hand, tickets!(context)?.tickets.map(|shown| shown.summary)))
 }
 
+## How often, at most, the daemon moves its tickets on (`ticket_flow_cycle!`).
+ticket_flow_interval_ms : I64
+ticket_flow_interval_ms = 30_000
+
+## Moves the daemon's own tickets In progress or In review on as the
+## sessions linked to them work (`TicketFlow`), at most every
+## `ticket_flow_interval_ms`, from what the daemon last heard of those
+## sessions and their branches, and notes each move in a comment. It asks
+## Paseo nothing itself: when what it has is older than the interval, it
+## notes Paseo's agents and the branch's status as wanted for a cycle or two
+## (`flow_wanted!`), so a ticket costs Paseo a question or two a minute.
+ticket_flow_cycle! : Context => Try({}, _)
+ticket_flow_cycle! = |context| {
+	db = context.db
+	moving : List({ seq : I64, status : Str, status_by : Str, status_at : I64 })
+	moving = Sqlite.query_many!({ db, query: "SELECT seq, status, status_by, status_at FROM tickets WHERE status IN ('in_progress', 'in_review');", params: {}, limits: Sqlite.default_query_limits })?
+	if moving.is_empty() {
+		return Ok({})
+	}
+	if recently_checked!(db, "ticket_flow", ticket_flow_interval_ms)? {
+		return Ok({})
+	}
+	sessions = mock_sessions!(context)?.concat(if (context.paseo.is_ok()) registered!(db)? else [])
+	by_hand : List(Tickets.Linked)
+	by_hand = Sqlite.query_many!({ db, query: "SELECT session_id, ticket_id FROM ticket_links;", params: {}, limits: Sqlite.default_query_limits })?
+	links = Tickets.links(sessions.map(|session| { id: session.id, branch: session.branch }), by_hand, tickets!(context)?.tickets.map(|shown| shown.summary))
+	if context.paseo.is_ok() {
+		flow_wanted!(db, "agent_list", "")?
+	}
+	for ticket in moving {
+		linked = links.keep_if(|link| link.ticket_id == TicketStore.id_of(ticket.seq)).map(|link| link.session_id)
+		if !linked.is_empty() {
+			# When the newest of its agents was first seen, so that a ticket
+			# started again is moved on again.
+			Sqlite.execute!({ db, query: "INSERT INTO ticket_flow (ticket_seq, session_id, seen_at) SELECT :seq, value, :now FROM json_each(:linked) WHERE true ON CONFLICT (ticket_seq, session_id) DO NOTHING;", params: { seq: ticket.seq, linked: Json.to_str(linked), now: now_ms!() } })?
+			flow : { seen_at : I64, was_ahead : I64 }
+			flow = Sqlite.query!({ db, query: "SELECT max(seen_at) AS seen_at, max(was_ahead) AS was_ahead FROM ticket_flow WHERE ticket_seq = :seq AND session_id IN (SELECT value FROM json_each(:linked));", params: { seq: ticket.seq, linked: Json.to_str(linked) }, limits: Sqlite.default_query_limits })?
+			git = flow_git!(context, linked)?
+			ahead_now =
+				match git {
+					Status(status) => status.ahead > 0
+					NoStatus => Bool.False
+				}
+			if ahead_now and flow.was_ahead == 0 {
+				Sqlite.execute!({ db, query: "UPDATE ticket_flow SET was_ahead = 1 WHERE ticket_seq = :seq AND session_id IN (SELECT value FROM json_each(:linked));", params: { seq: ticket.seq, linked: Json.to_str(linked) } })?
+			}
+			watched = { status: ticket.status, status_by: ticket.status_by, status_at: ticket.status_at, seen_at: flow.seen_at, was_ahead: ahead_now or flow.was_ahead == 1, sessions: sessions.keep_if(|session| linked.contains(session.id)).map(|session| session.status), git }
+			match TicketFlow.moved(watched) {
+				Ok(move) => flow_moved!(db, ticket, move)?
+				Err(Stays) => {}
+			}
+		}
+	}
+	Ok({})
+}
+
+## The git status of the branch the first of `session_ids` with a workspace
+## works on, as last fetched, noted as wanted (`flow_wanted!`) when that was
+## `ticket_flow_interval_ms` ago or more.
+flow_git! : Context, List(Str) => Try([Status(WorkspaceGit.Status), NoStatus], _)
+flow_git! = |context, session_ids|
+	match session_ids.first() {
+		Err(_) => Ok(NoStatus)
+		Ok(session_id) =>
+			match located!(context, Session(session_id))? {
+				MockWorkspace(workspace_id) => Ok(Mock.git(workspace_id, Uncommitted, NoFile).status)
+				PaseoDirectory(directory) => {
+					cached = cached!(context.db, directory, "workspace")?
+					now = now_ms!()
+					if cached.map_ok(|row| now - row.fetched_at >= ticket_flow_interval_ms) ?? Bool.True {
+						flow_wanted!(context.db, "workspace", directory)?
+					}
+					known : Try({ status : [Status(WorkspaceGit.Status), NoStatus] }, _)
+					known = Json.parse(cached.map_ok(|row| row.value) ?? "")
+					Ok(known.map_ok(|{ status }| status) ?? NoStatus)
+				}
+				Nowhere => flow_git!(context, session_ids.drop_first(1))
+			}
+	}
+
+## Notes `subject` as wanted as `kind`, as `wanted!` does a poll's, but for
+## the next cycle or two only, and without making a cycle due at once.
+flow_wanted! : Sqlite.Db, Str, Str => Try({}, _)
+flow_wanted! = |db, kind, subject|
+	Sqlite.execute!({ db, query: "INSERT INTO paseo_interests (kind, subject, wanted_at) VALUES (:kind, :subject, :at) ON CONFLICT (kind, subject) DO UPDATE SET wanted_at = max(paseo_interests.wanted_at, excluded.wanted_at);", params: { kind, subject, at: now_ms!() - interest_ms + 2 * paseo_interval_ms } })
+
+## Moves a ticket of the daemon's own as `move` says, with its comment,
+## unless its status changed since the flow read it.
+flow_moved! : Sqlite.Db, { seq : I64, status : Str, status_by : Str, status_at : I64 }, TicketFlow.Move => Try({}, _)
+flow_moved! = |db, ticket, move| {
+	now = now_ms!()
+	transaction = Sqlite.begin!(db, Immediate)?
+	claimed : List({ seq : I64 })
+	claimed = transaction.query_many!({ query: "UPDATE tickets SET status = :status, status_by = :author, status_at = :now, updated_at = :now WHERE seq = :seq AND status = :was AND status_at = :was_at RETURNING seq;", params: { seq: ticket.seq, status: move.status, author: TicketFlow.author, now, was: ticket.status, was_at: ticket.status_at }, limits: Sqlite.default_query_limits })?
+	if !claimed.is_empty() {
+		transaction.execute!({ query: "INSERT INTO ticket_comments (ticket_seq, author, body, created_at) VALUES (:seq, :author, :body, :now);", params: { seq: ticket.seq, author: TicketFlow.author, body: move.comment, now } })?
+	}
+	transaction.commit!()
+}
+
 ## Answers a tickets.v1 request. The mock's tickets keep their changes, and
 ## the daemon's own are made and changed in its tables; links set by hand
 ## are the daemon's, whoever has the session or ticket.
@@ -2347,7 +2449,7 @@ tickets_call! = |context, provider, asked| {
 								Sqlite.execute!({ db, query: "INSERT INTO ticket_comments (ticket_seq, author, body, created_at) VALUES (:seq, :author, :body, :now);", params: { seq, author: context.person, body, now } })?
 							}
 							summary = changed.summary
-							Sqlite.execute!({ db, query: "UPDATE tickets SET title = :title, body = :body, status = :status, labels = :labels, assignees = :assignees, updated_at = :now WHERE seq = :seq;", params: { seq, title: summary.title, body: changed.body, status: summary.status.id, labels: Json.to_str(summary.labels), assignees: Json.to_str(summary.assignees.map(|person| person.id)), now } })?
+							Sqlite.execute!({ db, query: "UPDATE tickets SET title = :title, body = :body, status = :status, labels = :labels, assignees = :assignees, updated_at = :now, status_by = CASE WHEN status = :status THEN status_by ELSE :person END, status_at = CASE WHEN status = :status THEN status_at ELSE :now END WHERE seq = :seq;", params: { seq, title: summary.title, body: changed.body, status: summary.status.id, labels: Json.to_str(summary.labels), assignees: Json.to_str(summary.assignees.map(|person| person.id)), now, person: context.person } })?
 							Ok(Ok(Accepted))
 						}
 					}
@@ -3037,6 +3139,7 @@ create_tables! = |db| {
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_links (session_id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS tickets (seq INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, number INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL, labels TEXT NOT NULL, assignees TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE (project_id, number));", params: {} })?
+	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_flow (ticket_seq INTEGER NOT NULL, session_id TEXT NOT NULL, seen_at INTEGER NOT NULL, was_ahead INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (ticket_seq, session_id));", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_comments (seq INTEGER PRIMARY KEY AUTOINCREMENT, ticket_seq INTEGER NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_images (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL, mime_type TEXT NOT NULL, data BLOB NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS file_cache (directory TEXT NOT NULL, what TEXT NOT NULL, fetched_at INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (directory, what));", params: {} })?
@@ -3091,8 +3194,9 @@ create_tables! = |db| {
 	# no directory, workspace or listing until listed again. Devices, pairing
 	# codes and invites kept before people came are the owner's
 	# (`owner_made!`), and their devices' sessions don't expire. Ticket
-	# projects made before repos came name none.
-	added = [("sessions", "provider", "TEXT NOT NULL DEFAULT 'mock'"), ("sessions", "directory", "TEXT NOT NULL DEFAULT ''"), ("sessions", "workspace_id", "TEXT NOT NULL DEFAULT ''"), ("sessions", "listed", "TEXT NOT NULL DEFAULT ''"), ("sessions", "archived", "INTEGER NOT NULL DEFAULT 0"), ("sessions", "model", "TEXT NOT NULL DEFAULT ''"), ("sessions", "mode", "TEXT NOT NULL DEFAULT ''"), ("sessions", "thinking", "TEXT NOT NULL DEFAULT ''"), ("devices", "person_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "passkey_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "expires_at", "INTEGER NOT NULL DEFAULT 0"), ("pairing_codes", "person_id", "TEXT NOT NULL DEFAULT ''"), ("invites", "agent", "INTEGER NOT NULL DEFAULT 0"), ("invites", "person_id", "TEXT NOT NULL DEFAULT ''"), ("ticket_projects", "repo", "TEXT NOT NULL DEFAULT ''")]
+	# projects made before repos came name none, and tickets whose status was
+	# set before who set it was kept, by no one, at 0.
+	added = [("sessions", "provider", "TEXT NOT NULL DEFAULT 'mock'"), ("sessions", "directory", "TEXT NOT NULL DEFAULT ''"), ("sessions", "workspace_id", "TEXT NOT NULL DEFAULT ''"), ("sessions", "listed", "TEXT NOT NULL DEFAULT ''"), ("sessions", "archived", "INTEGER NOT NULL DEFAULT 0"), ("sessions", "model", "TEXT NOT NULL DEFAULT ''"), ("sessions", "mode", "TEXT NOT NULL DEFAULT ''"), ("sessions", "thinking", "TEXT NOT NULL DEFAULT ''"), ("devices", "person_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "passkey_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "expires_at", "INTEGER NOT NULL DEFAULT 0"), ("pairing_codes", "person_id", "TEXT NOT NULL DEFAULT ''"), ("invites", "agent", "INTEGER NOT NULL DEFAULT 0"), ("invites", "person_id", "TEXT NOT NULL DEFAULT ''"), ("ticket_projects", "repo", "TEXT NOT NULL DEFAULT ''"), ("tickets", "status_by", "TEXT NOT NULL DEFAULT ''"), ("tickets", "status_at", "INTEGER NOT NULL DEFAULT 0")]
 	for (table, column, definition) in added {
 		existing : List({ name : Str })
 		existing = Sqlite.query_many!({ db, query: "SELECT name FROM pragma_table_info(:table) WHERE name = :column;", params: { table, column }, limits: Sqlite.default_query_limits })?
@@ -3220,14 +3324,8 @@ visible! = |db, session_id, after| {
 ## The mock sessions, then Paseo's, then each remote's.
 sessions! : Context => Try(List(Chat.Session), _)
 sessions! = |context| {
-	{ db, mock, paseo, .. } = context
-	rows : List({ id : Str, agent : Str, title : Str, model : Str, mode : Str, thinking : Str })
-	rows = Sqlite.query_many!({ db, query: "SELECT id, agent, title, model, mode, thinking FROM sessions WHERE provider = 'mock' AND archived = 0 ORDER BY position;", params: {}, limits: Sqlite.default_query_limits })?
-	mock_listed = if (mock.agents) mock_workspaces!(db)? else []
-	var $sessions = []
-	for row in if (mock.agents) rows else [] {
-		$sessions = $sessions.append(Mock.session({ id: row.id, agent: row.agent, title: row.title, settings: { model: row.model, mode: row.mode, thinking: row.thinking } }, mock_listed, timed!(db, row.id, now_ms!())?))
-	}
+	{ db, paseo, .. } = context
+	var $sessions = mock_sessions!(context)?
 	if paseo.is_ok() {
 		wanted!(db, "agent_list", "")?
 		paseo_cycle!(context)?
@@ -3242,6 +3340,19 @@ sessions! = |context| {
 		},
 	)
 	Ok($sessions.concat(remote_sessions))
+}
+
+## The mock's sessions, as far as their scripts have played.
+mock_sessions! : Context => Try(List(Chat.Session), _)
+mock_sessions! = |{ db, mock, .. }| {
+	rows : List({ id : Str, agent : Str, title : Str, model : Str, mode : Str, thinking : Str })
+	rows = Sqlite.query_many!({ db, query: "SELECT id, agent, title, model, mode, thinking FROM sessions WHERE provider = 'mock' AND archived = 0 ORDER BY position;", params: {}, limits: Sqlite.default_query_limits })?
+	mock_listed = if (mock.agents) mock_workspaces!(db)? else []
+	var $sessions = []
+	for row in if (mock.agents) rows else [] {
+		$sessions = $sessions.append(Mock.session({ id: row.id, agent: row.agent, title: row.title, settings: { model: row.model, mode: row.mode, thinking: row.thinking } }, mock_listed, timed!(db, row.id, now_ms!())?))
+	}
+	Ok($sessions)
 }
 
 ## The Paseo agents the cycle last listed, as they were listed, or, listed

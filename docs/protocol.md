@@ -798,6 +798,18 @@ site who reads it.
 { "Ok": { "Attached": { "url": "/liton/v1/tickets/images/5b0c2e9d41f7a8c36e1d9f0b2a4c7e18" } } }
 ```
 
+The daemon moves these tickets on by itself as the sessions
+linked to them work, at most every 30 s, from what it last heard of those
+sessions and their branches: one In progress goes to In review once none of
+its sessions is running or waiting on a permission and its branch has
+uncommitted changes or commits ahead of its base, and one In progress or In
+review goes to Done once its branch, seen ahead of its base before, is clean
+and no longer ahead. Each move is a comment by `liton`. It never moves a
+ticket back, nor one whose status a person set after the daemon first saw the
+newest session linked to it. For this it asks Paseo only for its agents and the
+branch's status, each at most once a minute or so per ticket, and only
+while some client polls the daemon.
+
 The mock provider offers it with scripted tickets of two sources, one
 shaped as GitHub's issues and one as a Linear team's, and keeps the changes
 calls make; its LIT-12 suggests the branch the mock's fix-auth session works
