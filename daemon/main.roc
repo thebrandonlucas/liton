@@ -126,6 +126,7 @@ import transformers.Transformer
 import Auth
 import RoomAgents
 import RoomStore
+import TicketFlow
 import TicketStore
 import Sha256
 import WebAuthn
@@ -139,7 +140,7 @@ import WebAuthn
 ## the owner's id, the person asking (the owner where no device
 ## need be), and what their role lets them do (`Access`), of the setup's
 ## roles.
-Context : { db : Sqlite.Db, allowed_hosts : List(Str), auth : Auth.Mode, mock : Mock.Parts, paseo : Try(PaseoDaemon, [Disabled]), summary_model : Try(Str, [Off]), speech : Try(LocalSpeech.Engine, [Disabled]), remotes : List(Remote.Endpoint), remote_interval_ms : I64, transformers : List(Transformer.Part), setup : Setup.Offered, upstream : [Ask, Cached], asking : [Device(Str), Open], owner : Str, person : Str, rp_id : Str, verify : Str, roles : List(Setup.Role), access : Access }
+Context : { db : Sqlite.Db, allowed_hosts : List(Str), auth : Auth.Mode, mock : Mock.Parts, paseo : Try(PaseoDaemon, [Disabled]), summary_model : Try(Str, [Off]), speech : Try(LocalSpeech.Engine, [Disabled]), remotes : List(Remote.Endpoint), remote_interval_ms : I64, tickets_interval_ms : I64, transformers : List(Transformer.Part), setup : Setup.Offered, upstream : [Ask, Cached], asking : [Device(Str), Open], owner : Str, person : Str, rp_id : Str, verify : Str, roles : List(Setup.Role), access : Access }
 
 ## Where the Paseo daemon is, and its password.
 PaseoDaemon : { host : Str, port : U16, password : Str }
@@ -189,6 +190,7 @@ init! = || {
 	setup = checked!(setup!(env_or!("LITON_SETUP", "")))?
 	remotes = checked!(Remote.declared(setup.remotes, env_or!("LITON_PROVIDERS", "")))?
 	remote_interval_ms = I64.from_str(env_or!("LITON_PROVIDERS_INTERVAL_MS", "1000")) ?? 1_000
+	tickets_interval_ms = I64.from_str(env_or!("LITON_TICKETS_INTERVAL_MS", "15000")) ?? 15_000
 	ui = Server.file_root({ id: "ui", path: Path.utf8(env_or!("LITON_UI", "zig-out/www")) })
 	docs_path = env_or!("LITON_DOCS", "zig-out/docs")
 	docs = Server.file_root({ id: "docs", path: Path.utf8(docs_path) })
@@ -215,7 +217,7 @@ init! = || {
 		}
 	seeded_remotes = remotes.map(|endpoint| { name: endpoint.name, kind: "Liton", target: endpoint.url, secret: remote_token(tokens, endpoint.name) ?? "", origin: if (from_environment.contains(endpoint.name)) "Environment" else "Setup" })
 	hosts_seeded!(db, seeded_paseo.concat(seeded_remotes)) ? |_| Exit(3)
-	context = hosted!({ db, allowed_hosts, auth, mock, paseo, summary_model, speech, remotes, remote_interval_ms, transformers, setup: Setup.offered(setup), upstream: Ask, asking: Open, owner, person: owner, rp_id: env_or!("LITON_RP_ID", "").trim(), verify: env_or!("LITON_VERIFY", verify_beside!()), roles: setup.roles, access: Operator }) ? |_| Exit(3)
+	context = hosted!({ db, allowed_hosts, auth, mock, paseo, summary_model, speech, remotes, remote_interval_ms, tickets_interval_ms, transformers, setup: Setup.offered(setup), upstream: Ask, asking: Open, owner, person: owner, rp_id: env_or!("LITON_RP_ID", "").trim(), verify: env_or!("LITON_VERIFY", verify_beside!()), roles: setup.roles, access: Operator }) ? |_| Exit(3)
 	# Each remote starts unasked, and its manifest is asked for at once.
 	Sqlite.execute!({ db, query: "DELETE FROM remotes;", params: {} }) ? |_| Exit(3)
 	Sqlite.execute!({ db, query: "INSERT INTO remotes (name) SELECT name FROM hosts WHERE kind = 'Liton';", params: {} }) ? |_| Exit(3)
@@ -1319,7 +1321,7 @@ access_of = |roles, held|
 	if held == "operator" {
 		Operator
 	} else {
-		Holding(roles.find_first(|role| role.name == held) ?? { name: held, capabilities: [], presets: [], locked: Bool.True })
+		Holding(roles.find_first(|role| role.name == held) ?? { name: held, capabilities: [], presets: [], locked: Bool.True, projects: [] })
 	}
 
 ## Whether `access` lets a device call and poll `capability`.
@@ -1328,6 +1330,15 @@ allows = |access, capability|
 	match access {
 		Operator => Bool.True
 		Holding(role) => role.capabilities.contains(capability)
+	}
+
+## The ticket projects `access` limits a device to, by name, none for every
+## one.
+scoped_projects : Access -> List(Str)
+scoped_projects = |access|
+	match access {
+		Operator => []
+		Holding(role) => role.projects
 	}
 
 ## Whether `access` lets a device use the route `path`: voice's audio is
@@ -1569,6 +1580,7 @@ polled_topics! = |context0, request| {
 			paseo_cycle!(context)?
 			remotes_cycle!(context)?
 			room_agents_cycle!(context)?
+			ticket_flow_cycle!(context)?
 			var $updates = []
 			for wanted in topics {
 				if !allows(context.access, wanted.capability) {
@@ -2201,7 +2213,9 @@ agents! = |context| {
 }
 
 ## tickets.v1's tickets with their sources: the mock's, as calls changed
-## them, and the daemon's own.
+## them, the daemon's own, and the remotes' as last listed, each worked in
+## the repo named here; of its role's projects alone, if it names
+## any (`TicketStore.scoped`).
 tickets! : Context => Try({ sources : List(Tickets.Source), tickets : List(Tickets.Ticket) }, _)
 tickets! = |context| {
 	mocked =
@@ -2213,7 +2227,20 @@ tickets! = |context| {
 			{ sources: [], tickets: [] }
 		}
 	kept = kept_tickets!(context)?
-	Ok({ sources: mocked.sources.concat(kept.sources), tickets: mocked.tickets.concat(kept.tickets) })
+	repos : List({ source : Str, repo : Str })
+	repos = Sqlite.query_many!({ db: context.db, query: "SELECT source, repo FROM remote_ticket_repos;", params: {}, limits: Sqlite.default_query_limits })?
+	from_remotes = merged_events!(context, TicketList)?.fold(
+		{ sources: [], tickets: [] },
+		|so_far, event|
+			match event {
+				Tickets(listed) => {
+					sources: so_far.sources.concat(listed.sources.map(|source| { ..source, repo: repos.find_first(|row| row.source == source.id).map_ok(|row| row.repo).map_err(|_| Missing) })),
+					tickets: so_far.tickets.concat(listed.tickets.map(|summary| { summary, body: "", comments: [] })),
+				}
+				_ => so_far
+			},
+	)
+	Ok(TicketStore.scoped(scoped_projects(context.access), { sources: mocked.sources.concat(kept.sources).concat(from_remotes.sources), tickets: mocked.tickets.concat(kept.tickets).concat(from_remotes.tickets) }))
 }
 
 ## The daemon's own projects (`TicketStore`).
@@ -2248,18 +2275,131 @@ kept_tickets! = |context| {
 	Ok({ sources: projects.map(|project| TicketStore.as_source(project, people, me)), tickets })
 }
 
-## Each session's ticket: linked by hand, or named by its branch.
+## Each session's ticket: linked by hand, or named by its branch, then the
+## remotes' links; those of its tickets alone for a role limited to some
+## projects.
 ticket_links! : Context => Try(List(Tickets.Link), _)
 ticket_links! = |context| {
 	by_hand : List(Tickets.Linked)
 	by_hand = Sqlite.query_many!({ db: context.db, query: "SELECT session_id, ticket_id FROM ticket_links;", params: {}, limits: Sqlite.default_query_limits })?
 	sessions = sessions!(context)?.map(|session| { id: session.id, branch: session.branch })
-	Ok(Tickets.links(sessions, by_hand, tickets!(context)?.tickets.map(|shown| shown.summary)))
+	tickets = tickets!(context)?.tickets.map(|shown| shown.summary)
+	from_remotes = merged_events!(context, TicketLinks)?.fold(
+		[],
+		|so_far, event|
+			match event {
+				Links(links) => so_far.concat(links)
+				_ => so_far
+			},
+	)
+	links = Tickets.links(sessions, by_hand, tickets).concat(from_remotes)
+	Ok(if (scoped_projects(context.access).is_empty()) links else links.keep_if(|link| tickets.any(|ticket| ticket.id == link.ticket_id)))
+}
+
+## How often, at most, the daemon moves its tickets on (`ticket_flow_cycle!`).
+ticket_flow_interval_ms : I64
+ticket_flow_interval_ms = 30_000
+
+## Moves the daemon's own tickets In progress or In review on as the
+## sessions linked to them work (`TicketFlow`), at most every
+## `ticket_flow_interval_ms`, from what the daemon last heard of those
+## sessions and their branches, and notes each move in a comment. It asks
+## Paseo nothing itself: when what it has is older than the interval, it
+## notes Paseo's agents and the branch's status as wanted for a cycle or two
+## (`flow_wanted!`), so a ticket costs Paseo a question or two a minute.
+ticket_flow_cycle! : Context => Try({}, _)
+ticket_flow_cycle! = |context| {
+	db = context.db
+	moving : List({ seq : I64, status : Str, status_by : Str, status_at : I64 })
+	moving = Sqlite.query_many!({ db, query: "SELECT seq, status, status_by, status_at FROM tickets WHERE status IN ('in_progress', 'in_review');", params: {}, limits: Sqlite.default_query_limits })?
+	if moving.is_empty() {
+		return Ok({})
+	}
+	if recently_checked!(db, "ticket_flow", ticket_flow_interval_ms)? {
+		return Ok({})
+	}
+	sessions = mock_sessions!(context)?.concat(if (context.paseo.is_ok()) registered!(db)? else [])
+	by_hand : List(Tickets.Linked)
+	by_hand = Sqlite.query_many!({ db, query: "SELECT session_id, ticket_id FROM ticket_links;", params: {}, limits: Sqlite.default_query_limits })?
+	links = Tickets.links(sessions.map(|session| { id: session.id, branch: session.branch }), by_hand, tickets!(context)?.tickets.map(|shown| shown.summary))
+	if context.paseo.is_ok() {
+		flow_wanted!(db, "agent_list", "")?
+	}
+	for ticket in moving {
+		linked = links.keep_if(|link| link.ticket_id == TicketStore.id_of(ticket.seq)).map(|link| link.session_id)
+		if !linked.is_empty() {
+			# When the newest of its agents was first seen, so that a ticket
+			# started again is moved on again.
+			Sqlite.execute!({ db, query: "INSERT INTO ticket_flow (ticket_seq, session_id, seen_at) SELECT :seq, value, :now FROM json_each(:linked) WHERE true ON CONFLICT (ticket_seq, session_id) DO NOTHING;", params: { seq: ticket.seq, linked: Json.to_str(linked), now: now_ms!() } })?
+			flow : { seen_at : I64, was_ahead : I64 }
+			flow = Sqlite.query!({ db, query: "SELECT max(seen_at) AS seen_at, max(was_ahead) AS was_ahead FROM ticket_flow WHERE ticket_seq = :seq AND session_id IN (SELECT value FROM json_each(:linked));", params: { seq: ticket.seq, linked: Json.to_str(linked) }, limits: Sqlite.default_query_limits })?
+			git = flow_git!(context, linked)?
+			ahead_now =
+				match git {
+					Status(status) => status.ahead > 0
+					NoStatus => Bool.False
+				}
+			if ahead_now and flow.was_ahead == 0 {
+				Sqlite.execute!({ db, query: "UPDATE ticket_flow SET was_ahead = 1 WHERE ticket_seq = :seq AND session_id IN (SELECT value FROM json_each(:linked));", params: { seq: ticket.seq, linked: Json.to_str(linked) } })?
+			}
+			watched = { status: ticket.status, status_by: ticket.status_by, status_at: ticket.status_at, seen_at: flow.seen_at, was_ahead: ahead_now or flow.was_ahead == 1, sessions: sessions.keep_if(|session| linked.contains(session.id)).map(|session| session.status), git }
+			match TicketFlow.moved(watched) {
+				Ok(move) => flow_moved!(db, ticket, move)?
+				Err(Stays) => {}
+			}
+		}
+	}
+	Ok({})
+}
+
+## The git status of the branch the first of `session_ids` with a workspace
+## works on, as last fetched, noted as wanted (`flow_wanted!`) when that was
+## `ticket_flow_interval_ms` ago or more.
+flow_git! : Context, List(Str) => Try([Status(WorkspaceGit.Status), NoStatus], _)
+flow_git! = |context, session_ids|
+	match session_ids.first() {
+		Err(_) => Ok(NoStatus)
+		Ok(session_id) =>
+			match located!(context, Session(session_id))? {
+				MockWorkspace(workspace_id) => Ok(Mock.git(workspace_id, Uncommitted, NoFile).status)
+				PaseoDirectory(directory) => {
+					cached = cached!(context.db, directory, "workspace")?
+					now = now_ms!()
+					if cached.map_ok(|row| now - row.fetched_at >= ticket_flow_interval_ms) ?? Bool.True {
+						flow_wanted!(context.db, "workspace", directory)?
+					}
+					known : Try({ status : [Status(WorkspaceGit.Status), NoStatus] }, _)
+					known = Json.parse(cached.map_ok(|row| row.value) ?? "")
+					Ok(known.map_ok(|{ status }| status) ?? NoStatus)
+				}
+				Nowhere => flow_git!(context, session_ids.drop_first(1))
+			}
+	}
+
+## Notes `subject` as wanted as `kind`, as `wanted!` does a poll's, but for
+## the next cycle or two only, and without making a cycle due at once.
+flow_wanted! : Sqlite.Db, Str, Str => Try({}, _)
+flow_wanted! = |db, kind, subject|
+	Sqlite.execute!({ db, query: "INSERT INTO paseo_interests (kind, subject, wanted_at) VALUES (:kind, :subject, :at) ON CONFLICT (kind, subject) DO UPDATE SET wanted_at = max(paseo_interests.wanted_at, excluded.wanted_at);", params: { kind, subject, at: now_ms!() - interest_ms + 2 * paseo_interval_ms } })
+
+## Moves a ticket of the daemon's own as `move` says, with its comment,
+## unless its status changed since the flow read it.
+flow_moved! : Sqlite.Db, { seq : I64, status : Str, status_by : Str, status_at : I64 }, TicketFlow.Move => Try({}, _)
+flow_moved! = |db, ticket, move| {
+	now = now_ms!()
+	transaction = Sqlite.begin!(db, Immediate)?
+	claimed : List({ seq : I64 })
+	claimed = transaction.query_many!({ query: "UPDATE tickets SET status = :status, status_by = :author, status_at = :now, updated_at = :now WHERE seq = :seq AND status = :was AND status_at = :was_at RETURNING seq;", params: { seq: ticket.seq, status: move.status, author: TicketFlow.author, now, was: ticket.status, was_at: ticket.status_at }, limits: Sqlite.default_query_limits })?
+	if !claimed.is_empty() {
+		transaction.execute!({ query: "INSERT INTO ticket_comments (ticket_seq, author, body, created_at) VALUES (:seq, :author, :body, :now);", params: { seq: ticket.seq, author: TicketFlow.author, body: move.comment, now } })?
+	}
+	transaction.commit!()
 }
 
 ## Answers a tickets.v1 request. The mock's tickets keep their changes, and
 ## the daemon's own are made and changed in its tables; links set by hand
-## are the daemon's, whoever has the session or ticket.
+## are the daemon's, whoever has the session or ticket. A role limited to
+## some projects is refused the rest, noted in the audit.
 tickets_call! : Context, Try(Str, [Missing]), Tickets.Request => Try(Protocol.Answer(Tickets.Response), _)
 tickets_call! = |context, provider, asked| {
 	db = context.db
@@ -2274,6 +2414,29 @@ tickets_call! = |context, provider, asked| {
 		Ok(Ok(Accepted))
 	}
 	trimmed = |labels| labels.map(Str.trim).drop_if(Str.is_empty)
+	match TicketStore.scope_refusal(scoped_projects(context.access), listing, asked) {
+		Err({ subject, why }) => {
+			transaction = Sqlite.begin!(db, Immediate)?
+			audited!(
+				transaction,
+				context,
+				"tickets.refused",
+				subject,
+				Json.to_str(
+					{
+						why
+					},
+				),
+			)?
+			transaction.commit!()?
+			return Ok(Err({ code: Refused, message: why }))
+		}
+		Ok({}) => {}
+	}
+	match Remote.tickets_owner(context.remotes, asked) {
+		Ok(endpoint) if Remote.serves(endpoint.name, provider) => return forwarded_tickets!(context.db, endpoint, provider, asked)
+		_ => {}
+	}
 	match asked {
 		ListTickets(filter) => Ok(Ok(Listed(Tickets.filtered(listing, filter))))
 		GetTicket({ ticket_id }) =>
@@ -2295,6 +2458,10 @@ tickets_call! = |context, provider, asked| {
 					Ok(Ok(Created({ id: TicketStore.source_id(made), key: made.prefix })))
 				}
 			}
+		}
+		LinkRepo({ source, repo }) if Remote.owner(context.remotes, source).is_ok() => {
+			Sqlite.execute!({ db, query: "INSERT INTO remote_ticket_repos (source, repo) VALUES (:source, :repo) ON CONFLICT (source) DO UPDATE SET repo = excluded.repo;", params: { source, repo: repo.trim() } })?
+			Ok(Ok(Accepted))
 		}
 		LinkRepo({ source, repo }) =>
 			match TicketStore.refusal(ticket_projects!(db)?, asked) {
@@ -2331,7 +2498,7 @@ tickets_call! = |context, provider, asked| {
 								Sqlite.execute!({ db, query: "INSERT INTO ticket_comments (ticket_seq, author, body, created_at) VALUES (:seq, :author, :body, :now);", params: { seq, author: context.person, body, now } })?
 							}
 							summary = changed.summary
-							Sqlite.execute!({ db, query: "UPDATE tickets SET title = :title, body = :body, status = :status, labels = :labels, assignees = :assignees, updated_at = :now WHERE seq = :seq;", params: { seq, title: summary.title, body: changed.body, status: summary.status.id, labels: Json.to_str(summary.labels), assignees: Json.to_str(summary.assignees.map(|person| person.id)), now } })?
+							Sqlite.execute!({ db, query: "UPDATE tickets SET title = :title, body = :body, status = :status, labels = :labels, assignees = :assignees, updated_at = :now, status_by = CASE WHEN status = :status THEN status_by ELSE :person END, status_at = CASE WHEN status = :status THEN status_at ELSE :now END WHERE seq = :seq;", params: { seq, title: summary.title, body: changed.body, status: summary.status.id, labels: Json.to_str(summary.labels), assignees: Json.to_str(summary.assignees.map(|person| person.id)), now, person: context.person } })?
 							Ok(Ok(Accepted))
 						}
 					}
@@ -3019,8 +3186,11 @@ create_tables! = |db| {
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS mock_tickets (id TEXT PRIMARY KEY, value TEXT NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS mock_schedules (id TEXT PRIMARY KEY, position INTEGER NOT NULL, value TEXT NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_links (session_id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL);", params: {} })?
+	# The workspaces.v1 project each remote's ticket source is worked in here.
+	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS remote_ticket_repos (source TEXT PRIMARY KEY, repo TEXT NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS tickets (seq INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, number INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL, labels TEXT NOT NULL, assignees TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE (project_id, number));", params: {} })?
+	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_flow (ticket_seq INTEGER NOT NULL, session_id TEXT NOT NULL, seen_at INTEGER NOT NULL, was_ahead INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (ticket_seq, session_id));", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_comments (seq INTEGER PRIMARY KEY AUTOINCREMENT, ticket_seq INTEGER NOT NULL, author TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS file_cache (directory TEXT NOT NULL, what TEXT NOT NULL, fetched_at INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (directory, what));", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS remotes (name TEXT PRIMARY KEY, manifest TEXT NOT NULL DEFAULT '', manifest_at INTEGER NOT NULL DEFAULT 0, checked_at INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0);", params: {} })?
@@ -3074,8 +3244,10 @@ create_tables! = |db| {
 	# no directory, workspace or listing until listed again. Devices, pairing
 	# codes and invites kept before people came are the owner's
 	# (`owner_made!`), and their devices' sessions don't expire. Ticket
-	# projects made before repos came name none.
-	added = [("sessions", "provider", "TEXT NOT NULL DEFAULT 'mock'"), ("sessions", "directory", "TEXT NOT NULL DEFAULT ''"), ("sessions", "workspace_id", "TEXT NOT NULL DEFAULT ''"), ("sessions", "listed", "TEXT NOT NULL DEFAULT ''"), ("sessions", "archived", "INTEGER NOT NULL DEFAULT 0"), ("sessions", "model", "TEXT NOT NULL DEFAULT ''"), ("sessions", "mode", "TEXT NOT NULL DEFAULT ''"), ("sessions", "thinking", "TEXT NOT NULL DEFAULT ''"), ("devices", "person_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "passkey_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "expires_at", "INTEGER NOT NULL DEFAULT 0"), ("pairing_codes", "person_id", "TEXT NOT NULL DEFAULT ''"), ("invites", "agent", "INTEGER NOT NULL DEFAULT 0"), ("invites", "person_id", "TEXT NOT NULL DEFAULT ''"), ("ticket_projects", "repo", "TEXT NOT NULL DEFAULT ''")]
+	# projects made before repos came name none, and tickets whose status was
+	# set before who set it was kept, by no one, at 0; remote topics kept before
+	# their answers were timed are due.
+	added = [("sessions", "provider", "TEXT NOT NULL DEFAULT 'mock'"), ("sessions", "directory", "TEXT NOT NULL DEFAULT ''"), ("sessions", "workspace_id", "TEXT NOT NULL DEFAULT ''"), ("sessions", "listed", "TEXT NOT NULL DEFAULT ''"), ("sessions", "archived", "INTEGER NOT NULL DEFAULT 0"), ("sessions", "model", "TEXT NOT NULL DEFAULT ''"), ("sessions", "mode", "TEXT NOT NULL DEFAULT ''"), ("sessions", "thinking", "TEXT NOT NULL DEFAULT ''"), ("devices", "person_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "passkey_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "expires_at", "INTEGER NOT NULL DEFAULT 0"), ("pairing_codes", "person_id", "TEXT NOT NULL DEFAULT ''"), ("invites", "agent", "INTEGER NOT NULL DEFAULT 0"), ("invites", "person_id", "TEXT NOT NULL DEFAULT ''"), ("ticket_projects", "repo", "TEXT NOT NULL DEFAULT ''"), ("tickets", "status_by", "TEXT NOT NULL DEFAULT ''"), ("tickets", "status_at", "INTEGER NOT NULL DEFAULT 0"), ("remote_topics", "answered_at", "INTEGER NOT NULL DEFAULT 0")]
 	for (table, column, definition) in added {
 		existing : List({ name : Str })
 		existing = Sqlite.query_many!({ db, query: "SELECT name FROM pragma_table_info(:table) WHERE name = :column;", params: { table, column }, limits: Sqlite.default_query_limits })?
@@ -3203,14 +3375,8 @@ visible! = |db, session_id, after| {
 ## The mock sessions, then Paseo's, then each remote's.
 sessions! : Context => Try(List(Chat.Session), _)
 sessions! = |context| {
-	{ db, mock, paseo, .. } = context
-	rows : List({ id : Str, agent : Str, title : Str, model : Str, mode : Str, thinking : Str })
-	rows = Sqlite.query_many!({ db, query: "SELECT id, agent, title, model, mode, thinking FROM sessions WHERE provider = 'mock' AND archived = 0 ORDER BY position;", params: {}, limits: Sqlite.default_query_limits })?
-	mock_listed = if (mock.agents) mock_workspaces!(db)? else []
-	var $sessions = []
-	for row in if (mock.agents) rows else [] {
-		$sessions = $sessions.append(Mock.session({ id: row.id, agent: row.agent, title: row.title, settings: { model: row.model, mode: row.mode, thinking: row.thinking } }, mock_listed, timed!(db, row.id, now_ms!())?))
-	}
+	{ db, paseo, .. } = context
+	var $sessions = mock_sessions!(context)?
 	if paseo.is_ok() {
 		wanted!(db, "agent_list", "")?
 		paseo_cycle!(context)?
@@ -3225,6 +3391,19 @@ sessions! = |context| {
 		},
 	)
 	Ok($sessions.concat(remote_sessions))
+}
+
+## The mock's sessions, as far as their scripts have played.
+mock_sessions! : Context => Try(List(Chat.Session), _)
+mock_sessions! = |{ db, mock, .. }| {
+	rows : List({ id : Str, agent : Str, title : Str, model : Str, mode : Str, thinking : Str })
+	rows = Sqlite.query_many!({ db, query: "SELECT id, agent, title, model, mode, thinking FROM sessions WHERE provider = 'mock' AND archived = 0 ORDER BY position;", params: {}, limits: Sqlite.default_query_limits })?
+	mock_listed = if (mock.agents) mock_workspaces!(db)? else []
+	var $sessions = []
+	for row in if (mock.agents) rows else [] {
+		$sessions = $sessions.append(Mock.session({ id: row.id, agent: row.agent, title: row.title, settings: { model: row.model, mode: row.mode, thinking: row.thinking } }, mock_listed, timed!(db, row.id, now_ms!())?))
+	}
+	Ok($sessions)
 }
 
 ## The Paseo agents the cycle last listed, as they were listed, or, listed
@@ -4020,6 +4199,25 @@ forwarded! = |db, endpoint, provider, asked| {
 	}
 }
 
+## Forwards a tickets.v1 call to the remote whose ticket or project it
+## names, as `forwarded!` does a chat.v1 call, and makes its tickets due,
+## so the change shows at the next cycle.
+forwarded_tickets! : Sqlite.Db, Remote.Endpoint, Try(Str, [Missing]), Tickets.Request => Try(Protocol.Answer(Tickets.Response), _)
+forwarded_tickets! = |db, endpoint, provider, asked| {
+	unavailable = |problem| Err({ code: Unavailable, message: "the provider ${endpoint.name}: ${problem}" })
+	answer =
+		match remote_asked!(db, endpoint, POST, "call", Json.to_str(Remote.tickets_call(endpoint.name, provider, asked))) {
+			Ok(body) => {
+				parsed : Try(Protocol.Answer(Tickets.Response), _)
+				parsed = Json.parse(body)
+				parsed.map_ok(|answered| Remote.tickets_answer(endpoint.name, answered)) ?? unavailable("its answer isn't a tickets.v1 answer")
+			}
+			Err(err) => unavailable(Str.inspect(err))
+		}
+	Sqlite.execute!({ db, query: "UPDATE remote_topics SET answered_at = 0 WHERE remote = :remote AND capability = 'tickets.v1';", params: { remote: endpoint.name } })?
+	Ok(answer)
+}
+
 ## Forwards a workspaces.v1 Create to the remote whose project it names,
 ## as `forwarded!` does a chat.v1 call.
 forwarded_workspaces! : Sqlite.Db, Remote.Endpoint, Try(Str, [Missing]), Workspaces.Request => Protocol.Answer(Workspaces.Response)
@@ -4075,7 +4273,9 @@ remotes_cycle! = |context| {
 }
 
 ## Asks a remote, at most every `remote_interval_ms`, in one poll of its
-## /liton/v1, about all that polls watched of it within `interest_ms`, and
+## /liton/v1, about all that polls watched of it within `interest_ms`, its
+## tickets at most every `tickets_interval_ms` (forwarded calls make them
+## due at once, see `forwarded_tickets!`), and
 ## keeps its answers for every client; first its manifest, when the daemon has
 ## none, it is `remote_manifest_ms` old or the remote was down. Nothing
 ## watched, no poll. A remote that fails is down: left out of the manifest
@@ -4137,7 +4337,7 @@ asked_remote! = |context, endpoint, remote| {
 	advertised = Json.parse(manifest)
 	offers = Manifest.capabilities(advertised.map_err(|_| NotAManifest)?)
 	wanted : List(Protocol.Wanted)
-	wanted = Sqlite.query_many!({ db, query: "SELECT capability, topic, cursor AS after FROM remote_topics WHERE remote = :name AND wanted_at > :since;", params: { name: endpoint.name, since: now - interest_ms }, limits: Sqlite.default_query_limits })?
+	wanted = Sqlite.query_many!({ db, query: "SELECT capability, topic, cursor AS after FROM remote_topics WHERE remote = :name AND wanted_at > :since AND (capability != 'tickets.v1' OR answered_at <= :due);", params: { name: endpoint.name, since: now - interest_ms, due: now - context.tickets_interval_ms }, limits: Sqlite.default_query_limits })?
 	poll : Protocol.Poll
 	poll = { topics: wanted.keep_if(|topic| Capability.from_str(topic.capability).map_ok(|id| offers.contains(id)) ?? Bool.False), cached: Err(Missing) }
 	if poll.topics.is_empty() {
@@ -4174,7 +4374,7 @@ kept! = |db, remote, update| {
 			Err(Missing) => ""
 		}
 	Sqlite.execute!({ db, query: "DELETE FROM remote_pending WHERE remote = :remote AND capability = :capability AND topic = :topic;", params: { remote, capability: update.capability, topic: update.topic } })?
-	Sqlite.execute!({ db, query: "UPDATE remote_topics SET cursor = :cursor, error = :error, event = CASE WHEN :event = '' THEN event ELSE :event END WHERE remote = :remote AND capability = :capability AND topic = :topic;", params: { remote, capability: update.capability, topic: update.topic, cursor: update.cursor, error, event: snapshot } })
+	Sqlite.execute!({ db, query: "UPDATE remote_topics SET cursor = :cursor, error = :error, answered_at = :now, event = CASE WHEN :event = '' THEN event ELSE :event END WHERE remote = :remote AND capability = :capability AND topic = :topic;", params: { remote, capability: update.capability, topic: update.topic, cursor: update.cursor, error, now, event: snapshot } })
 }
 
 ## hosts.v1, which the daemon offers itself (see `offered`).
@@ -5076,7 +5276,7 @@ expect {
 }
 
 expect {
-	staff = { name: "staff", capabilities: ["rooms.v1", "attention.v1"], presets: ["Rooms"], locked: Bool.True }
+	staff = { name: "staff", capabilities: ["rooms.v1", "attention.v1"], presets: ["Rooms"], locked: Bool.True, projects: [] }
 	held = access_of([staff], "staff")
 	(held == Holding(staff), access_of([staff], "") == Holding({ ..staff, name: "", capabilities: [], presets: [] }), access_of([staff], "operator"), access_of([], "staff") == Holding({ ..staff, capabilities: [], presets: [] }))
 		== (Bool.True, Bool.True, Operator, Bool.True)
@@ -5085,7 +5285,7 @@ expect {
 }
 
 expect {
-	staff = Holding({ name: "staff", capabilities: ["rooms.v1", "attention.v1"], presets: ["Rooms"], locked: Bool.True })
+	staff = Holding({ name: "staff", capabilities: ["rooms.v1", "attention.v1"], presets: ["Rooms"], locked: Bool.True, projects: [] })
 	full = { protocol: 1, daemon: { id: "liton", name: "liton" }, providers: [{ id: "mock", name: "Mock", capabilities: [Capability.chat_v1, Capability.rooms_v1] }, { id: "hosts", name: "Hosts", capabilities: [Capability.hosts_v1] }], transformers: [AttentionTransformer.part, NeedsYou.part].map(Transformer.declared), topics: Protocol.topics }
 	seen = offered_to(staff, full)
 	shown = setup_to(staff, Setup.offered(Default.setup))

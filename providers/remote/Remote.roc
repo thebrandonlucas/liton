@@ -3,12 +3,13 @@ import cap.Chat
 import cap.Context
 import cap.Manifest
 import cap.Protocol
+import cap.Tickets
 import cap.Workspaces
 
 ## Providers outside the daemon (docs/protocol.md, Providers outside the
 ## daemon), each named in the setup or LITON_PROVIDERS and serving /liton/v1 at
 ## its URL. All a remote offers is named under its name, `<name>/<its id>`:
-## its providers, sessions, projects and workspaces, so they never collide
+## its providers, sessions, projects, workspaces and tickets, so they never collide
 ## with the daemon's own, and a call or topic of one of them reaches the
 ## remote as it names it.
 Remote := [].{
@@ -53,6 +54,7 @@ Remote := [].{
 			File({ context, scope, path }) => their_context(endpoints, context).map_ok(|(endpoint, id)| { endpoint, subject: File({ context: id, scope, path }) }).map_err(|_| Merged)
 			Tree({ context, path }) => their_context(endpoints, context).map_ok(|(endpoint, id)| { endpoint, subject: Tree({ context: id, path }) }).map_err(|_| Merged)
 			Contents({ context, path }) => their_context(endpoints, context).map_ok(|(endpoint, id)| { endpoint, subject: Contents({ context: id, path }) }).map_err(|_| Merged)
+			TicketDetail(ticket_id) => theirs(endpoints, ticket_id).map_ok(|(endpoint, id)| { endpoint, subject: TicketDetail(id) }).map_err(|_| Merged)
 			_ => Err(Merged)
 		}
 
@@ -87,6 +89,8 @@ Remote := [].{
 			Importable => [Importable]
 			Agents => [Agents]
 			WorkspaceList => [WorkspaceList, Sessions]
+			TicketList => [TicketList]
+			TicketLinks => [TicketLinks]
 			_ => []
 		}
 
@@ -159,6 +163,45 @@ Remote := [].{
 		{ capability: "workspaces.v1", provider: provider.map_ok(their_id), request }
 	}
 
+	## The remote whose ticket or project a tickets.v1 request names, if
+	## any. Links and repos are kept where the sessions are, so never theirs.
+	tickets_owner : List(Endpoint), Tickets.Request -> Try(Endpoint, [Local])
+	tickets_owner = |endpoints, asked|
+		match asked {
+			CreateTicket({ source, .. }) => Remote.owner(endpoints, source)
+			ListTickets(_) | CreateProject(_) | LinkRepo(_) | Link(_) | Unlink(_) => Err(Local)
+			_ => Remote.owner(endpoints, Tickets.ticket_of(asked))
+		}
+
+	## A tickets.v1 call to the remote `name`, its ticket, project and
+	## provider as the remote names them.
+	tickets_call : Str, Try(Str, [Missing]), Tickets.Request -> Protocol.Call(Tickets.Request)
+	tickets_call = |name, provider, asked| {
+		their_id = |id| id.drop_prefix("${name}/")
+		request =
+			match asked {
+				GetTicket({ ticket_id }) => GetTicket({ ticket_id: their_id(ticket_id) })
+				Comment(commented) => Comment({ ..commented, ticket_id: their_id(commented.ticket_id) })
+				SetStatus(set) => SetStatus({ ..set, ticket_id: their_id(set.ticket_id) })
+				SetAssignees(set) => SetAssignees({ ..set, ticket_id: their_id(set.ticket_id) })
+				EditTicket(edited) => EditTicket({ ..edited, ticket_id: their_id(edited.ticket_id) })
+				CreateTicket(created) => CreateTicket({ ..created, source: their_id(created.source) })
+				_ => asked
+			}
+		{ capability: "tickets.v1", provider: provider.map_ok(their_id), request }
+	}
+
+	## A remote's answer to a tickets.v1 call, what it made or shows named
+	## under its name.
+	tickets_answer : Str, Protocol.Answer(Tickets.Response) -> Protocol.Answer(Tickets.Response)
+	tickets_answer = |name, answer|
+		match answer {
+			Ok(Created({ id, key })) => Ok(Created({ id: Remote.prefixed(name, id), key: Remote.prefixed(name, key) }))
+			Ok(Ticket(shown)) => Ok(Ticket(ticket(name, shown)))
+			Ok(Listed(listed)) => Ok(Listed(listing(name, listed)))
+			_ => answer
+		}
+
 	## A remote's answer to a chat.v1 call, a session it started named under
 	## its name.
 	chat_answer : Str, Protocol.Answer(Chat.Response) -> Protocol.Answer(Chat.Response)
@@ -190,6 +233,9 @@ Remote := [].{
 					projects: projects.map(|project| { ..project, id: Remote.prefixed(name, project.id), provider: Remote.prefixed(name, project.provider) }),
 					workspaces: workspaces.map(|shown| workspace(name, shown)),
 				})
+			Tickets(listed) => Tickets(listing(name, listed))
+			Ticket(shown) => Ticket(ticket(name, shown))
+			Links(links) => Links(links.map(|link| { ..link, session_id: Remote.prefixed(name, link.session_id), ticket_id: Remote.prefixed(name, link.ticket_id) }))
 			Changes(snapshot) =>
 				match snapshot.workspace {
 					Known(known) => Changes({ ..snapshot, workspace: Known({ ..known, provider: Remote.prefixed(name, known.provider) }) })
@@ -207,7 +253,7 @@ Remote := [].{
 ## The capabilities the daemon routes to a remote's sessions and workspaces.
 ## A remote's transformers are left out: the daemon's derive from every provider.
 routable : List(Capability.Id)
-routable = [Capability.chat_v1, Capability.workspaces_v1, Capability.workspace_git_v1, Capability.files_v1]
+routable = [Capability.chat_v1, Capability.workspaces_v1, Capability.workspace_git_v1, Capability.files_v1, Capability.tickets_v1]
 
 endpoint_of : Str -> Try(Remote.Endpoint, Str)
 endpoint_of = |entry| {
@@ -252,6 +298,20 @@ workspace = |name, shown| {
 	project_id: Remote.prefixed(name, shown.project_id),
 	session_ids: shown.session_ids.map(|id| Remote.prefixed(name, id)),
 }
+
+## A remote's ticket listing: its sources, tickets and keys under its name,
+## as `peer/FB-3`. A source's repo is the remote's, so left out.
+listing : Str, Tickets.Listing -> Tickets.Listing
+listing = |name, listed| {
+	sources: listed.sources.map(|source| { ..source, id: Remote.prefixed(name, source.id), provider: Remote.prefixed(name, source.provider), repo: Err(Missing) }),
+	tickets: listed.tickets.map(|shown| summary(name, shown)),
+}
+
+summary : Str, Tickets.Summary -> Tickets.Summary
+summary = |name, shown| { ..shown, id: Remote.prefixed(name, shown.id), provider: Remote.prefixed(name, shown.provider), source: Remote.prefixed(name, shown.source), key: Remote.prefixed(name, shown.key) }
+
+ticket : Str, Tickets.Ticket -> Tickets.Ticket
+ticket = |name, shown| { ..shown, summary: summary(name, shown.summary) }
 
 echo : Remote.Endpoint
 echo = { name: "echo", url: "http://127.0.0.1:8096" }
@@ -319,3 +379,24 @@ expect {
 expect Remote.workspaces_call("peer", Ok("peer/mock"), Pin({ workspace_id: "peer/w1", pinned: Bool.True })).request == Pin({ workspace_id: "w1", pinned: Bool.True })
 expect Remote.call("peer", Err(Missing), Rename({ session_id: "peer/s1", title: "Login" })).request == Rename({ session_id: "s1", title: "Login" })
 expect Remote.workspaces_call("peer", Ok("peer/mock"), Create({ project_id: "peer/p1", kind: Worktree, branch: Err(Missing) })) == { capability: "workspaces.v1", provider: Ok("mock"), request: Create({ project_id: "p1", kind: Worktree, branch: Err(Missing) }) } and Remote.workspaces_answer("peer", Ok(Created({ workspace_id: "w2" }))) == Ok(Created({ workspace_id: "peer/w2" }))
+
+# A remote's tickets are named under it, their keys as `peer/FB-3`, and
+# calls on them reach it as it names them.
+expect {
+	source = { id: "tickets/p1", provider: "tickets", name: "Feedback", url: "", me: Err(Missing), people: [], statuses: [], repo: Ok("prj_1") }
+	shown = { id: "tickets/3", provider: "tickets", source: "tickets/p1", key: "FB-3", title: "Slow", url: "", status: { id: "todo", name: "Todo", kind: Open }, assignees: [], labels: [], waiting_on: [], branch: Err(Missing), updated: "" }
+	named = Remote.event("peer", Tickets({ sources: [source], tickets: [shown] }))
+	named == Tickets({ sources: [{ ..source, id: "peer/tickets/p1", provider: "peer/tickets", repo: Err(Missing) }], tickets: [{ ..shown, id: "peer/tickets/3", provider: "peer/tickets", source: "peer/tickets/p1", key: "peer/FB-3" }] })
+		and Remote.routed([echo, peer], TicketDetail("peer/tickets/3")) == Ok({ endpoint: peer, subject: TicketDetail("tickets/3") })
+		and Remote.routed([echo, peer], TicketDetail("tickets/3")) == Err(Merged)
+		and Remote.merged(TicketList) == [TicketList]
+}
+
+expect {
+	status = SetStatus({ ticket_id: "peer/tickets/3", status_id: "done" })
+	created = CreateTicket({ source: "peer/tickets/p1", title: "Go", body: "", labels: [] })
+	Remote.tickets_owner([echo, peer], status) == Ok(peer) and Remote.tickets_owner([echo, peer], created) == Ok(peer) and Remote.tickets_owner([echo, peer], LinkRepo({ source: "peer/tickets/p1", repo: "r" })) == Err(Local)
+		and Remote.tickets_call("peer", Ok("peer/tickets"), status) == { capability: "tickets.v1", provider: Ok("tickets"), request: SetStatus({ ticket_id: "tickets/3", status_id: "done" }) }
+		and Remote.tickets_call("peer", Err(Missing), created).request == CreateTicket({ source: "tickets/p1", title: "Go", body: "", labels: [] })
+		and Remote.tickets_answer("peer", Ok(Created({ id: "tickets/4", key: "FB-4" }))) == Ok(Created({ id: "peer/tickets/4", key: "peer/FB-4" }))
+}
