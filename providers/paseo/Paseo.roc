@@ -101,8 +101,9 @@ Paseo := [].{
 	}
 
 	## Paseo merges an assistant message's chunks, and a tool call's updates,
-	## into one entry that keeps its `seq_start`, and its `timestamp`.
-	Entry : { seq_start : U64, item : Item, timestamp : Try(Str, [Missing]) }
+	## into one entry that keeps its `seq_start`, and its `timestamp`; `turn_id`
+	## names the turn it was part of.
+	Entry : { seq_start : U64, item : Item, timestamp : Try(Str, [Missing]), turn_id : Try(Str, [Missing]) }
 
 	## A `fetch_agent_timeline_response`. `reset` means Paseo ignored a cursor
 	## from another epoch (Paseo restarted or rebuilt the timeline) or past
@@ -126,8 +127,9 @@ Paseo := [].{
 	## emitted without its end, if any.
 	State : { epoch : Str, cursor : U64, emitted_through : U64, open_calls : List(Str), permissions : List(Str), status : Chat.Status, turn : Try(Turn, [Missing]) }
 
-	## A turn: when it started, if liton saw, and its last entry's time.
-	Turn : { started : Try(Str, [Missing]), last : Str }
+	## A turn: when it started, if liton saw, its last entry's time, and its
+	## id, once an entry told it.
+	Turn : { started : Try(Str, [Missing]), last : Str, id : Try(Str, [Missing]) }
 
 	## A session's state before its first fetch.
 	initial : State
@@ -137,7 +139,10 @@ Paseo := [].{
 	## does, or steering its turn as `while_running` asks (Paseo's
 	## `activeTurnBehavior`, from 0.5), with its attachments: images as its
 	## `images`, text files as `text` attachments titled by their names.
-	## Paseo answers once the agent took the prompt (see `sent`).
+	## Paseo answers once the agent took the prompt (see `sent`). The
+	## request's id is the message's `messageId` too: Paseo records a message
+	## that steers a turn only when it has one, and names its user_message
+	## entry by it (`clientMessageId`).
 	send_request : Str, Str, Try([Interrupt, Steer], [Missing]), List(Chat.Attachment), Str -> Str
 	send_request = |agent_id, text, while_running, attachments, request_id| {
 		behavior : Try(Str, [Missing])
@@ -160,7 +165,7 @@ Paseo := [].{
 		sent_images = if (images.is_empty()) Err(Missing) else Ok(images)
 		sent_texts : Try(List({ type : Str, mimeType : Str, title : Str, text : Str }), [Missing])
 		sent_texts = if (texts.is_empty()) Err(Missing) else Ok(texts)
-		asked = { type: "send_agent_message_request", requestId: request_id, agentId: agent_id, text, activeTurnBehavior: behavior, images: sent_images, attachments: sent_texts }
+		asked = { type: "send_agent_message_request", requestId: request_id, messageId: request_id, agentId: agent_id, text, activeTurnBehavior: behavior, images: sent_images, attachments: sent_texts }
 		Json.to_str({ type: "session", message: asked })
 	}
 
@@ -750,7 +755,7 @@ Paseo := [].{
 		active = snapshot.active_turn.map_ok(|turn| turn.map_ok(|active_now| active_now.started_at) ?? Err(Null)) ?? Err(Null)
 		turn =
 			match (walked.turn, active) {
-				(Err(Missing), Ok(started)) if working => Ok({ started: Ok(started), last: started })
+				(Err(Missing), Ok(started)) if working => Ok({ started: Ok(started), last: started, id: Err(Missing) })
 				(open, _) => open
 			}
 		# A turn seen working ended about when the agent last changed; one
@@ -788,20 +793,22 @@ Paseo := [].{
 Walk : { through : U64, open_calls : List(Str), events : List(Chat.Event), holding : Try(U64, [NotHolding]), turn : Try(Paseo.Turn, [Missing]) }
 
 ## A step that also follows the turns: a new user message ends the turn
-## before it, if any, at its last entry, and starts its own; any other new
-## entry goes on the turn, or one whose start liton didn't see.
+## before it, if any, at its last entry, and starts its own, unless Paseo
+## took it into that turn, as a message steering it; any other new entry
+## goes on the turn, or one whose start liton didn't see.
 timed_step : Walk, Paseo.Entry, Bool -> [Continue(Walk), Break(Walk)]
 timed_step = |walk, entry, is_final| {
 	fresh = entry.seq_start > walk.through
 	at = entry.timestamp ?? ""
-	asked = fresh and entry.item.type == "user_message"
+	steers = walk.turn.map_ok(|open| open.id.is_ok() and open.id == entry.turn_id) ?? Bool.False
+	asked = fresh and entry.item.type == "user_message" and !steers
 	before =
 		match walk.turn {
 			Ok(open) if asked => { ..walk, events: walk.events.append(TurnEnded({ started: open.started, ended: open.last })), turn: Err(Missing) }
 			_ => walk
 		}
 	match step(before, entry, is_final) {
-		Continue(next) if fresh and at != "" => Continue({ ..next, turn: Ok({ started: next.turn.map_ok(|open| open.started) ?? (if (asked) Ok(at) else Err(Missing)), last: at }) })
+		Continue(next) if fresh and at != "" => Continue({ ..next, turn: Ok({ started: next.turn.map_ok(|open| open.started) ?? (if (asked) Ok(at) else Err(Missing)), last: at, id: if (entry.turn_id.is_ok()) entry.turn_id else next.turn.map_ok(|open| open.id) ?? Err(Missing) }) })
 		stepped => stepped
 	}
 }
@@ -971,7 +978,7 @@ answered_elsewhere : List(Str) -> { state : Paseo.State, events : List(Chat.Even
 answered_elsewhere = |permissions| fetched(asked.state, response({ epoch: "e1", reset: "false", end: "null", status: "running", permissions: Str.join_with(permissions, ","), entries: [] }))
 
 expect first.events == [UserMessage({ text: "Rename load_config" }), ToolCall({ call_id: "c1", tool: "Bash", input: "rg -n load_config" }), StatusChanged(Running)]
-expect first.state == { epoch: "e1", cursor: 3, emitted_through: 2, open_calls: ["c1"], permissions: [], status: Running, turn: Ok({ started: Ok("2026-01-01T00:00:01.000Z"), last: "2026-01-01T00:00:02.000Z" }) }
+expect first.state == { epoch: "e1", cursor: 3, emitted_through: 2, open_calls: ["c1"], permissions: [], status: Running, turn: Ok({ started: Ok("2026-01-01T00:00:01.000Z"), last: "2026-01-01T00:00:02.000Z", id: Err(Missing) }) }
 expect second.events == [ToolResult({ call_id: "c1", output: "src/Config.roc:3", failed: Bool.False }), AgentMessage({ text: "Renaming it: done." }), TurnEnded({ started: Ok("2026-01-01T00:00:01.000Z"), ended: "2026-01-01T00:00:30.000Z" }), StatusChanged(Idle)]
 expect second.state == { epoch: "e1", cursor: 6, emitted_through: 4, open_calls: [], permissions: [], status: Idle, turn: Err(Missing) }
 expect asked.events == [PermissionRequested(Chat.permission({ request_id: "p1", tool: "Edit", description: "Edit src/Config.roc" })), StatusChanged(AwaitingPermission)]
@@ -995,6 +1002,17 @@ expect {
 	history.events
 		== [UserMessage({ text: "Hi" }), AgentMessage({ text: "Hello" }), TurnEnded({ started: Ok("2026-01-01T00:00:01.000Z"), ended: "2026-01-01T00:00:02.000Z" }), UserMessage({ text: "Bye" }), AgentMessage({ text: "Bye" }), TurnEnded({ started: Ok("2026-01-01T00:00:03.000Z"), ended: "2026-01-01T00:00:04.000Z" })]
 		and history.state.turn == Err(Missing)
+}
+
+# A message steering a turn, which Paseo records in the turn it joins, leaves the turn going.
+expect {
+	said = |text| "{\"type\":\"assistant_message\",\"text\":\"${text}\"}"
+	prompted = |text| "{\"type\":\"user_message\",\"text\":\"${text}\"}"
+	of_turn : U64, Str, Str -> Str
+	of_turn = |seq_start, turn_id, item| "{\"provider\":\"claude\",\"item\":${item},\"turnId\":\"${turn_id}\",\"timestamp\":\"2026-01-01T00:00:0${seq_start.to_str()}.000Z\",\"seqStart\":${seq_start.to_str()},\"seqEnd\":${seq_start.to_str()},\"sourceSeqRanges\":[],\"collapsed\":[]}"
+	history = fetched(Paseo.initial, response({ epoch: "e1", reset: "false", end: "{\"epoch\":\"e1\",\"seq\":4}", status: "idle", permissions: "", entries: [of_turn(1, "t1", prompted("Hi")), of_turn(2, "t1", prompted("Also")), of_turn(3, "t1", said("Done")), of_turn(4, "t2", prompted("Bye"))] }))
+	history.events.take_first(5)
+		== [UserMessage({ text: "Hi" }), UserMessage({ text: "Also" }), AgentMessage({ text: "Done" }), TurnEnded({ started: Ok("2026-01-01T00:00:01.000Z"), ended: "2026-01-01T00:00:03.000Z" }), UserMessage({ text: "Bye" })]
 }
 
 # A turn no message started, as Paseo's active turn tells it, ends once the agent stops.
@@ -1075,8 +1093,8 @@ request = |message| "{\"message\":${message},\"type\":\"session\"}"
 
 expect Paseo.permission_answer("a1", "p1", Bool.False, Err(Missing)) == request("{\"agentId\":\"a1\",\"requestId\":\"p1\",\"response\":{\"behavior\":\"deny\"},\"type\":\"agent_permission_response\"}")
 expect Paseo.permission_answer("a1", "p1", Bool.True, Ok("implement")) == request("{\"agentId\":\"a1\",\"requestId\":\"p1\",\"response\":{\"behavior\":\"allow\",\"selectedActionId\":\"implement\"},\"type\":\"agent_permission_response\"}")
-expect Paseo.send_request("a1", "Go on", Err(Missing), [], "w1") == request("{\"agentId\":\"a1\",\"requestId\":\"w1\",\"text\":\"Go on\",\"type\":\"send_agent_message_request\"}")
-expect Paseo.send_request("a1", "Also the docs", Ok(Steer), [], "w1") == request("{\"activeTurnBehavior\":\"steer\",\"agentId\":\"a1\",\"requestId\":\"w1\",\"text\":\"Also the docs\",\"type\":\"send_agent_message_request\"}")
+expect Paseo.send_request("a1", "Go on", Err(Missing), [], "w1") == request("{\"agentId\":\"a1\",\"messageId\":\"w1\",\"requestId\":\"w1\",\"text\":\"Go on\",\"type\":\"send_agent_message_request\"}")
+expect Paseo.send_request("a1", "Also the docs", Ok(Steer), [], "w1") == request("{\"activeTurnBehavior\":\"steer\",\"agentId\":\"a1\",\"messageId\":\"w1\",\"requestId\":\"w1\",\"text\":\"Also the docs\",\"type\":\"send_agent_message_request\"}")
 expect {
 	sent = Paseo.send_request("a1", "See", Err(Missing), [Image({ name: "shot.png", mime_type: "image/png", data: "aGk=" }), Text({ name: "notes.md", text: "# Notes" })], "w1")
 	sent.contains("\"images\":[{\"data\":\"aGk=\",\"mimeType\":\"image/png\"}]") and sent.contains("\"attachments\":[{\"mimeType\":\"text/plain\",\"text\":\"# Notes\",\"title\":\"notes.md\",\"type\":\"text\"}]")
