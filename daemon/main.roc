@@ -2336,7 +2336,9 @@ ticket_flow_interval_ms = 30_000
 ## notes Paseo's agents and the branch's status as wanted for a cycle or two
 ## (`flow_wanted!`), so a ticket costs Paseo a question or two a minute.
 ticket_flow_cycle! : Context => Try({}, _)
-ticket_flow_cycle! = |context| {
+ticket_flow_cycle! = |asking| {
+	# Every ticket, whoever polled: a role limited to some projects sees less.
+	context = { ..asking, access: Operator }
 	db = context.db
 	moving : List({ seq : I64, status : Str, status_by : Str, status_at : I64 })
 	moving = Sqlite.query_many!({ db, query: "SELECT seq, status, status_by, status_at FROM tickets WHERE status IN ('in_progress', 'in_review');", params: {}, limits: Sqlite.default_query_limits })?
