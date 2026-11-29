@@ -41,7 +41,7 @@ Mock := [].{
 			agent: "claude",
 			title: "Fix the login redirect",
 			events: [
-				UserMessage({ text: "Logging in sends me back to /login. Can you fix it?" }),
+				Chat.user_message("Logging in sends me back to /login. Can you fix it?"),
 				StatusChanged(Running),
 				ToolCall({ call_id: "seed-1", tool: "bash", input: "rg -n redirect src/Auth.roc" }),
 				ToolResult({ call_id: "seed-1", output: "src/Auth.roc:41:\tredirect_to = \"/login\"", failed: Bool.False }),
@@ -54,7 +54,7 @@ Mock := [].{
 			agent: "codex",
 			title: "Find the flaky CI test",
 			events: [
-				UserMessage({ text: "CI fails about one run in five. Find out why." }),
+				Chat.user_message("CI fails about one run in five. Find out why."),
 				StatusChanged(Running),
 				ToolCall({ call_id: "seed-2", tool: "bash", input: "zig build test --summary all" }),
 				ToolResult({ call_id: "seed-2", output: "test.timeline_order... FAIL (expected 3, got 2)", failed: Bool.True }),
@@ -73,7 +73,7 @@ Mock := [].{
 			agent: "claude",
 			title: "Tidy the README",
 			events: [
-				UserMessage({ text: "The README repeats itself. Tidy it." }),
+				Chat.user_message("The README repeats itself. Tidy it."),
 				StatusChanged(Running),
 				AgentMessage({ text: "I merged the two install sections and cut the repeated usage notes." }),
 				StatusChanged(Idle),
@@ -114,19 +114,6 @@ Mock := [].{
 		{ id: "implement_resume", label: "Implement with Auto", allows: Bool.True, style: Secondary },
 	]
 
-	## A message as the mock takes it: its text, and the names of its
-	## attachments after it, as `Look (attached: shot.png, notes.md)`.
-	attached : Str, List(Chat.Attachment) -> Str
-	attached = |text, attachments| {
-		names = attachments.map(
-			|attachment|
-				match attachment {
-					Image({ name, .. }) | Text({ name, .. }) => name
-				},
-		)
-		if (names.is_empty()) text else Str.join_with([text, "(attached: ${Str.join_with(names, ", ")})"].drop_if(Str.is_empty), " ")
-	}
-
 	## What follows a message. `next` is the timeline's next sequence number,
 	## which makes the ids of the calls and requests unique. A message that
 	## asks for a plan gets one to approve, in Markdown with its own choices.
@@ -134,7 +121,7 @@ Mock := [].{
 	on_message = |text, next| {
 		if Mock.compacts(text) {
 			return [
-				{ delay_ms: 0, event: UserMessage({ text: text }) },
+				{ delay_ms: 0, event: Chat.user_message(text) },
 				{ delay_ms: 400, event: StatusChanged(Running) },
 				{ delay_ms: 1200, event: AgentMessage({ text: "Compacted the conversation into a summary." }) },
 				{ delay_ms: 1200, event: StatusChanged(Idle) },
@@ -150,7 +137,7 @@ Mock := [].{
 				Chat.permission({ request_id, tool: "edit", description: "Edit src/Main.roc to handle the empty case" })
 			}
 		[
-			{ delay_ms: 0, event: UserMessage({ text: text }) },
+			{ delay_ms: 0, event: Chat.user_message(text) },
 			{ delay_ms: 400, event: StatusChanged(Running) },
 			{ delay_ms: 1200, event: AgentMessage({ text: "Looking into it: \"${text}\"" }) },
 			{ delay_ms: 2000, event: ToolCall({ call_id, tool: "bash", input: "rg -n TODO src" }) },
@@ -164,7 +151,7 @@ Mock := [].{
 	## message, and a word that it takes it into account, the rest of its
 	## script going on.
 	on_steer : Str, U64 -> List(Scheduled)
-	on_steer = |text, _| [{ delay_ms: 0, event: UserMessage({ text: text }) }, { delay_ms: 600, event: AgentMessage({ text: "Noted, I'll take that into account: \"${text}\"" }) }]
+	on_steer = |text, _| [{ delay_ms: 0, event: Chat.user_message(text) }, { delay_ms: 600, event: AgentMessage({ text: "Noted, I'll take that into account: \"${text}\"" }) }]
 
 	## What follows an answer to a pending permission request, with the
 	## choice taken, if it offered its own.
@@ -323,7 +310,7 @@ Mock := [].{
 		told = |chosen| if (chosen.is_empty()) Err(Missing) else Ok(chosen)
 		compacted_at = timed.find_last_index(
 			|shown| match shown.event {
-				UserMessage({ text }) => Mock.compacts(text)
+				UserMessage({ text, .. }) => Mock.compacts(text)
 				_ => Bool.False
 			},
 		)
@@ -362,7 +349,7 @@ Mock := [].{
 		said = |pick| events.keep_oks(pick).last().map_ok(Mock.sentence) ?? ""
 		asked = events.keep_oks(
 			|event| match event {
-				UserMessage({ text }) => Ok(text)
+				UserMessage({ text, .. }) => Ok(text)
 				_ => Err(Other)
 			},
 		)
@@ -635,7 +622,7 @@ expect Mock.status([]) == Idle
 expect {
 	events = Mock.seeds.first().map_ok(|seed| Mock.ended(Err(Missing), 0, seed.events.map(|event| { delay_ms: 0, event })).map(|item| item.event)) ?? []
 	Mock.summary(events, Idle) == Ok({ goal: "Logging in sends me back to /login.", done: "The redirect target is hard-coded to /login.", now: "Waiting for your next message.", at: "1970-01-01T00:00:00.000Z" })
-		and Mock.summary([UserMessage({ text: "hi" })], Running) == Err(Missing)
+		and Mock.summary([Chat.user_message("hi")], Running) == Err(Missing)
 }
 
 expect {
@@ -679,7 +666,7 @@ expect {
 	cut_short and read("AGENTS.md") == read("README.md") and read("assets/logo.png") == Binary({ size: 4_096, modified: changed_at }) and read("src") == Unreadable("no file src")
 }
 
-expect Mock.on_create("").map(|scheduled| scheduled.event) == [StatusChanged(Idle)] and Mock.on_create("Hi").take_first(2) == [{ delay_ms: 0, event: UserMessage({ text: "Hi" }) }, { delay_ms: 0, event: StatusChanged(Running) }]
+expect Mock.on_create("").map(|scheduled| scheduled.event) == [StatusChanged(Idle)] and Mock.on_create("Hi").take_first(2) == [{ delay_ms: 0, event: Chat.user_message("Hi") }, { delay_ms: 0, event: StatusChanged(Running) }]
 expect {
 	project = Mock.projects.first() ?? { id: "", provider: "", name: "", directory: "" }
 	(Mock.made_workspace(project, "w1", Worktree, "docs").directory, Mock.made_workspace(project, "w2", Checkout, "docs").branch) == ("/mock/liton-docs", Branch("main"))
@@ -696,7 +683,7 @@ expect {
 }
 
 expect {
-	seeded = Mock.ended(Err(Missing), 0, [UserMessage({ text: "Hi" }), StatusChanged(Running), AgentMessage({ text: "Hello" }), StatusChanged(Idle)].map(|event| { delay_ms: 0, event }))
+	seeded = Mock.ended(Err(Missing), 0, [Chat.user_message("Hi"), StatusChanged(Running), AgentMessage({ text: "Hello" }), StatusChanged(Idle)].map(|event| { delay_ms: 0, event }))
 	seeded.map(|scheduled| scheduled.event).take_last(2) == [TurnEnded({ started: Ok("1970-01-01T00:00:00.000Z"), ended: "1970-01-01T00:00:00.000Z" }), StatusChanged(Idle)]
 		and Mock.ended(Err(Missing), 0, Mock.on_create("")) == Mock.on_create("")
 }
@@ -713,7 +700,7 @@ expect Mock.offering({ agents: Bool.True, rooms: Bool.True, tickets: Bool.True }
 
 # A session runs its agent's defaults until configured, and its usage grows with each message.
 expect {
-	asked = |count| List.repeat({ visible_at: 0, event: UserMessage({ text: "Hi" }) }, count)
+	asked = |count| List.repeat({ visible_at: 0, event: Chat.user_message("Hi") }, count)
 	fresh = Mock.session({ id: "notes", agent: "claude", title: "", settings: defaults }, [], [])
 	planned = Mock.session({ id: "notes", agent: "claude", title: "", settings: { model: "claude-opus-4-1", mode: "plan", thinking: "" } }, [], asked(2))
 	(fresh.model, fresh.mode, fresh.thinking, fresh.usage) == (Ok("claude-sonnet-4-5"), Ok("default"), Ok("medium"), Err(Missing))
@@ -733,7 +720,7 @@ expect {
 # A session's context grows with each message, and /compact empties it.
 expect {
 	told = |events| Mock.session({ id: "notes", agent: "claude", title: "", settings: defaults }, [], events.map(|event| { visible_at: 0, event })).usage.map_ok(|used| used.context_used)
-	asked = |text| UserMessage({ text: text })
+	asked = |text| Chat.user_message(text)
 	told([asked("a"), asked("b")]) == Ok(Ok(31_000)) and told([asked("a"), asked("b"), asked("/compact"), asked("c")]) == Ok(Ok(31_000)) and told([asked("a"), asked("/compact")]) == Ok(Ok(19_500)) and Mock.on_message("/compact", 3).len() == 4
 }
 
@@ -743,5 +730,3 @@ expect {
 	weekly = |source| reports.find_first(|report| report.source == source).map_ok(|report| Usage.weekly(report).map_ok(|window| (window.used_pct, window.resets_at)))
 	reports.map(|report| report.source) == ["claude", "codex"] and weekly("codex") == Ok(Ok((Ok(37), Ok("1970-01-08T00:00:00.000Z")))) and weekly("claude") == Ok(Ok((Ok(31), Ok("1970-01-08T00:00:00.000Z"))))
 }
-
-expect Mock.attached("Look", [Image({ name: "shot.png", mime_type: "image/png", data: "" }), Text({ name: "notes.md", text: "" })]) == "Look (attached: shot.png, notes.md)" and Mock.attached("", [Text({ name: "a.txt", text: "" })]) == "(attached: a.txt)" and Mock.attached("Hi", []) == "Hi"

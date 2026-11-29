@@ -224,8 +224,20 @@ it goes on.
 Its `attachments`, if any, go with it: `{"Image": {"name", "mime_type",
 "data"}}`, the bytes in base64, or `{"Text": {"name", "text"}}`, a text
 file's text. Paseo gets images as its `images` and text files as `text`
-attachments titled by their names; the mock names them after the message's
-text. A call holds at most 16 MB, answered `413` beyond.
+attachments titled by their names. A call holds at most 16 MB, answered
+`413` beyond, and an image whose `data` isn't base64 is `BadRequest`.
+
+The daemon keeps a message's files, and its timeline's `{"UserMessage":
+{"text", "attachments"}}` names them: `{"Image": {"id", "name",
+"mime_type"}}` or `{"Text": {"id", "name"}}`, `attachments` left out for a
+message sent with none. `GET /liton/v1/attachments/<id>` answers a file's
+bytes as its type, which never change, so a client fetches them only to show
+them and no poll carries them. Paseo's timeline keeps a message's text
+alone, so a message sent from elsewhere, as from Paseo's own app, names no
+files: the daemon sends each message with a `messageId` of its own, and
+knows the user message Paseo records by it (its `clientMessageId`). The same
+id lets Paseo record a message that steers a turn, which joins that turn
+rather than ending it.
 
 `{"Cancel": {"session_id"}}` stops a session's running turn, as an agent's
 own stop button does, and is `Accepted` once the provider stopped it (from

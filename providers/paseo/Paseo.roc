@@ -89,6 +89,8 @@ Paseo := [].{
 
 	## One of Paseo's timeline items, by `type`: user_message, assistant_message,
 	## tool_call, error and others liton skips (reasoning, todo, notification...).
+	## A user message liton sent names it by the id liton gave it
+	## (`client_message_id`, see `send_request`).
 	Item : {
 		type : Str,
 		text : Try(Str, [Missing]),
@@ -98,6 +100,7 @@ Paseo := [].{
 		status : Try(Str, [Missing]),
 		detail : Try(Detail, [Missing]),
 		error : Try(Loose, [Missing]),
+		client_message_id : Try(Str, [Missing]),
 	}
 
 	## Paseo merges an assistant message's chunks, and a tool call's updates,
@@ -130,6 +133,10 @@ Paseo := [].{
 	## A turn: when it started, if liton saw, its last entry's time, and its
 	## id, once an entry told it.
 	Turn : { started : Try(Str, [Missing]), last : Str, id : Try(Str, [Missing]) }
+
+	## A file a message liton sent was sent with, by the message's id: Paseo's
+	## timeline keeps a message's text alone, so the daemon keeps its files.
+	Sent : { message_id : Str, attached : Chat.Attached }
 
 	## A session's state before its first fetch.
 	initial : State
@@ -718,7 +725,7 @@ Paseo := [].{
 	## The chat.v1 events a page and the agent's snapshot add, in timeline
 	## order, then permission and status changes:
 	##
-	## - a user message, once;
+	## - a user message, once, with the files sent with it (`files_sent`);
 	## - an assistant message, once it is final: when a later entry exists or
 	##   the agent is not running (idle, done, failed or awaiting permission).
 	##   Until then nothing after it is emitted, and the next fetch starts at it;
@@ -735,8 +742,8 @@ Paseo := [].{
 	## After a `reset` the page's entries count as emitted, so nothing repeats,
 	## except open tool calls (their ids outlive epochs) and a last assistant
 	## message not final yet. What happened in the reset's window is lost.
-	update : State, Page, Snapshot -> { state : State, events : List(Chat.Event) }
-	update = |state, page, snapshot| {
+	update : State, Page, Snapshot, List(Sent) -> { state : State, events : List(Chat.Event) }
+	update = |state, page, snapshot, files_sent| {
 		status = Paseo.chat_status(snapshot)
 		count = page.entries.len()
 		final = |index| status != Running or index + 1 < count
@@ -748,7 +755,7 @@ Paseo := [].{
 				state.emitted_through
 			}
 		walked = page.entries.map_with_index(|entry, index| (entry, final(index))).fold_until(
-			{ through: start, open_calls: state.open_calls, events: [], holding: Err(NotHolding), turn: state.turn },
+			{ through: start, open_calls: state.open_calls, events: [], holding: Err(NotHolding), turn: state.turn, sent: files_sent },
 			|walk, (entry, is_final)| timed_step(walk, entry, is_final),
 		)
 		working = status == Running or status == AwaitingPermission
@@ -790,7 +797,7 @@ Paseo := [].{
 	forget_answered = |state, request_id| { ..state, permissions: state.permissions.drop_if(|id| id == request_id) }
 }
 
-Walk : { through : U64, open_calls : List(Str), events : List(Chat.Event), holding : Try(U64, [NotHolding]), turn : Try(Paseo.Turn, [Missing]) }
+Walk : { through : U64, open_calls : List(Str), events : List(Chat.Event), holding : Try(U64, [NotHolding]), turn : Try(Paseo.Turn, [Missing]), sent : List(Paseo.Sent) }
 
 ## A step that also follows the turns: a new user message ends the turn
 ## before it, if any, at its last entry, and starts its own, unless Paseo
@@ -835,7 +842,10 @@ step = |walk, entry, is_final| {
 		Continue(walk)
 	} else {
 		match item.type {
-			"user_message" => Continue({ ..seen, events: walk.events.append(UserMessage({ text: item.text ?? "" })) })
+			"user_message" => {
+				attached = walk.sent.keep_if(|file| item.client_message_id == Ok(file.message_id)).map(|file| file.attached)
+				Continue({ ..seen, events: walk.events.append(UserMessage({ text: item.text ?? "", attachments: if (attached.is_empty()) Err(Missing) else Ok(attached) })) })
+			}
 			"assistant_message" =>
 				if is_final {
 					Continue({ ..seen, events: walk.events.append(AgentMessage({ text: item.text ?? "" })) })
@@ -941,8 +951,8 @@ response = |{ epoch, reset, end, status, permissions, entries }|
 fetched : Paseo.State, Str -> { state : Paseo.State, events : List(Chat.Event) }
 fetched = |state, text|
 	match Paseo.timeline_page(text, "r1") {
-		Ok(page) => Paseo.update(state, page, page.agent ?? { status: "", pending_permissions: [], last_error: Err(Missing), updated_at: Err(Missing), active_turn: Err(Missing) })
-		Err(_) => { state, events: [UserMessage({ text: "unparsed" })] }
+		Ok(page) => Paseo.update(state, page, page.agent ?? { status: "", pending_permissions: [], last_error: Err(Missing), updated_at: Err(Missing), active_turn: Err(Missing) }, [{ message_id: "liton-send-1", attached: Image({ id: "f1", name: "shot.png", mime_type: "image/png" }) }])
+		Err(_) => { state, events: [Chat.user_message("unparsed")] }
 	}
 
 first : { state : Paseo.State, events : List(Chat.Event) }
@@ -977,7 +987,7 @@ asked = fetched(second.state, response({ epoch: "e1", reset: "false", end: "null
 answered_elsewhere : List(Str) -> { state : Paseo.State, events : List(Chat.Event) }
 answered_elsewhere = |permissions| fetched(asked.state, response({ epoch: "e1", reset: "false", end: "null", status: "running", permissions: Str.join_with(permissions, ","), entries: [] }))
 
-expect first.events == [UserMessage({ text: "Rename load_config" }), ToolCall({ call_id: "c1", tool: "Bash", input: "rg -n load_config" }), StatusChanged(Running)]
+expect first.events == [Chat.user_message("Rename load_config"), ToolCall({ call_id: "c1", tool: "Bash", input: "rg -n load_config" }), StatusChanged(Running)]
 expect first.state == { epoch: "e1", cursor: 3, emitted_through: 2, open_calls: ["c1"], permissions: [], status: Running, turn: Ok({ started: Ok("2026-01-01T00:00:01.000Z"), last: "2026-01-01T00:00:02.000Z", id: Err(Missing) }) }
 expect second.events == [ToolResult({ call_id: "c1", output: "src/Config.roc:3", failed: Bool.False }), AgentMessage({ text: "Renaming it: done." }), TurnEnded({ started: Ok("2026-01-01T00:00:01.000Z"), ended: "2026-01-01T00:00:30.000Z" }), StatusChanged(Idle)]
 expect second.state == { epoch: "e1", cursor: 6, emitted_through: 4, open_calls: [], permissions: [], status: Idle, turn: Err(Missing) }
@@ -1000,7 +1010,7 @@ expect {
 	prompted = |text| "{\"type\":\"user_message\",\"text\":\"${text}\"}"
 	history = fetched(Paseo.initial, response({ epoch: "e1", reset: "false", end: "{\"epoch\":\"e1\",\"seq\":4}", status: "idle", permissions: "", entries: [entry(1, prompted("Hi")), entry(2, said("Hello")), entry(3, prompted("Bye")), entry(4, said("Bye"))] }))
 	history.events
-		== [UserMessage({ text: "Hi" }), AgentMessage({ text: "Hello" }), TurnEnded({ started: Ok("2026-01-01T00:00:01.000Z"), ended: "2026-01-01T00:00:02.000Z" }), UserMessage({ text: "Bye" }), AgentMessage({ text: "Bye" }), TurnEnded({ started: Ok("2026-01-01T00:00:03.000Z"), ended: "2026-01-01T00:00:04.000Z" })]
+		== [Chat.user_message("Hi"), AgentMessage({ text: "Hello" }), TurnEnded({ started: Ok("2026-01-01T00:00:01.000Z"), ended: "2026-01-01T00:00:02.000Z" }), Chat.user_message("Bye"), AgentMessage({ text: "Bye" }), TurnEnded({ started: Ok("2026-01-01T00:00:03.000Z"), ended: "2026-01-01T00:00:04.000Z" })]
 		and history.state.turn == Err(Missing)
 }
 
@@ -1012,7 +1022,15 @@ expect {
 	of_turn = |seq_start, turn_id, item| "{\"provider\":\"claude\",\"item\":${item},\"turnId\":\"${turn_id}\",\"timestamp\":\"2026-01-01T00:00:0${seq_start.to_str()}.000Z\",\"seqStart\":${seq_start.to_str()},\"seqEnd\":${seq_start.to_str()},\"sourceSeqRanges\":[],\"collapsed\":[]}"
 	history = fetched(Paseo.initial, response({ epoch: "e1", reset: "false", end: "{\"epoch\":\"e1\",\"seq\":4}", status: "idle", permissions: "", entries: [of_turn(1, "t1", prompted("Hi")), of_turn(2, "t1", prompted("Also")), of_turn(3, "t1", said("Done")), of_turn(4, "t2", prompted("Bye"))] }))
 	history.events.take_first(5)
-		== [UserMessage({ text: "Hi" }), UserMessage({ text: "Also" }), AgentMessage({ text: "Done" }), TurnEnded({ started: Ok("2026-01-01T00:00:01.000Z"), ended: "2026-01-01T00:00:03.000Z" }), UserMessage({ text: "Bye" })]
+		== [Chat.user_message("Hi"), Chat.user_message("Also"), AgentMessage({ text: "Done" }), TurnEnded({ started: Ok("2026-01-01T00:00:01.000Z"), ended: "2026-01-01T00:00:03.000Z" }), Chat.user_message("Bye")]
+}
+
+# A message liton sent with files, by the id it gave it, names them; another doesn't.
+expect {
+	prompted = |text, id| "{\"type\":\"user_message\",\"text\":\"${text}\",\"messageId\":\"${id}\",\"clientMessageId\":\"${id}\"}"
+	history = fetched(Paseo.initial, response({ epoch: "e1", reset: "false", end: "{\"epoch\":\"e1\",\"seq\":2}", status: "idle", permissions: "", entries: [entry(1, prompted("See", "liton-send-1")), entry(2, prompted("And", "liton-send-2"))] }))
+	history.events.keep_if(|event| event != StatusChanged(Idle)).take_first(3)
+		== [UserMessage({ text: "See", attachments: Ok([Image({ id: "f1", name: "shot.png", mime_type: "image/png" })]) }), TurnEnded({ started: Ok("2026-01-01T00:00:01.000Z"), ended: "2026-01-01T00:00:01.000Z" }), Chat.user_message("And")]
 }
 
 # A turn no message started, as Paseo's active turn tells it, ends once the agent stops.

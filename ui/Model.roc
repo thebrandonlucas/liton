@@ -2792,7 +2792,7 @@ Model := [].{
 		match sent.request {
 			# With attachments, a provider may show the message otherwise, as
 			# the mock does, naming them after it: any message after it is it.
-			SendMessage({ text, attachments, .. }) => timeline.any(|entry| entry.sequence > sent.after and (entry.event == UserMessage({ text: text }) or (attachments.is_ok() and Model.is_user_message(entry.event))))
+			SendMessage({ text, attachments, .. }) => timeline.any(|entry| entry.sequence > sent.after and (entry.event == Chat.user_message(text) or (attachments.is_ok() and Model.is_user_message(entry.event))))
 			AnswerPermission({ request_id, .. }) => !Chat.pending_permissions(timeline).contains(request_id) and !state.attention.any(|item| item.permissions.any(|asked| asked.request_id == request_id))
 			Cancel({ session_id }) => !Model.busy(Model.session(state, session_id).status)
 			_ => Bool.True

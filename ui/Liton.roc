@@ -5249,7 +5249,7 @@ Liton := [].{
 	message : Chat.Event -> Try(Str, [NotMessage])
 	message = |event|
 		match event {
-			UserMessage({ text }) | AgentMessage({ text }) => Ok(text)
+			UserMessage({ text, .. }) | AgentMessage({ text }) => Ok(text)
 			_ => Err(NotMessage)
 		}
 
@@ -5359,7 +5359,7 @@ Liton := [].{
 	describe : Chat.Event -> Str
 	describe = |event|
 		match event {
-			UserMessage({ text }) => text
+			UserMessage({ text, .. }) => text
 			AgentMessage({ text }) => text
 			ToolCall({ tool, input, .. }) => "${tool}: ${input}"
 			ToolResult({ output, .. }) => output

@@ -53,7 +53,7 @@ Fixtures := [].{
 
 	timeline : List(Chat.Entry)
 	timeline = [
-		{ sequence: 1, event: UserMessage({ text: "Fix the failing test" }) },
+		{ sequence: 1, event: UserMessage({ text: "Fix the failing test", attachments: Ok([Image({ id: "9f2c", name: "shot.png", mime_type: "image/png" }), Text({ id: "4b1e", name: "notes.md" })]) }) },
 		{ sequence: 2, event: StatusChanged(Running) },
 		{ sequence: 3, event: ToolCall({ call_id: "c1", tool: "bash", input: "zig build test" }) },
 		{ sequence: 4, event: ToolResult({ call_id: "c1", output: "1 failed", failed: Bool.True }) },
