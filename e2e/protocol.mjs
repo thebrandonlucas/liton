@@ -69,6 +69,7 @@ try {
   }
   await step("the manifest lists the mock, attention as a transformer, and topics", () => {
     assert.equal(manifest.protocol, 1);
+    assert.equal(manifest.address, `http://127.0.0.1:${port}`);
     assert.deepEqual(manifest.providers.map((p) => p.id), ["mock", "review", "rooms", "tickets", "hosts", "people"]);
     assert.deepEqual(manifest.transformers.map((t) => [t.id, t.offers.name, t.uses.map((u) => u.name).join(",")]), [["attention", "attention", "chat"], ["limits", "limits", "chat,usage"]]);
     assert.deepEqual(manifest.topics.find((t) => t.capability.name === "chat").patterns, ["sessions", "timeline/<session_id>", "importable", "agents"]);

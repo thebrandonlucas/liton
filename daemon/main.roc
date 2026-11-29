@@ -382,7 +382,7 @@ routed! = |started, request, headers| {
 			Ok(text(401, "this device isn't signed in: sign in with a passkey, or pair it with a code from `liton pair` on the daemon's machine or Settings → Passkeys & devices on a device signed in").add_header("WWW-Authenticate", "Bearer realm=\"liton\""))
 		(_, _, _) if !route_allowed(context.access, path) => Ok(text(403, "this device's role can't use ${path}"))
 		(_, GET, "/") => Ok(Response.from_status(302).with_headers([{ name: "Location", value: "/ui/index.html" }]))
-		(_, GET, "/liton/v1/manifest") => manifest!(context)
+		(_, GET, "/liton/v1/manifest") => manifest!(context, ui_address(context, request, headers))
 		(_, POST, "/liton/v1/call") => call!(context, request)
 		(_, POST, "/liton/v1/poll") => polled_topics!(context, request)
 		(_, POST, "/liton/v1/refresh") => refreshed!(context)
@@ -910,10 +910,10 @@ devices! = |{ db, person, .. }, asking| {
 
 ## Answers /liton/v1/devices/code: a new pairing code for another device of
 ## the person asking, for `pairing_code_ms`, when it expires, and the link
-## to the UI that pairs a browser with it, at the address the request came
-## to.
+## to the UI that pairs a browser with it, at the box's `ui_address`.
 pairing_code! : Context, Server.Request, List({ name : Str, value : Str }) => Try(Response, _)
-pairing_code! = |{ db, person, .. }, request, headers| {
+pairing_code! = |context, request, headers| {
+	{ db, person, .. } = context
 	now = now_ms!()
 	Sqlite.execute!({ db, query: "DELETE FROM pairing_codes WHERE expires_at <= :now;", params: { now } })?
 	random : { bytes : Sqlite.Blob }
@@ -921,16 +921,7 @@ pairing_code! = |{ db, person, .. }, request, headers| {
 	code = Auth.code(random.bytes.to_bytes())
 	expires_at = now + pairing_code_ms
 	Sqlite.execute!({ db, query: "INSERT INTO pairing_codes (code, expires_at, person_id) VALUES (:code, :expires_at, :person);", params: { code, expires_at, person } })?
-	served =
-		match request.authority() {
-			Present(named) =>
-				match named.port() {
-					Present(port) => "${named.host()}:${port.to_str()}"
-					Absent => named.host()
-				}
-			Absent => "localhost"
-		}
-	link = "${if (Auth.secure(headers)) "https" else "http"}://${served}/ui/index.html#pair=${code}"
+	link = "${ui_address(context, request, headers)}/ui/index.html#pair=${code}"
 	Ok(json(Json.to_str({ code, expires_at, link })))
 }
 
@@ -969,24 +960,46 @@ challenge_ms = 300_000
 ## The site passkeys are for, LITON_RP_ID, and the origin a browser on it
 ## shows, when the request came to it; else why passkeys can't be used.
 passkey_site : Context, Server.Request, List({ name : Str, value : Str }) -> Try({ rp_id : Str, origin : Str }, Response)
-passkey_site = |{ rp_id, .. }, request, headers| {
-	(host, port) =
-		match request.authority() {
-			Present(named) =>
-				match named.port() {
-					Present(number) => (named.host(), ":${number.to_str()}")
-					Absent => (named.host(), "")
-				}
-			Absent => ("", "")
-		}
+passkey_site = |context, request, headers| {
+	rp_id = context.rp_id
+	(host, _) = served_at(request)
 	if rp_id == "" {
 		Err(text(503, "passkeys need the box's name: set LITON_RP_ID, such as box.example.ts.net"))
 	} else if !host.caseless_ascii_equals(rp_id) {
 		Err(text(403, "passkeys are for ${rp_id}: open https://${rp_id}/ui/index.html to use them"))
-	} else if rp_id == "localhost" and !Auth.secure(headers) {
-		Ok({ rp_id, origin: "http://localhost${port}" })
 	} else {
-		Ok({ rp_id, origin: "https://${rp_id}${port}" })
+		Ok({ rp_id, origin: ui_address(context, request, headers) })
+	}
+}
+
+## The host and the port, as `:8095` or "", a request came to.
+served_at : Server.Request -> (Str, Str)
+served_at = |request|
+	match request.authority() {
+		Present(named) =>
+			match named.port() {
+				Present(number) => (named.host(), ":${number.to_str()}")
+				Absent => (named.host(), "")
+			}
+		Absent => ("", "")
+	}
+
+## Where the box's UI is, for the links it gives: at its name
+## (`LITON_RP_ID`), where passkeys work, `https://<name>`, with the port
+## the request came to if it came to that name, or `http://localhost:<port>`;
+## without a name, where the request came to.
+ui_address : Context, Server.Request, List({ name : Str, value : Str }) -> Str
+ui_address = |{ rp_id, .. }, request, headers| {
+	(host, port) = served_at(request)
+	secure = Auth.secure(headers)
+	if rp_id == "" {
+		"${if (secure) "https" else "http"}://${if (host == "") "localhost" else host}${port}"
+	} else if rp_id == "localhost" and !secure {
+		"http://localhost${port}"
+	} else if host.caseless_ascii_equals(rp_id) {
+		"https://${rp_id}${port}"
+	} else {
+		"https://${rp_id}"
 	}
 }
 
@@ -1071,32 +1084,33 @@ session_made! = |transaction, context, person_id, passkey_id, name| {
 ## Answers /liton/v1/passkeys/register/finish: the new passkey of the person
 ## the challenge is for, once the browser's answer is checked
 ## (`WebAuthn.checked`): its credential id, its public key as SPKI, its
-## algorithm, ES256 or Ed25519, the authenticator data and client data, each
-## base64url, and a name for it.
+## algorithm, ES256, Ed25519 or RS256, the authenticator data and client
+## data, each base64url, and a name for it. A refusal says why, and the
+## daemon logs it (`passkey_refused!`).
 register_finished! : Context, Server.Request, List({ name : Str, value : Str }) => Try(Response, _)
 register_finished! = |context, request, headers| {
 	given : Try({ challenge : Str, id : Str, public_key : Str, alg : I64, authenticator_data : Str, client_data : Str, name : Try(Str, [Missing]), person_name : Try(Str, [Missing]) }, _)
 	given = Json.parse(read_json!(request)?)
 	match (passkey_site(context, request, headers), given) {
 		(Err(refused), _) => Ok(refused)
-		(_, Err(_)) => Ok(text(400, "a passkey is {\"challenge\", \"id\", \"public_key\", \"alg\", \"authenticator_data\", \"client_data\", \"name\"}, its bytes base64url"))
+		(_, Err(_)) => Ok(passkey_refused!("register", 400, "the browser's answer was malformed: a passkey is {\"challenge\", \"id\", \"public_key\", \"alg\", \"authenticator_data\", \"client_data\", \"name\"}, its bytes base64url"))
 		(Ok({ rp_id, origin }), Ok(made)) =>
 			match (WebAuthn.from_base64url(made.public_key), WebAuthn.from_base64url(made.authenticator_data), WebAuthn.from_base64url(made.client_data)) {
 				(Ok(spki), Ok(authenticator_data), Ok(client_data)) => {
 					transaction = Sqlite.begin!(context.db, Immediate)?
 					match challenge_taken!(transaction, made.challenge, "register")? {
-						Err(NoChallenge) => Ok(text(401, "that passkey request expired or was used; try again"))
+						Err(NoChallenge) => Ok(passkey_refused!("register", 401, "that passkey request expired or was used; try again"))
 						Ok({ person_id, grant }) =>
 							match (WebAuthn.checked({ type: "webauthn.create", challenge: made.challenge, origin, rp_id }, client_data, authenticator_data), WebAuthn.public_key(made.alg, spki)) {
-								(Err(why), _) => Ok(text(400, why))
-								(_, Err(Unsupported)) => Ok(text(400, "liton takes passkeys of ES256 or Ed25519 alone"))
+								(Err(why), _) => Ok(passkey_refused!("register", 400, why))
+								(_, Err(Unsupported)) => Ok(passkey_refused!("register", 400, "this kind of passkey (COSE algorithm ${made.alg.to_str()}) isn't one liton takes: ES256, Ed25519, or RS256 of 2048 to 4096 bits"))
 								(Ok(data), Ok(key)) => {
 									now = now_ms!()
 									name = Str.from_utf8_lossy((made.name ?? "").trim().to_utf8().take_first(80))
 									stored : List({ id : Str })
 									stored = transaction.query_many!({ query: "INSERT INTO passkeys (id, person_id, rp_id, alg, public_key, sign_count, backed_up, name, created_at, used_at) VALUES (:id, :person_id, :rp_id, :alg, :public_key, :sign_count, :backed_up, :name, :now, 0) ON CONFLICT (id) DO NOTHING RETURNING id;", params: { id: made.id, person_id, rp_id, alg: made.alg, public_key: Sqlite.Blob.from_bytes(key), sign_count: data.sign_count.to_i64(), backed_up: if (data.backed_up) 1.I64 else 0, name: if (name == "") "A passkey" else name, now }, limits: Sqlite.default_query_limits })?
 									if stored.is_empty() {
-										return Ok(text(409, "that passkey is registered already"))
+										return Ok(passkey_refused!("register", 409, "that passkey is registered already"))
 									}
 									as_person = { ..context, person: person_id }
 									audited!(transaction, as_person, "passkey.added", made.id, Json.to_str({ name, rp_id, backed_up: data.backed_up }))?
@@ -1105,7 +1119,7 @@ register_finished! = |context, request, headers| {
 										return Ok(json(Json.to_str({ passkey: { id: made.id, name } })))
 									}
 									match grant_spent!(transaction, context, grant, person_id, made.person_name ?? "")? {
-										Err(why) => return Ok(text(401, why))
+										Err(why) => return Ok(passkey_refused!("register", 401, why))
 										Ok({}) => {}
 									}
 									{ device, token } = session_made!(transaction, context, person_id, made.id, if (name == "") "A device" else name)?
@@ -1117,7 +1131,7 @@ register_finished! = |context, request, headers| {
 							}
 					}
 				}
-				_ => Ok(text(400, "a passkey's public_key, authenticator_data and client_data are base64url"))
+				_ => Ok(passkey_refused!("register", 400, "the browser's answer was malformed: a passkey's public_key, authenticator_data and client_data are base64url"))
 			}
 	}
 }
@@ -1143,7 +1157,7 @@ login_finished! = |context, request, headers| {
 	given = Json.parse(read_json!(request)?)
 	match (passkey_site(context, request, headers), given) {
 		(Err(refused), _) => Ok(refused)
-		(_, Err(_)) => Ok(text(400, "a sign-in is {\"challenge\", \"id\", \"authenticator_data\", \"client_data\", \"signature\", \"name\"}, its bytes base64url"))
+		(_, Err(_)) => Ok(passkey_refused!("sign-in", 400, "the browser's answer was malformed: a sign-in is {\"challenge\", \"id\", \"authenticator_data\", \"client_data\", \"signature\", \"name\"}, its bytes base64url"))
 		(Ok(_), _) if !attempt_allowed!(context.db)? => Ok(text(429, "too many sign-in attempts; try again in a minute"))
 		(Ok({ rp_id, origin }), Ok(answered)) =>
 			match (WebAuthn.from_base64url(answered.authenticator_data), WebAuthn.from_base64url(answered.client_data), WebAuthn.from_base64url(answered.signature)) {
@@ -1152,12 +1166,12 @@ login_finished! = |context, request, headers| {
 					kept : List({ person_id : Str, alg : I64, public_key : Sqlite.Blob, sign_count : I64, name : Str, role : Str })
 					kept = transaction.query_many!({ query: "SELECT person_id, alg, public_key, sign_count, persons.name AS name, role FROM passkeys JOIN persons ON persons.id = passkeys.person_id WHERE passkeys.id = :id AND rp_id = :rp_id;", params: { id: answered.id, rp_id }, limits: Sqlite.default_query_limits })?
 					match (challenge_taken!(transaction, answered.challenge, "login")?, kept) {
-						(Err(NoChallenge), _) => Ok(text(401, "that sign-in expired or was used; try again"))
+						(Err(NoChallenge), _) => Ok(passkey_refused!("sign-in", 401, "that sign-in expired or was used; try again"))
 						(_, [passkey]) if passkey.role != "" =>
 							match WebAuthn.checked({ type: "webauthn.get", challenge: answered.challenge, origin, rp_id }, client_data, authenticator_data) {
-								Err(why) => Ok(text(401, why))
-								Ok(data) if !WebAuthn.counted(passkey.sign_count.to_u32_wrap(), data.sign_count) => Ok(text(401, "this passkey's counter went back, as a copy's would: sign in with another"))
-								Ok(_) if !verified!(context.verify, passkey.alg, passkey.public_key.to_bytes(), WebAuthn.signed_message(authenticator_data, client_data), signature) => Ok(text(401, "the passkey's signature is wrong"))
+								Err(why) => Ok(passkey_refused!("sign-in", 401, why))
+								Ok(data) if !WebAuthn.counted(passkey.sign_count.to_u32_wrap(), data.sign_count) => Ok(passkey_refused!("sign-in", 401, "this passkey's counter went back, as a copy's would: sign in with another"))
+								Ok(_) if !verified!(context.verify, passkey.alg, passkey.public_key.to_bytes(), WebAuthn.signed_message(authenticator_data, client_data), signature) => Ok(passkey_refused!("sign-in", 401, "the passkey's signature is wrong"))
 								Ok(data) => {
 									now = now_ms!()
 									transaction.execute!({ query: "UPDATE passkeys SET sign_count = :sign_count, backed_up = :backed_up, used_at = :now WHERE id = :id;", params: { id: answered.id, sign_count: data.sign_count.to_i64(), backed_up: if (data.backed_up) 1.I64 else 0, now } })?
@@ -1167,12 +1181,21 @@ login_finished! = |context, request, headers| {
 									Ok(json(Json.to_str({ device, person })).add_header("Set-Cookie", Auth.cookie(token, Auth.secure(headers))))
 								}
 							}
-						_ => Ok(text(401, "this passkey isn't one of this box's people's: ask an operator for an invite"))
+						_ => Ok(passkey_refused!("sign-in", 401, "this passkey isn't one of this box's people's: ask an operator for an invite"))
 					}
 				}
-				_ => Ok(text(400, "a sign-in's authenticator_data, client_data and signature are base64url"))
+				_ => Ok(passkey_refused!("sign-in", 400, "the browser's answer was malformed: a sign-in's authenticator_data, client_data and signature are base64url"))
 			}
 	}
+}
+
+## A passkey refused making (`register`) or signing in (`sign-in`), with
+## `status` and why, for the person, logged for the operator. Neither holds
+## a secret: no challenge, key, signature or token.
+passkey_refused! : Str, U16, Str => Response
+passkey_refused! = |ceremony, status, why| {
+	logged!("liton: refused a passkey's ${ceremony} (${status.to_str()}): ${why}")
+	text(status, why)
 }
 
 ## Whether `signature` of `message` is the key's, of the COSE algorithm
@@ -1289,15 +1312,15 @@ read_json! = |request| {
 ## Answers /liton/v1/manifest, once the remotes due are asked, with the
 ## presets the setup offers clients, as the device asking sees them, and
 ## its `access`: its role, and whether its UI is locked.
-manifest! : Context => Try(Response, _)
-manifest! = |context| {
+manifest! : Context, Str => Try(Response, _)
+manifest! = |context, address_given| {
 	remotes_cycle!(context)?
 	{ protocol, daemon, providers, transformers, topics } = offered_to(context.access, offered!(context)?)
 	access = match context.access {
 		Operator => { role: "operator", locked: Bool.False }
 		Holding(role) => { role: role.name, locked: role.locked }
 	}
-	Ok(json(Json.to_str({ protocol, daemon, providers, transformers, topics, setup: setup_to(context.access, context.setup), access })))
+	Ok(json(Json.to_str({ protocol, daemon, providers, transformers, topics, setup: setup_to(context.access, context.setup), access, address: address_given })))
 }
 
 ## What a device's role lets it do: everything, the owner's and any key's

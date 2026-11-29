@@ -2,7 +2,7 @@
 ## the daemon answers only devices signed in (docs/protocol.md,
 ## Authentication), and Settings' Passkeys & devices, the person's own. The token is an HttpOnly cookie the daemon sets, which the page's
 ## requests carry and its code never sees.
-import pf.Engine exposing [Elem, State]
+import pf.Engine exposing [Elem, Signal, State]
 import pf.Html
 import Model
 import Ports
@@ -102,7 +102,7 @@ Pairing := [].{
 				}
 			}
 			(Err(Status(503)), Pair(code)) => Pairing.send({ ..state, pairing: { ..state.pairing, code, ceremony: { ..ceremony, busy: Bool.False } } })
-			(Err(error), purpose) => Pairing.ceremony_failed(state, Pairing.refusal(purpose, error))
+			(Err(error), purpose) => Pairing.ceremony_failed(state, Pairing.refusal(purpose, error, ""))
 		}
 	}
 
@@ -110,9 +110,10 @@ Pairing := [].{
 	ceremony_failed : Model.State, Str -> Model.State
 	ceremony_failed = |state, why| { ..state, pairing: { ..state.pairing, ceremony: { ..state.pairing.ceremony, busy: Bool.False, failed: why } } }
 
-	## Why the daemon refused a passkey for `purpose`, for a person.
-	refusal : Model.Purpose, Engine.HttpError -> Str
-	refusal = |purpose, error|
+	## Why the daemon refused a passkey for `purpose`, for a person, with
+	## the reason it gave, `said`, if any.
+	refusal : Model.Purpose, Engine.HttpError, Str -> Str
+	refusal = |purpose, error, said|
 		match (error, purpose) {
 			(Status(503), _) => "Passkeys aren't set up on this box: its operator sets LITON_RP_ID."
 			(Status(403), _) => "Passkeys work at the box's own name: open liton there."
@@ -122,6 +123,7 @@ Pairing := [].{
 			(Status(401), Register) => "Sign in again, then make the passkey."
 			(Status(409), _) => "This passkey is made already."
 			(Status(429), _) => "Too many tries. Wait a minute, then try again."
+			(Status(400), _) if said.trim() != "" => "The daemon refused this passkey: ${said.trim()}."
 			(Status(400), _) => "The daemon refused this passkey."
 			_ => "The daemon didn't answer. Try again."
 		}
@@ -164,16 +166,24 @@ Pairing := [].{
 
 	## The daemon's answer to the passkey of the ceremony numbered `serial`:
 	## signed in, the manifest is asked for again; one more made, the
-	## passkeys are listed again; else why not.
-	finished : Model.State, U64, Try(Str, Engine.HttpError) -> Model.State
-	finished = |state, serial, res| {
+	## passkeys are listed again; else why not, as the daemon says.
+	finished : Model.State, U64, Try(Engine.Response, Engine.HttpFailure) -> Model.State
+	finished = |state, serial, answer| {
 		ceremony = state.pairing.ceremony
 		done = { ..ceremony, busy: Bool.False, options: "", failed: "" }
+		res =
+			match answer {
+				Ok({ status, .. }) if status >= 200 and status < 300 => Ok({})
+				Ok({ status, body, .. }) => Err((Status(status), body))
+				Err(Network(why)) => Err((Network(why), ""))
+				Err(Timeout) => Err((Timeout, ""))
+				Err(Refused) => Err((Refused, ""))
+			}
 		match res {
 			_ if serial != ceremony.serial => state
 			Ok(_) if ceremony.purpose == Register => { ..state, pairing: { ..state.pairing, ceremony: done, listings: state.pairing.listings + 1 }, notice: "This browser has a passkey now." }
 			Ok(_) => { ..state, pairing: { ..state.pairing, ceremony: done, unpaired: Bool.False, code: "", paired: state.pairing.paired + 1 } }
-			Err(error) => Pairing.ceremony_failed({ ..state, pairing: { ..state.pairing, ceremony: { ..ceremony, options: "" } } }, Pairing.refusal(ceremony.purpose, error))
+			Err((error, said)) => Pairing.ceremony_failed({ ..state, pairing: { ..state.pairing, ceremony: { ..ceremony, options: "" } } }, Pairing.refusal(ceremony.purpose, error, said))
 		}
 	}
 
@@ -248,7 +258,7 @@ Pairing := [].{
 
 	## Asks for a code for another device, shown as being made at once.
 	make_code : Model.State -> Model.State
-	make_code = |state| { ..state, pairing: { ..state.pairing, offer: { serial: state.pairing.offer.serial + 1, asking: Bool.True, code: "", link: "" } } }
+	make_code = |state| { ..state, copied: if (state.copied == "pair-link") "" else state.copied, pairing: { ..state.pairing, offer: { serial: state.pairing.offer.serial + 1, asking: Bool.True, code: "", link: "" } } }
 
 	## The code the daemon made for another device.
 	code_made : Model.State, U64, Try(Str, Engine.HttpError) -> Model.State
@@ -291,12 +301,20 @@ Pairing := [].{
 
 	## What the browser shows in place of the UI while it isn't signed in:
 	## signing in with a passkey, or making the one a link's pairing code or
-	## invite grants, with the owner's name if they have none; and a box for
-	## a pairing code, which pairs this browser as it is.
+	## invite grants, with the owner's name if they have none; and, but for an
+	## invite, which needs none, a box for a pairing code, which pairs this
+	## browser as it is.
 	screen : State(ctx, Model.State) -> Elem(ctx)
 	screen = |model| {
 		ceremony = model.signal().map(|state| state.pairing.ceremony)
 		granted = ceremony.map(|shown| shown.purpose != SignIn and shown.purpose != Register)
+		invited =
+			ceremony.map(
+				|shown| match shown.purpose {
+					Invite(_) => Bool.True
+					_ => Bool.False
+				},
+			)
 		Engine.when(
 			model.signal().map(|state| state.pairing.unpaired),
 			||
@@ -336,16 +354,21 @@ Pairing := [].{
 								Html.p_s(ceremony.map(|shown| shown.failed), [Engine.class("pair-failed"), Engine.attr("role", "alert"), Engine.test_id("passkey-failed")]),
 							],
 						),
-						Html.form(
-							"Pair this browser",
-							[Engine.class("pair-card"), Engine.on("submit", model.update(Pairing.send))],
-							[
-								Html.h2("Pair this browser", ""),
-								Html.p("Or pair it with a code: run liton pair on the daemon's machine, or Add a device in Settings → Passkeys & devices on one signed in.", "help"),
-								Html.text_input(Engine.const("Pairing code"), "text", model.signal().map(|state| state.pairing.code), [Engine.attr("placeholder", "ABCD-EFGH"), Engine.attr("autocomplete", "one-time-code"), Engine.attr("autocapitalize", "characters"), Engine.attr("spellcheck", "false"), Engine.class("pair-code")], model.set_value(|state, code| { ..state, pairing: { ..state.pairing, code } })),
-								Html.action_button(model.signal().map(|state| if (state.pairing.sending) "Pairing…" else "Pair"), model.signal().map(|state| state.pairing.sending), [Engine.attr("type", "submit")], model.update(Pairing.send)),
-								Html.p_s(model.signal().map(|state| state.pairing.failed), [Engine.class("pair-failed"), Engine.attr("role", "alert"), Engine.test_id("pair-failed")]),
-							],
+						Engine.when(
+							invited.map(|joining| !joining),
+							||
+								Html.form(
+									"Pair this browser",
+									[Engine.class("pair-card"), Engine.on("submit", model.update(Pairing.send))],
+									[
+										Html.h2("Pair this browser", ""),
+										Html.p("Or pair it with a code: run liton pair on the daemon's machine, or Add a device in Settings → Passkeys & devices on one signed in.", "help"),
+										Html.text_input(Engine.const("Pairing code"), "text", model.signal().map(|state| state.pairing.code), [Engine.attr("placeholder", "ABCD-EFGH"), Engine.attr("autocomplete", "one-time-code"), Engine.attr("autocapitalize", "characters"), Engine.attr("spellcheck", "false"), Engine.class("pair-code")], model.set_value(|state, code| { ..state, pairing: { ..state.pairing, code } })),
+										Html.action_button(model.signal().map(|state| if (state.pairing.sending) "Pairing…" else "Pair"), model.signal().map(|state| state.pairing.sending), [Engine.attr("type", "submit")], model.update(Pairing.send)),
+										Html.p_s(model.signal().map(|state| state.pairing.failed), [Engine.class("pair-failed"), Engine.attr("role", "alert"), Engine.test_id("pair-failed")]),
+									],
+								),
+							|| Engine.text(""),
 						),
 					],
 				),
@@ -375,6 +398,11 @@ Pairing := [].{
 				),
 			],
 		)
+
+	## A Copy button for `text`, which says Copied at once (`Model.copy`),
+	## its key `key`, labelled `label` for a screen reader.
+	copy_button : State(ctx, Model.State), Str, Signal(ctx, Str), Str -> Elem(ctx)
+	copy_button = |model, key, text, label| Html.button_s(model.signal().map(|state| if (state.copied == key) "Copied" else "Copy"), [Engine.class("copy"), Html.aria_label(label)], model.update_by(text, |state, shown| Model.copy(state, { key, text: shown })))
 
 	## What the sign-in screen's button is for: the passkey a code or an
 	## invite grants, else signing in.
@@ -458,6 +486,7 @@ Pairing := [].{
 											[
 												Html.span_s(offer.map(|asked| asked.code), [Engine.class("pair-offered-code"), Engine.test_id("pair-offered-code")]),
 												Html.p_s(offer.map(|asked| asked.link), [Engine.class("help pair-link"), Engine.test_id("pair-link")]),
+												Pairing.copy_button(model, "pair-link", offer.map(|asked| asked.link), "Copy the link"),
 											],
 										),
 									|| Engine.text(""),
@@ -523,7 +552,7 @@ Pairing := [].{
 		),
 		Engine.watch_changes(
 			model.signal().map(|state| state.pairing.ceremony.finish),
-			|{ route, body, .. }| [Engine.http_body({ method: "POST", url: route, headers: [("Content-Type", "application/json")], body, timeout: Ms(10000) })],
+			|{ route, body, .. }| [Engine.http({ method: "POST", url: route, headers: [("Content-Type", "application/json")], body, timeout: Ms(10000) })],
 			model.on_result(|state, { ceremony, .. }, res| Pairing.finished(state, ceremony, res)),
 		),
 		Engine.watch(

@@ -242,7 +242,7 @@ const passkey = async ({ create, options, name, person_name }) => {
       challenge: bytes(o.challenge),
       rp: { id: o.rp_id, name: o.rp_id },
       user: { id: bytes(o.user_id), name: o.user_name, displayName: o.display_name },
-      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -8 }],
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -8 }, { type: "public-key", alg: -257 }],
       authenticatorSelection: { residentKey: "required", userVerification: "required" },
       attestation: "none",
       excludeCredentials: o.exclude.map((id) => ({ type: "public-key", id: bytes(id) })),

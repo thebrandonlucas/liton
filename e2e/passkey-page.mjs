@@ -21,15 +21,18 @@ export const helpers = `
       const begun = await post("invite", { secret });
       return begun.status === 200 ? window.liton.made(begun.body, name) : begun;
     },
-    // A passkey made as the options o ask, sent to register/finish.
+    // The algorithms a passkey is asked for in, as the UI's are.
+    algorithms: [-7, -8, -257],
+    // A passkey made as the options o ask, sent to register/finish, and
+    // the algorithm the authenticator made it in.
     made: async (o, name, person_name) => {
       const made = await navigator.credentials.create({ publicKey: {
         challenge: bytes(o.challenge), rp: { id: o.rp_id, name: o.rp_id },
         user: { id: bytes(o.user_id), name: o.user_name, displayName: o.display_name },
-        pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -8 }],
+        pubKeyCredParams: window.liton.algorithms.map((alg) => ({ type: "public-key", alg })),
         authenticatorSelection: { residentKey: "required", userVerification: "required" }, attestation: "none",
         excludeCredentials: o.exclude.map((id) => ({ type: "public-key", id: bytes(id) })) } });
-      return post("passkeys/register/finish", { challenge: o.challenge, id: b64(made.rawId), public_key: b64(made.response.getPublicKey()), alg: made.response.getPublicKeyAlgorithm(), authenticator_data: b64(made.response.getAuthenticatorData()), client_data: b64(made.response.clientDataJSON), name, person_name });
+      return { alg: made.response.getPublicKeyAlgorithm(), ...(await post("passkeys/register/finish", { challenge: o.challenge, id: b64(made.rawId), public_key: b64(made.response.getPublicKey()), alg: made.response.getPublicKeyAlgorithm(), authenticator_data: b64(made.response.getAuthenticatorData()), client_data: b64(made.response.clientDataJSON), name, person_name })) };
     },
     answer: async () => {
       const begun = await post("login/begin", {});
@@ -49,12 +52,15 @@ export const helpers = `
   };`;
 
 // A page of `daemon` in `context` (a browser or a browser context of its
-// own), with an authenticator of its own and `liton` defined.
-export const opened = async (context, daemon) => {
+// own), with an authenticator of its own and `liton` defined, its passkeys
+// asked for in `algorithms` (COSE), such as [-257] alone for RS256's, as
+// Windows Hello makes.
+export const opened = async (context, daemon, algorithms = [-7, -8, -257]) => {
   const page = await context.newPage();
   await page.send("WebAuthn.enable", {});
   await page.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true } });
   await page.goto(`${daemon}/ui/index.html`);
   await page.evaluate(helpers);
+  await page.evaluate(`window.liton.algorithms = ${JSON.stringify(algorithms)}`);
   return page;
 };

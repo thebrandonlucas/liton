@@ -408,7 +408,7 @@ Liton := [].{
 					# The setup's presets and themes, which a daemon may leave out.
 					match (res, decoded) {
 						(Err(Status(401)), _) => Pairing.refused(state)
-						(_, Ok(offered)) => Model.set_up({ ..Model.advertise(state, offered), locked: Liton.locked_by(text) }, Setup.offered_from_json(text) ?? Setup.offered(Setup.empty))
+						(_, Ok(offered)) => Model.set_up({ ..Model.advertise(state, offered), locked: Liton.locked_by(text), people: { ..state.people, address: Liton.address_in(text) } }, Setup.offered_from_json(text) ?? Setup.offered(Setup.empty))
 						(_, Err(_)) => { ..state, notice: "Could not read the daemon's manifest.", unreachable: Bool.True }
 					}
 				},
@@ -599,6 +599,15 @@ Liton := [].{
 				),
 			],
 		)
+
+	## Where the box's UI is, as a manifest's `address` says, such as
+	## `https://box.example.ts.net`; "" from a daemon that doesn't say.
+	address_in : Str -> Str
+	address_in = |text| {
+		said : Try({ address : Str }, _)
+		said = Json.parse(text)
+		said.map_ok(|{ address }| address) ?? ""
+	}
 
 	## Whether a manifest's `access` says this device's UI is locked; one
 	## from before roles says nothing, so it isn't.
@@ -1107,7 +1116,7 @@ Liton := [].{
 						),
 						Engine.when(
 							desk.map(|shown| !shown.link.is_empty()),
-							|| Html.div("settings-row", [Html.p_s(desk.map(|shown| shown.link), [Engine.class("help pair-link"), Engine.test_id("invite-link")]), Html.p("It joins one device, once, within 7 days: open it there. It isn't shown again.", "help")]),
+							|| Html.div("settings-row", [Html.p_s(desk.map(|shown| shown.link), [Engine.class("help pair-link"), Engine.test_id("invite-link")]), Pairing.copy_button(model, "invite-link", desk.map(|shown| shown.link), "Copy the invite link"), Html.p("It lets one person in, once, within 7 days, with no pairing code: send it to them. It isn't shown again.", "help")]),
 							|| Engine.text(""),
 						),
 					],

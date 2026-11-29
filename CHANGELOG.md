@@ -26,11 +26,15 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Changed
 
+- Opened from an invite's link, the sign-in screen offers only the passkey the invite grants, with no pairing-code box: an invite needs no code.
+- Settings → People shows an invite as its whole link, at the box's name (`LITON_RP_ID`) or where you opened liton, such as `https://box.example.ts.net/ui/index.html#invite=…`, where it showed only `/ui/index.html#invite=…`, with a **Copy** button that says Copied; so does Add a device's link in Passkeys & devices. The manifest gives the box's `address`.
 - The Kai box example (`examples/litonfile-kai-box`) gives its staff a Tickets deck beside Rooms and Inbox: liton's Board, where they write tickets in the box's own projects, work on them and Start an agent on one.
 - Settings → People's invite no longer offers the `agent` role: people are invited, agents added. `liton invite --role agent` and `examples/room-agent/agent.mjs` still bring an agent that runs itself.
 
 ### Fixed
 
+- A passkey the daemon refuses says why, such as a kind of key liton doesn't take or a malformed answer from the browser, where it said only "The daemon refused this passkey."; and the daemon logs each refused passkey, so its operator can see why.
+- Make a passkey with Windows Hello and other authenticators whose keys are RS256: joining from an invite, or signing in, ended in "The daemon refused this passkey."
 - A room's thread in the Thread pane scrolls, opening at its latest reply, so a long one, such as an agent's answer to a mention, can be read in full, where the pane showed only what fit.
 - A ticket's Start row is labelled Agent, and where it has no kind of agent to offer it says why, that no repo is picked or that none are listed there yet, in place of two dropdowns with nothing to pick.
 - Settings → People's Add agent picks the first workspace and agent once they're listed, when it opened before they were, so its Model offers that agent's models, where it offered only Default and the workspace and agent it showed weren't picked.
