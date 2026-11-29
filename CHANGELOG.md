@@ -26,6 +26,7 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Fixed
 
+- A room's thread in the Thread pane scrolls, opening at its latest reply, so a long one, such as an agent's answer to a mention, can be read in full, where the pane showed only what fit.
 - A ticket's Start row is labelled Agent, and where it has no kind of agent to offer it says why, that no repo is picked or that none are listed there yet, in place of two dropdowns with nothing to pick.
 - Settings → People's Add agent picks the first workspace and agent once they're listed, when it opened before they were, so its Model offers that agent's models, where it offered only Default and the workspace and agent it showed weren't picked.
 - Settings → People's invite shows which role it is into: its role buttons are labelled Role, and the one picked is highlighted, where none looked picked.
