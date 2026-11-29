@@ -168,6 +168,41 @@ TicketStore := [].{
 	as_source : Project, List(Tickets.Person), Try(Tickets.Person, [Missing]) -> Tickets.Source
 	as_source = |project, people, me| { id: TicketStore.source_id(project), provider: TicketStore.provider, name: project.name, url: "", me, people, statuses: TicketStore.statuses, repo: if (project.repo == "") Err(Missing) else Ok(project.repo) }
 
+	## The sources and tickets a role limited to the projects named
+	## `projects` sees: the daemon's own projects of those names, all for
+	## none.
+	scoped : List(Str), { sources : List(Tickets.Source), tickets : List(Tickets.Ticket) } -> { sources : List(Tickets.Source), tickets : List(Tickets.Ticket) }
+	scoped = |projects, all|
+		if projects.is_empty() {
+			all
+		} else {
+			sources = all.sources.keep_if(|source| source.provider == TicketStore.provider and projects.contains(source.name))
+			{ sources, tickets: all.tickets.keep_if(|shown| sources.any(|source| source.id == shown.summary.source)) }
+		}
+
+	## Why a role limited to the projects named `projects`, seeing `listing`
+	## (`scoped`), may not make a request, and what it names: a ticket or
+	## project it doesn't see, a new project, a repo or a session's link.
+	scope_refusal : List(Str), Tickets.Listing, Tickets.Request -> Try({}, { subject : Str, why : Str })
+	scope_refusal = |projects, listing, request| {
+		seen = |source| if (listing.sources.any(|known| known.id == source)) Ok({}) else Err({ subject: source, why: "this device's role can't use the project ${source}" })
+		if projects.is_empty() {
+			Ok({})
+		} else {
+			match request {
+				ListTickets(_) => Ok({})
+				CreateTicket({ source, .. }) | AttachImage({ source, .. }) => seen(source)
+				CreateProject({ name, .. }) => Err({ subject: name, why: "this device's role can't create projects" })
+				LinkRepo({ source, .. }) => Err({ subject: source, why: "this device's role can't link a project to a repo" })
+				Link({ session_id, .. }) | Unlink({ session_id }) => Err({ subject: session_id, why: "this device's role can't link sessions" })
+				_ => {
+					ticket_id = Tickets.ticket_of(request)
+					if (listing.tickets.any(|listed| listed.id == ticket_id)) Ok({}) else Err({ subject: ticket_id, why: "this device's role can't use the ticket ${ticket_id}" })
+				}
+			}
+		}
+	}
+
 	## A kept ticket, its assignees named from `people`, with its `comments`.
 	ticket : Kept, List(Tickets.Person), List(Tickets.Comment) -> Tickets.Ticket
 	ticket = |kept, people, comments| {
@@ -186,3 +221,20 @@ expect {
 }
 expect TicketStore.from_base64("aGk=") == Ok(['h', 'i']) and TicketStore.from_base64("aGk") == Ok(['h', 'i']) and TicketStore.from_base64("+/8=") == Ok([0xfb, 0xff]) and TicketStore.from_base64("YWJj") == Ok(['a', 'b', 'c']) and TicketStore.from_base64("a-b_") == Err(Invalid) and TicketStore.from_base64("A") == Err(Invalid)
 expect TicketStore.image_bytes("image/png", "aGk=") == Ok(['h', 'i']) and TicketStore.image_bytes("image/svg+xml", "aGk=").is_err()
+
+# A role limited to a project sees it alone, and is refused anything else.
+expect {
+	feedback = { id: "p1", name: "Feedback", prefix: "FB", repo: "" }
+	office = { id: "p2", name: "Office", prefix: "OFF", repo: "" }
+	made = |project, seq| TicketStore.ticket({ seq, project, number: 1, title: "Hi", body: "", status: "todo", labels: [], assignees: [], updated: "" }, [], [])
+	all = { sources: [feedback, office].map(|project| TicketStore.as_source(project, [], Err(Missing))).append({ ..TicketStore.as_source(feedback, [], Err(Missing)), id: "LIT", provider: "mock" }), tickets: [made(feedback, 1), made(office, 2)] }
+	seen = TicketStore.scoped(["Feedback"], all)
+	listing = { sources: seen.sources, tickets: seen.tickets.map(|shown| shown.summary) }
+	refused = |request| TicketStore.scope_refusal(["Feedback"], listing, request).map_err(|problem| problem.subject)
+	seen.sources.map(|source| source.id) == ["tickets/p1"] and seen.tickets.map(|shown| shown.summary.id) == ["tickets/1"] and TicketStore.scoped([], all) == all
+		and refused(Comment({ ticket_id: "tickets/1", body: "Hi" })) == Ok({}) and refused(SetStatus({ ticket_id: "tickets/2", status_id: "done" })) == Err("tickets/2")
+		and refused(AttachImage({ source: "tickets/p2", name: "a.png", mime_type: "image/png", data: "" })) == Err("tickets/p2")
+		and refused(CreateTicket({ source: "tickets/p1", title: "Go", body: "", labels: [] })) == Ok({}) and refused(CreateTicket({ source: "tickets/p2", title: "Go", body: "", labels: [] })) == Err("tickets/p2")
+		and refused(CreateProject({ name: "Mine", prefix: "" })) == Err("Mine") and refused(Unlink({ session_id: "s1" })) == Err("s1")
+		and TicketStore.scope_refusal([], listing, CreateProject({ name: "Mine", prefix: "" })) == Ok({})
+}

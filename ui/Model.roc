@@ -3997,7 +3997,12 @@ Model := [].{
 
 	## A Board pane's tickets, in the order it shows them.
 	board_order : State, Str -> List(Str)
-	board_order = |state, pane_id| TicketDesk.groups(state.tickets, pane_id, Model.board_layout(state, pane_id)).join_map(|group| group.tickets.map(|ticket| ticket.id))
+	board_order = |state, pane_id| TicketDesk.groups(state.tickets, pane_id, Model.board_scope(state, pane_id), Model.board_layout(state, pane_id)).join_map(|group| group.tickets.map(|ticket| ticket.id))
+
+	## Which tickets a Board pane shows, as its `scope` option names them
+	## (`TicketDesk.pane_scope`).
+	board_scope : State, Str -> TicketDesk.Scope
+	board_scope = |state, pane_id| TicketDesk.pane_scope(state.tickets, Model.option(Model.pane(state, pane_id), "scope"))
 
 	## Whether a Board pane lists its tickets or lays them out as a board,
 	## as its option says.
@@ -4086,7 +4091,7 @@ Model := [].{
 	## keeps, shows that view, and clears the Board's own filter.
 	save_view : State, Str -> State
 	save_view = |state, pane_id| {
-		filter = TicketDesk.board_filter(state.tickets, pane_id)
+		filter = TicketDesk.board_filter(state.tickets, pane_id, Model.board_scope(state, pane_id))
 		name = TicketDesk.described(state.tickets, filter)
 		saved = state.tickets.saved.drop_if(|kept| kept.name == name).append({ name, filter })
 		cleared = TicketDesk.with_board({ ..state.tickets, saved, scope: Saved(name) }, pane_id, |board| { ..board, filter: TicketDesk.everything })
@@ -4130,7 +4135,7 @@ Model := [].{
 	drop_card = |state, pane_id| {
 		{ ticket: ticket_id, over, .. } = state.tickets.dragged
 		let_go = Model.drag_card(state, Let)
-		group = TicketDesk.groups(state.tickets, pane_id, Model.board_layout(state, pane_id)).find_first(|shown| shown.key == over)
+		group = TicketDesk.groups(state.tickets, pane_id, Model.board_scope(state, pane_id), Model.board_layout(state, pane_id)).find_first(|shown| shown.key == over)
 		ticket = TicketDesk.listing_shown(state.tickets).tickets.find_first(|shown| shown.id == ticket_id)
 		match (group, ticket) {
 			(Ok(into), Ok(moved)) if !into.tickets.contains(moved) =>
@@ -4631,10 +4636,15 @@ Model := [].{
 		}
 	}
 
-	## Opens a Board pane's row for a new ticket, in the first of the
-	## daemon's projects, or naming a new one if it has none.
+	## Opens a Board pane's row for a new ticket, in the project the pane is
+	## scoped to, else the first of the projects, or naming a new one if
+	## there are none.
 	compose_ticket : State, Str -> State
-	compose_ticket = |state, pane_id| { ..state, tickets: TicketDesk.compose(state.tickets, pane_id, TicketDesk.projects(state.tickets).first().map_ok(|project| project.id) ?? "") }
+	compose_ticket = |state, pane_id| {
+		projects = TicketDesk.projects(state.tickets)
+		scoped = projects.find_first(|project| Model.board_scope(state, pane_id) == Source(project.id))
+		{ ..state, tickets: TicketDesk.compose(state.tickets, pane_id, scoped.on_err(|_| projects.first()).map_ok(|project| project.id) ?? "") }
+	}
 
 	## Puts a Board pane's new ticket in the project `source`, "" to name a
 	## new one.
