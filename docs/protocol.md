@@ -100,18 +100,19 @@ a device signed in, and `401` to any other. The UI (`/ui`) and the docs
   makes one for the owner (The CLI): on a fresh box, or for an owner who
   lost every passkey, its link makes their passkey. A device signed in makes
   one for another device of its person with `POST /liton/v1/devices/code`,
-  which answers `{"code", "expires_at", "link"}`. A client that isn't a
-  browser, as the CLI or another daemon, sends the code to `POST
-  /liton/v1/pair` with `{"code", "name", "token": true}`, for a token device
-  of the code's person, given in the answer, to send as `Authorization:
-  Bearer <token>`; a browser of a box with no `LITON_RP_ID` gets it as the
-  cookie.
-- **Invites.** people.v1's `Invite` makes a link, `#invite=<secret>`, used
-  once within 7 days. A person's is redeemed by making a passkey: `POST
-  /liton/v1/invite` with `{"secret"}` answers what the browser asks, as
-  `register/begin` does, with `invite: {"name", "role"}`, and
-  `register/finish` makes the person, a member of the invite's rooms, and
-  signs them in. An agent's, `agent: true`, is redeemed with `{"secret",
+  which answers `{"code", "expires_at", "link"}`, the link at the
+  manifest's `address`. A client that isn't a browser, as the CLI or
+  another daemon, sends the code to `POST /liton/v1/pair` with `{"code",
+  "name", "token": true}`, for a token device of the code's person, given
+  in the answer, to send as `Authorization: Bearer <token>`; a browser of a
+  box with no `LITON_RP_ID` gets it as the cookie.
+- **Invites.** people.v1's `Invite` makes a link,
+  `<address>/ui/index.html#invite=<secret>`, used once within 7 days, which
+  needs no pairing code: its secret is what lets the person in. A person's
+  is redeemed by making a passkey: `POST /liton/v1/invite` with
+  `{"secret"}` answers what the browser asks, as `register/begin` does, with
+  `invite: {"name", "role"}`, and `register/finish` makes the person, a
+  member of the invite's rooms, and signs them in. An agent's, `agent: true`, is redeemed with `{"secret",
   "token": true}` for a token device alone. `Relink` makes an invite for a
   person already there, to make a passkey again.
 - **Tokens.** A token is `<device id>.<secret>`, its secret 256 random bits
@@ -164,7 +165,8 @@ capability as patterns:
     "presets": [{ "name": "Developer", "snapshot": { "version": 6, "shell": "Workbench", "columns": […], "collapsed": [], "hidden": [], "theme": "" } }, …],
     "themes": [{ "name": "Pastoral", "scheme": "Dark", "accent": "#e8c872", … }, …]
   },
-  "access": { "role": "operator", "locked": false }
+  "access": { "role": "operator", "locked": false },
+  "address": "https://box.example.ts.net"
 }
 ```
 
@@ -172,7 +174,11 @@ A capability is offered when a provider supplies it or a transformer derives
 it. A client binds to capabilities, never to providers; it uses the manifest to
 show what is missing and who could supply it. `access` is the role of the
 device asking, `operator` unless its key holds another, and whether the role
-locks its UI, whose layout and Settings then stay as they are.
+locks its UI, whose layout and Settings then stay as they are. `address` is
+where the box's UI is, which the links it gives begin with: at the box's
+name, `https://<LITON_RP_ID>`, with the port asked at if the request came
+to that name, or `http://localhost:<port>`; without one, where the request
+came to.
 
 `setup` holds what the daemon's setup (design.md, Setups) offers its
 clients: its presets, each a layout as a client saves it, a snapshot, with a

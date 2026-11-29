@@ -4254,7 +4254,7 @@ Model := [].{
 		desk = state.people
 		match PeopleDesk.request_of(desk.form) {
 			Err(why) => { ..state, people: { ..desk, form: { ..desk.form, failed: why } } }
-			Ok(request) => Model.ask_people({ ..state, people: { ..desk, form: PeopleDesk.blank, link: "" } }, request)
+			Ok(request) => Model.ask_people({ ..state, people: { ..desk, form: PeopleDesk.blank, link: "" }, copied: if (state.copied == "invite-link") "" else state.copied }, request)
 		}
 	}
 
@@ -4314,7 +4314,7 @@ Model := [].{
 		undone = |reason| { ..state, people: PeopleDesk.answered(state.people, serial, Refused(reason)), notice: reason }
 		accepted = |desk| Model.poll({ ..state, people: PeopleDesk.answered(desk, serial, Accepted(state.poll.serial + 1)) })
 		match answered {
-			Ok(Ok(Invited({ secret, .. }))) => accepted({ ..state.people, link: "${state.people.page}#invite=${secret}" })
+			Ok(Ok(Invited({ secret, .. }))) => accepted({ ..state.people, link: "${state.people.address}${state.people.page}#invite=${secret}" })
 			Ok(Ok(Rejected(reason))) => undone(reason)
 			Ok(Ok(_)) => accepted(state.people)
 			Ok(Err({ message, .. })) => undone(message)
