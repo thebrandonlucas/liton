@@ -13,9 +13,9 @@ Widgets := [].{
 	## Where a column sits (Setup.Slot).
 	Slot : Setup.Slot
 
-	## An option's kind, from a closed set, with its default. Text, Int,
+	## An option's kind, from a closed set, with its default. Int,
 	## CapabilityRef, ContextRef and ThemeToken are next.
-	Kind : [Bool(Bool), Choice({ default : Str, choices : List(Str) })]
+	Kind : [Bool(Bool), Choice({ default : Str, choices : List(Str) }), Text(Str)]
 
 	## A widget's option: its key in a pane's options, how Settings labels and
 	## explains it, and its kind and default.
@@ -233,7 +233,10 @@ Widgets := [].{
 			minimum_width: 360,
 			sets: [Ticket],
 			follows: [Ticket],
-			options: [{ key: "layout", label: "Layout", help: "List the tickets grouped by what their status means, or lay them out as a board, a column for each status.", kind: Choice({ default: "List", choices: ["List", "Board"] }) }],
+			options: [
+				{ key: "layout", label: "Layout", help: "List the tickets grouped by what their status means, or lay them out as a board, a column for each status.", kind: Choice({ default: "List", choices: ["List", "Board"] }) },
+				{ key: "scope", label: "Scope", help: "Show the tickets a Scopes pane picks (left empty), All, or one project's, by its name, a host's as box/Feedback.", kind: Text("") },
+			],
 			parts: ["header", "group", "ticket"],
 		},
 		{
@@ -325,12 +328,14 @@ Widgets := [].{
 	fits : Widget, Slot -> Bool
 	fits = |widget, slot| slot == Free or widget.slots.contains(slot)
 
-	## An option's value as a pane saves it: `"true"` or `"false"`, or the choice.
+	## An option's value as a pane saves it: `"true"` or `"false"`, the
+	## choice, or the text.
 	default : Option -> Str
 	default = |option|
 		match option.kind {
 			Bool(on) => if (on) "true" else "false"
 			Choice({ default: chosen, .. }) => chosen
+			Text(written) => written
 		}
 
 	## The value of option `key` of `widget` among `values`, or its default.

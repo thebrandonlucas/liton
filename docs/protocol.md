@@ -47,7 +47,9 @@ a device signed in, and `401` to any other. The UI (`/ui`) and the docs
   agent, holding a role (people.v1): `operator`, or one the setup declares.
   The owner is a person the daemon makes at its first start, called "Owner",
   an operator always. Every device belongs to a person, and what it may do
-  is their role's.
+  is their role's: the capabilities it calls and polls, and, when it names
+  `projects`, the daemon's ticket projects alone (Tickets, Sharing a
+  project).
 - **Passkeys.** People sign in with passkeys (WebAuthn), at the box's name
   alone: `LITON_RP_ID`, such as `box.example.ts.net`, the browser's origin
   `https://<LITON_RP_ID>`, or `http://localhost:<port>` where it is
@@ -128,8 +130,11 @@ a device signed in, and `401` to any other. The UI (`/ui`) and the docs
   proxy on the same machine needs, should the proxy forward without those
   headers. `off` never does, for development only.
 - **Federation.** A daemon is a client of its remotes like any other: pair it
-  as the CLI does and give it the token with `LITON_PROVIDER_TOKENS`,
-  comma-separated as `name=token`, which it sends as `Authorization: Bearer`.
+  as the CLI does, or redeem an agent's invite for a token, and give it the
+  token with `LITON_PROVIDER_TOKENS`, comma-separated as `name=token`, or as
+  the password of a liton host (Hosts), which it sends as
+  `Authorization: Bearer`. The remote sees it as the person the token
+  belongs to, with their role, and removing that person cuts it off.
 
 ### Manifest
 
@@ -796,6 +801,38 @@ newest session linked to it. For this it asks Paseo only for its agents and the
 branch's status, each at most once a minute or so per ticket, and only
 while some client polls the daemon.
 
+#### Sharing a project
+
+A box shares a project with another liton by giving it a token of a person
+whose role names that project. A setup's role lists the daemon's projects
+it is limited to by name, none for every project:
+
+```roc
+{ name: "vendor", capabilities: ["tickets.v1"], presets: [], locked: Bool.True, projects: ["Feedback"] }
+```
+
+A device of such a role sees those projects and their tickets alone, in
+`list`, `ticket/<ticket_id>`, `links` and `ListTickets`; the mock's tickets
+and a host's are left out. Any call on another project's ticket, a
+`CreateTicket` in another project, `CreateProject`, `LinkRepo`, `Link`
+and `Unlink` are `Refused`, and each refusal is noted in the audit as
+`tickets.refused`, its subject the ticket, project or session named.
+
+The other liton adds the box as a liton host (Hosts), with that token as its
+password. The box's tickets.v1 is then routed as a remote's (Providers
+outside the daemon): its sources, tickets and links merge into the
+subscriber's under the host's name, the provider `box/tickets`, sources and
+tickets `box/<its id>` and keys `box/FB-3`. `GetTicket`, `Comment`,
+`SetStatus`, `SetAssignees`, `EditTicket` and `CreateTicket` on them
+are forwarded to the box at once, and what it makes comes back under its
+name; the box keeps them, and its people see them. The subscriber asks the
+box about tickets at most every `LITON_TICKETS_INTERVAL_MS` (default
+15000), and at once after a call it forwarded, so the box's own changes show
+within that interval. `LinkRepo` on a host's project is kept by the
+subscriber, naming the workspaces.v1 project of its own the tickets are
+worked in, so Start works on them there. `Link` and `Unlink` stay with the
+subscriber's sessions too. The box never contacts the subscriber.
+
 The mock provider offers it with scripted tickets of two sources, one
 shaped as GitHub's issues and one as a Linear team's, and keeps the changes
 calls make; its LIT-12 suggests the branch the mock's fix-auth session works
@@ -1096,22 +1133,26 @@ A name is letters, digits, `-` and `_`. Then:
   with `import:`). Federated again, the names nest: `home/team/fix-auth`.
 - **Manifest.** The daemon asks each remote for its manifest at start, then
   every minute, and adds its providers with the capabilities the daemon routes
-  (`chat.v1`, `workspaces.v1`, `workspace.git.v1`, `files.v1`). A remote's transformers
+  (`chat.v1`, `workspaces.v1`, `workspace.git.v1`, `files.v1`, `tickets.v1`). A remote's transformers
   are left out: the daemon's own derive from every provider (Transformers).
 - **Calls.** A call to a remote's session (`SendMessage`, `WatchSession`,
   `AnswerPermission`, `Cancel`), or a `Create` in its workspace or project, is
   forwarded to it with the session, workspace or project and provider as it
   names them, and its answer returned as given, what it made named under its
-  name. Lists (`ListSessions`,
-  `ListWorkspaces`) merge the remotes' with the daemon's own.
+  name; so is a tickets.v1 call on its ticket or project (Tickets, Sharing a
+  project). Lists (`ListSessions`,
+  `ListWorkspaces`, `ListTickets`) merge the remotes' with the daemon's own.
 - **Topics.** A topic of a remote's session or workspace
   (`timeline/team/fix-auth`, `changes/team/fix-auth/Uncommitted`,
   `tree/team/fix-auth/.`) follows the remote's own (`timeline/fix-auth`);
-  `sessions`, `importable`, `agents` and `list` merge each remote's. A client's poll
+  `sessions`, `importable`, `agents`, workspaces.v1's and tickets.v1's `list`
+  and tickets.v1's `links` merge each remote's, and `ticket/box/tickets/3`
+  follows the remote's `ticket/tickets/3`. A client's poll
   notes what it wants of each remote; the daemon asks a remote at most every
   `LITON_PROVIDERS_INTERVAL_MS` (default 1000), in one poll of all that
   clients watched of it within the last 10 s, after the cursors it has, and
-  answers every client from what it kept. However many clients poll, a remote sees one poll per interval at most.
+  answers every client from what it kept, its tickets.v1 topics at most every
+  `LITON_TICKETS_INTERVAL_MS` (default 15000). However many clients poll, a remote sees one poll per interval at most.
 - **Failures.** A remote that can't be reached, or answers anything but a
   manifest or a poll, is down: one line on stderr, its providers left out of
   the manifest and its sessions out of the lists, its topics and calls

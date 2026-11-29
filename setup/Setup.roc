@@ -76,10 +76,11 @@ Setup := [].{
 
 	## What a person may do who holds the role `name`: call and poll the
 	## `capabilities` named, such as "rooms.v1", and be offered the `presets`
-	## named; `locked`, their UI's layout and settings stay as they are. Who
-	## holds which role is the daemon's to keep. The role `operator`, the
-	## owner's, may do everything.
-	Role : { name : Str, capabilities : List(Str), presets : List(Str), locked : Bool }
+	## named; `locked`, their UI's layout and settings stay as they are;
+	## `projects`, the daemon's ticket projects named alone, every one for
+	## none. Who holds which role is the daemon's to keep. The role
+	## `operator`, the owner's, may do everything.
+	Role : { name : Str, capabilities : List(Str), presets : List(Str), locked : Bool, projects : List(Str) }
 
 	## A room a box starts with: the daemon creates it at start unless it has
 	## one of its id, its name's letters and digits, lowercased and joined by
@@ -240,18 +241,19 @@ Setup := [].{
 	## presets' columns laid out as a grid (`grid_of`); one from before they hid
 	## panes hides none; one from before setups held themes offers none, and
 	## its presets keep the theme shown; one from before setups declared a
-	## deck declares none; one from before roles, no roles; one
-	## from before rooms, no rooms; one from before rooms were open, closed
+	## deck declares none; one from before roles, no roles; one from before
+	## roles named projects, roles of every project; one from before rooms,
+	## no rooms; one from before rooms were open, closed
 	## rooms.
 	from_json : Str -> Try(Declared, [Invalid])
 	from_json = |text| Setup.declared_from_json(text).map_ok(
 		|setup| {
-			roled : Try({ roles : List(Role) }, _)
+			roled : Try({ roles : List({ name : Str, capabilities : List(Str), presets : List(Str), locked : Bool, projects : Try(List(Str), [Missing]) }) }, _)
 			roled = Json.parse(text)
 			roomed : Try({ rooms : List({ name : Str, about : Str, kind : [Channel, Forum, Direct, Announce], private : Bool, open : Try(Bool, [Missing]) }) }, _)
 			roomed = Json.parse(text)
 			rooms = roomed.map_ok(|saved| saved.rooms.map(|room| { name: room.name, about: room.about, kind: room.kind, private: room.private, open: room.open ?? Bool.False })) ?? []
-			{ ..setup, roles: roled.map_ok(|saved| saved.roles) ?? [], rooms }
+			{ ..setup, roles: roled.map_ok(|saved| saved.roles.map(|role| { name: role.name, capabilities: role.capabilities, presets: role.presets, locked: role.locked, projects: role.projects ?? [] })) ?? [], rooms }
 		},
 	)
 
@@ -387,11 +389,14 @@ expect {
 
 # Roles and rooms merge, the later in place of the earlier, and read back.
 expect {
-	staff = { name: "staff", capabilities: ["rooms.v1"], presets: ["Chat"], locked: Bool.True }
+	staff = { name: "staff", capabilities: ["rooms.v1"], presets: ["Chat"], locked: Bool.True, projects: [] }
 	desk = { name: "Front desk", about: "", kind: Forum, private: Bool.True, open: Bool.True }
 	merged = Setup.merge(Setup.with_room(Setup.with_role(Setup.empty, { ..staff, locked: Bool.False }), { ..desk, kind: Channel }), Setup.with_room(Setup.with_role(Setup.empty, staff), desk))
 	merged.roles == [staff] and merged.rooms == [desk] and Setup.from_json(Setup.to_json(merged)) == Ok(merged)
 }
+
+# A setup's roles from before they named projects read as of every project.
+expect Setup.from_json(Setup.to_json(Setup.empty).replace_first("\"roles\":[]", "\"roles\":[{\"name\":\"staff\",\"capabilities\":[],\"presets\":[],\"locked\":true}]")).map_ok(|setup| setup.roles) == Ok([{ name: "staff", capabilities: [], presets: [], locked: Bool.True, projects: [] }])
 
 # A setup's rooms from before they were open read as closed.
 expect Setup.from_json(Setup.to_json(Setup.empty).replace_first("\"rooms\":[]", "\"rooms\":[{\"name\":\"Desk\",\"about\":\"\",\"kind\":\"Channel\",\"private\":false}]")).map_ok(|setup| setup.rooms) == Ok([{ name: "Desk", about: "", kind: Channel, private: Bool.False, open: Bool.False }])
