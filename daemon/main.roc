@@ -645,11 +645,7 @@ people_call! = |context, asked| {
 					context,
 					"member.removed",
 					room,
-					Json.to_str(
-						{
-							person
-						},
-					),
+					Json.to_str({ person: person }),
 				)?
 				transaction.commit!()?
 				Ok(Ok(Accepted))
@@ -2472,11 +2468,7 @@ tickets_call! = |context, provider, asked| {
 				context,
 				"tickets.refused",
 				subject,
-				Json.to_str(
-					{
-						why
-					},
-				),
+				Json.to_str({ why: why }),
 			)?
 			transaction.commit!()?
 			return Ok(Err({ code: Refused, message: why }))

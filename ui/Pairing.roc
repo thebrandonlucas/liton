@@ -61,19 +61,11 @@ Pairing := [].{
 				Register => ("passkeys/register/begin", "{}")
 				Pair(code) => (
 					"passkeys/register/begin",
-					Json.to_str(
-						{
-							code
-						},
-					),
+					Json.to_str({ code: code }),
 				)
 				Invite(secret) => (
 					"invite",
-					Json.to_str(
-						{
-							secret
-						},
-					),
+					Json.to_str({ secret: secret }),
 				)
 			}
 		serial = ceremony.serial + 1
@@ -607,4 +599,12 @@ Pairing := [].{
 			model.on_result(|state, { id, .. }, res| Pairing.revoked(state, id, res)),
 		),
 	]
+}
+
+# A request's body is an object naming its field: `{ code: code }` written
+# out, since `{ code }` laid over lines reads as a block that is `code`.
+expect {
+	begun = |purpose| Pairing.started(Model.initial(""), purpose).pairing.ceremony.begin
+	begun(Invite("s1")) == { serial: 1, ceremony: 1, route: "/liton/v1/invite", body: "{\"secret\":\"s1\"}" }
+		and begun(Pair("ABCD-EFGH")).body == "{\"code\":\"ABCD-EFGH\"}"
 }
