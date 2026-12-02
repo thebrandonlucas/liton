@@ -28,8 +28,10 @@ People := [].{
 	## An agent the daemon answers as (`AddAgent`): its person, what it
 	## answers with, whether it is paused, the role whose people approve each
 	## of its replies before its room sees it ("" for none), and the threads
-	## it was mentioned in, the latest first.
-	Agent : { person : Str, answers : Answers, paused : Bool, approver : Str, threads : List(Thread) }
+	## it was mentioned in, the latest first; and what its sessions can do in
+	## liton, from its role: the titles of their tools, and the projects
+	## their tickets are limited to, if any, as `In the projects Feedback`.
+	Agent : { person : Str, answers : Answers, paused : Bool, approver : Str, threads : List(Thread), can : List(Str) }
 
 	## A thread an agent was mentioned in, of the top-level message `root`
 	## of a room, and the session (chat.v1) that answers there.
@@ -58,11 +60,13 @@ People := [].{
 	## makes a person a member of a room, and its admin if `admin`, which an
 	## operator alone asks; `RemoveMember` takes them out, as an operator or
 	## an admin of the room. `Rename` names a person: yourself, or anyone as
-	## an operator. `AddAgent` makes an agent the daemon answers as, a member
+	## an operator. `AddAgent` makes an agent the daemon answers as, holding
+	## `role`, `agent` or another the setup declares but `operator`, which
+	## decides what its sessions may do in liton (`Agent.can`), a member
 	## of its rooms at once, answering `Added` with its person's id;
-	## `SetAgent` changes what it answers with and who approves it, and
+	## `SetAgent` changes what it answers with, its role and who approves it, and
 	## `Pause` stops or restarts its answers, each an operator's to ask.
-	Request : [Invite({ name : Str, role : Str, rooms : List(Str), agent : Bool }), Relink({ person : Str }), Remove({ person : Str }), Cancel({ id : Str }), CreateRoom({ name : Str, about : Str, kind : Rooms.Kind, private : Bool }), AddMember({ room : Str, person : Str, admin : Bool }), RemoveMember({ room : Str, person : Str }), Rename({ person : Str, name : Str }), AddAgent({ name : Str, rooms : List(Str), answers : Answers, approver : Str }), SetAgent({ person : Str, answers : Answers, approver : Str }), Pause({ person : Str, paused : Bool })]
+	Request : [Invite({ name : Str, role : Str, rooms : List(Str), agent : Bool }), Relink({ person : Str }), Remove({ person : Str }), Cancel({ id : Str }), CreateRoom({ name : Str, about : Str, kind : Rooms.Kind, private : Bool }), AddMember({ room : Str, person : Str, admin : Bool }), RemoveMember({ room : Str, person : Str }), Rename({ person : Str, name : Str }), AddAgent({ name : Str, rooms : List(Str), answers : Answers, approver : Str, role : Str }), SetAgent({ person : Str, answers : Answers, approver : Str, role : Str }), Pause({ person : Str, paused : Bool })]
 
 	Response : [Invited({ id : Str, secret : Str }), RoomCreated({ room_id : Str }), Added({ person : Str }), Accepted, Rejected(Str)]
 }
@@ -76,6 +80,6 @@ expect {
 expect {
 	answers = { workspace: "w1", agent: "claude", model: "", instructions: "Answer the front desk." }
 	asked : List(People.Request)
-	asked = [AddAgent({ name: "Scout", rooms: ["dispatch"], answers, approver: "staff" }), SetAgent({ person: "ab", answers, approver: "" }), Pause({ person: "ab", paused: Bool.True })]
-	Json.to_str(asked) == "[{\"AddAgent\":{\"answers\":{\"agent\":\"claude\",\"instructions\":\"Answer the front desk.\",\"model\":\"\",\"workspace\":\"w1\"},\"approver\":\"staff\",\"name\":\"Scout\",\"rooms\":[\"dispatch\"]}},{\"SetAgent\":{\"answers\":{\"agent\":\"claude\",\"instructions\":\"Answer the front desk.\",\"model\":\"\",\"workspace\":\"w1\"},\"approver\":\"\",\"person\":\"ab\"}},{\"Pause\":{\"paused\":true,\"person\":\"ab\"}}]"
+	asked = [AddAgent({ name: "Scout", rooms: ["dispatch"], answers, approver: "staff", role: "triage" }), SetAgent({ person: "ab", answers, approver: "", role: "agent" }), Pause({ person: "ab", paused: Bool.True })]
+	Json.to_str(asked) == "[{\"AddAgent\":{\"answers\":{\"agent\":\"claude\",\"instructions\":\"Answer the front desk.\",\"model\":\"\",\"workspace\":\"w1\"},\"approver\":\"staff\",\"name\":\"Scout\",\"role\":\"triage\",\"rooms\":[\"dispatch\"]}},{\"SetAgent\":{\"answers\":{\"agent\":\"claude\",\"instructions\":\"Answer the front desk.\",\"model\":\"\",\"workspace\":\"w1\"},\"approver\":\"\",\"person\":\"ab\",\"role\":\"agent\"}},{\"Pause\":{\"paused\":true,\"person\":\"ab\"}}]"
 }
