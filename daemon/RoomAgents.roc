@@ -14,15 +14,17 @@ RoomAgents := [].{
 	## (`first`), its instructions, where it is and what it may do, then what
 	## was said there it hasn't been told, each by whom. Its first line, the
 	## session's title where a provider takes it from the prompt, names the
-	## agent and the room.
-	prompt : { name : Str, room : Str, instructions : Str, said : List(Said), first : Bool } -> Str
-	prompt = |{ name, room, instructions, said, first }| {
+	## agent and the room. `tools` are the titles of the tools its session
+	## has (`McpFace`), which it is told of.
+	prompt : { name : Str, room : Str, instructions : Str, said : List(Said), first : Bool, tools : List(Str) } -> Str
+	prompt = |{ name, room, instructions, said, first, tools }| {
 		lines = Str.join_with(said.map(|message| "${message.name}: ${message.text}"), "\n")
 		if first {
 			header = "${name} in #${room}"
 			rules =
 				\\You are an agent in a room where people talk. They mention you when they want your answer. What you reply is posted in their thread as you wrote it, so write only the reply, in Markdown. Read the project you work in as you need, but run no commands and change no files.
-			Str.join_with([header, instructions.trim(), rules, "The thread so far:\n${lines}"].drop_if(|part| part == ""), "\n\n")
+			can = if (tools.is_empty()) "" else "Your liton tools act as you, as far as your role allows: ${Str.join_with(tools, ", ").with_ascii_lowercased()}. Use them when someone asks you to, such as to file something as a ticket, and say what you did."
+			Str.join_with([header, instructions.trim(), rules, can, "The thread so far:\n${lines}"].drop_if(|part| part == ""), "\n\n")
 		} else {
 			"More in the thread:\n${lines}"
 		}
@@ -92,9 +94,10 @@ RoomAgents := [].{
 
 expect {
 	said = [{ name: "Dana", text: "@Scout where is the invoice?" }]
-	first = RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "You answer the front desk. ", said, first: Bool.True })
+	first = RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "You answer the front desk. ", said, first: Bool.True, tools: [] })
 	first.starts_with("Scout in #Front desk\n\nYou answer the front desk.\n\nYou are an agent") and first.ends_with("The thread so far:\nDana: @Scout where is the invoice?")
-		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said, first: Bool.False }) == "More in the thread:\nDana: @Scout where is the invoice?"
+		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said, first: Bool.False, tools: [] }) == "More in the thread:\nDana: @Scout where is the invoice?"
+		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said, first: Bool.True, tools: ["List tickets", "Create tickets"] }).contains("\n\nYour liton tools act as you, as far as your role allows: list tickets, create tickets. Use them")
 }
 
 expect {

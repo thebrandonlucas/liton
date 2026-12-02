@@ -29,6 +29,11 @@
 ## refused. LITON_VERIFY names liton-verify, which checks their signatures
 ## (by default, beside the daemon).
 ##
+## LITON_MCP_URL is where a room agent's session reaches the daemon's MCP
+## face, by default `http://<LITON_HOST>:<LITON_PORT>/liton/v1/mcp` (with
+## 127.0.0.1 for 0.0.0.0): set it where Paseo runs elsewhere, as a name
+## LITON_ALLOWED_HOSTS lists.
+##
 ## LITON_SETUP names the setup a Litonfile evaluates to (`liton setup`), by
 ## default liton.setup.json if there is one, or else liton's own
 ## (setup/Default.roc). It declares the remotes, the transformers and the
@@ -125,6 +130,7 @@ import transformers.NeedsYou
 import transformers.Transformer
 import Auth
 import Base64
+import McpFace
 import RoomAgents
 import RoomStore
 import TicketFlow
@@ -140,8 +146,8 @@ import WebAuthn
 ## only reads what the daemon keeps (`Cached`, a cached poll's); the device asking,
 ## the owner's id, the person asking (the owner where no device
 ## need be), and what their role lets them do (`Access`), of the setup's
-## roles.
-Context : { db : Sqlite.Db, allowed_hosts : List(Str), auth : Auth.Mode, mock : Mock.Parts, paseo : Try(PaseoDaemon, [Disabled]), summary_model : Try(Str, [Off]), speech : Try(LocalSpeech.Engine, [Disabled]), remotes : List(Remote.Endpoint), remote_interval_ms : I64, tickets_interval_ms : I64, transformers : List(Transformer.Part), setup : Setup.Offered, upstream : [Ask, Cached], asking : [Device(Str), Open], owner : Str, person : Str, rp_id : Str, verify : Str, roles : List(Setup.Role), access : Access }
+## roles; and where an agent's session reaches the MCP face (`LITON_MCP_URL`).
+Context : { db : Sqlite.Db, allowed_hosts : List(Str), auth : Auth.Mode, mock : Mock.Parts, paseo : Try(PaseoDaemon, [Disabled]), summary_model : Try(Str, [Off]), speech : Try(LocalSpeech.Engine, [Disabled]), remotes : List(Remote.Endpoint), remote_interval_ms : I64, tickets_interval_ms : I64, transformers : List(Transformer.Part), setup : Setup.Offered, upstream : [Ask, Cached], asking : [Device(Str), Open], owner : Str, person : Str, rp_id : Str, verify : Str, roles : List(Setup.Role), access : Access, mcp_url : Str }
 
 ## Where the Paseo daemon is, and its password.
 PaseoDaemon : { host : Str, port : U16, password : Str }
@@ -218,7 +224,9 @@ init! = || {
 		}
 	seeded_remotes = remotes.map(|endpoint| { name: endpoint.name, kind: "Liton", target: endpoint.url, secret: remote_token(tokens, endpoint.name) ?? "", origin: if (from_environment.contains(endpoint.name)) "Environment" else "Setup" })
 	hosts_seeded!(db, seeded_paseo.concat(seeded_remotes)) ? |_| Exit(3)
-	context = hosted!({ db, allowed_hosts, auth, mock, paseo, summary_model, speech, remotes, remote_interval_ms, tickets_interval_ms, transformers, setup: Setup.offered(setup), upstream: Ask, asking: Open, owner, person: owner, rp_id: env_or!("LITON_RP_ID", "").trim(), verify: env_or!("LITON_VERIFY", verify_beside!()), roles: setup.roles, access: Operator }) ? |_| Exit(3)
+	mcp_host = if (["0.0.0.0", ""].contains(host)) "127.0.0.1" else if (host == "::") "[::1]" else if (host.contains(":")) "[${host}]" else host
+	mcp_url = env_or!("LITON_MCP_URL", "http://${mcp_host}:${port.to_str()}/liton/v1/mcp")
+	context = hosted!({ db, allowed_hosts, auth, mock, paseo, summary_model, speech, remotes, remote_interval_ms, tickets_interval_ms, transformers, setup: Setup.offered(setup), upstream: Ask, asking: Open, owner, person: owner, rp_id: env_or!("LITON_RP_ID", "").trim(), verify: env_or!("LITON_VERIFY", verify_beside!()), roles: setup.roles, access: Operator, mcp_url }) ? |_| Exit(3)
 	# Each remote starts unasked, and its manifest is asked for at once.
 	Sqlite.execute!({ db, query: "DELETE FROM remotes;", params: {} }) ? |_| Exit(3)
 	Sqlite.execute!({ db, query: "INSERT INTO remotes (name) SELECT name FROM hosts WHERE kind = 'Liton';", params: {} }) ? |_| Exit(3)
@@ -366,16 +374,7 @@ routed! = |started, request, headers| {
 			_ => ""
 		}
 	seen = if (path.starts_with("/liton/v1/") and !["/liton/v1/pair", "/liton/v1/invite", "/liton/v1/login/begin", "/liton/v1/login/finish"].contains(path)) signed_in!(served, headers)? else Ok(Open)
-	asking = seen ?? Open
-	signing_in : List({ person_id : Str })
-	signing_in = match asking {
-		Device(id) => Sqlite.query_many!({ db: served.db, query: "SELECT person_id FROM devices WHERE id = :id;", params: { id }, limits: Sqlite.default_query_limits })?
-		Open => []
-	}
-	person = signing_in.first().map_ok(|row| row.person_id) ?? served.owner
-	held : List({ role : Str })
-	held = Sqlite.query_many!({ db: served.db, query: "SELECT role FROM persons WHERE id = :person;", params: { person }, limits: Sqlite.default_query_limits })?
-	context = { ..served, asking, person, access: access_of(served.roles, held.first().map_ok(|row| row.role) ?? "") }
+	context = asked_by!(served, seen ?? Open)?
 	match (seen, request.method(), path) {
 		(_, POST, "/liton/v1/passkeys/register/begin") => register_begun!(context, request, headers, seen.is_ok())
 		(_, POST, "/liton/v1/passkeys/register/finish") => register_finished!(context, request, headers)
@@ -385,6 +384,9 @@ routed! = |started, request, headers| {
 		(_, GET, "/") => Ok(Response.from_status(302).with_headers([{ name: "Location", value: "/ui/index.html" }]))
 		(_, GET, "/liton/v1/manifest") => manifest!(context, ui_address(context, request, headers))
 		(_, POST, "/liton/v1/call") => call!(context, request)
+		(Ok(Device(_)), POST, "/liton/v1/mcp") => mcp!(context, request)
+		(Ok(Device(_)), _, "/liton/v1/mcp") => Ok(text(405, "the MCP face answers POSTs alone: it streams nothing").add_header("Allow", "POST"))
+		(_, _, "/liton/v1/mcp") => Ok(text(401, "the MCP face answers a device signed in with a token, as an agent's session is").add_header("WWW-Authenticate", "Bearer realm=\"liton\""))
 		(_, POST, "/liton/v1/poll") => polled_topics!(context, request)
 		(_, POST, "/liton/v1/refresh") => refreshed!(context)
 		(_, POST, "/liton/v1/pair") => paired!(context, request, headers)
@@ -402,6 +404,21 @@ routed! = |started, request, headers| {
 		(_, GET, _) if path.starts_with(TicketStore.image_route) => ticket_image!(context.db, path.drop_prefix(TicketStore.image_route))
 		_ => Ok(text(404, "Not found"))
 	}
+}
+
+## The context of a request from `asking`: its person, the owner where no
+## device need be, and what their role lets them do.
+asked_by! : Context, [Device(Str), Open] => Try(Context, _)
+asked_by! = |served, asking| {
+	signing_in : List({ person_id : Str })
+	signing_in = match asking {
+		Device(id) => Sqlite.query_many!({ db: served.db, query: "SELECT person_id FROM devices WHERE id = :id;", params: { id }, limits: Sqlite.default_query_limits })?
+		Open => []
+	}
+	person = signing_in.first().map_ok(|row| row.person_id) ?? served.owner
+	held : List({ role : Str })
+	held = Sqlite.query_many!({ db: served.db, query: "SELECT role FROM persons WHERE id = :person;", params: { person }, limits: Sqlite.default_query_limits })?
+	Ok({ ..served, asking, person, access: access_of(served.roles, held.first().map_ok(|row| row.role) ?? "") })
 }
 
 ## The device a request comes from, by the token it shows (`Auth.credential`):
@@ -1447,6 +1464,13 @@ call! = |context, request| {
 			Err(RequestBodyErr(TooLarge(_))) => return Ok(text(413, "a call holds at most 16 MB: send smaller attachments"))
 			read => Str.from_utf8(read?)?
 		}
+	Ok(json(called!(context, body)?))
+}
+
+## The answer to the call `body`, as JSON, by the person and role asking,
+## or why they may not make it.
+called! : Context, Str => Try(Str, _)
+called! = |context, body| {
 	addressed : Try(Protocol.Addressed, _)
 	addressed = Json.parse(body)
 	manifest = offered!(context)?
@@ -1459,17 +1483,17 @@ call! = |context, request| {
 		Ok((capability, _)) if !allows(context.access, capability) => {
 			refused : Protocol.Answer({})
 			refused = Err(refusal(context.access, capability))
-			return Ok(json(Json.to_str(refused)))
+			return Ok(Json.to_str(refused))
 		}
 		Ok((capability, _)) =>
 			match guarded!(context, manifest, capability, body)? {
-				Err(why) => return Ok(json(Json.to_str(call_failed({ code: Refused, message: why }))))
+				Err(why) => return Ok(Json.to_str(call_failed({ code: Refused, message: why })))
 				Ok({}) => {}
 			}
 		Err(_) => {}
 	}
 	match routed.map_ok(|(capability, _)| transformer_of(context, manifest, capability)) {
-		Ok(Ok(part)) => return Ok(json(transformer_call!(context, manifest, part, body)?))
+		Ok(Ok(part)) => return Ok(transformer_call!(context, manifest, part, body)?)
 		_ => {}
 	}
 	unanswered : Str -> Protocol.Error
@@ -1583,7 +1607,74 @@ call! = |context, request| {
 			Ok((capability, _)) => Json.to_str(call_failed({ code: Unsupported, message: "${capability} has no calls; poll its topics" }))
 			Err(error) => Json.to_str(call_failed(error))
 		}
-	Ok(json(answered))
+	Ok(answered)
+}
+
+## Answers /liton/v1/mcp, the daemon's MCP face (`McpFace`): a JSON-RPC
+## message of an agent's session, as the person its token is of. A
+## notification answers 202 and nothing.
+mcp! : Context, Server.Request => Try(Response, _)
+mcp! = |context, request| {
+	answer = mcp_answered!(context, read_json!(request)?)?
+	if (answer == "") Ok(Response.from_status(202)) else Ok(json(answer))
+}
+
+## The tools the person asking gets: those of the capabilities their role
+## allows, none while they are a paused agent, and none that post while
+## the agent's replies wait for approval.
+face_tools! : Context => Try(List(McpFace.Tool), _)
+face_tools! = |context| {
+	agent : List({ paused : I64, approver : Str })
+	agent = Sqlite.query_many!({ db: context.db, query: "SELECT paused, approver FROM room_agents WHERE person_id = :person;", params: { person: context.person }, limits: Sqlite.default_query_limits })?
+	if agent.any(|row| row.paused == 1) {
+		Ok([])
+	} else {
+		Ok(McpFace.offered(|capability| allows(context.access, capability), agent.any(|row| row.approver != "")))
+	}
+}
+
+## What the MCP face answers the JSON-RPC message `body` with, "" for a
+## notification. A tool's call is the daemon's to check, as any client's
+## is, and each call or refusal is noted in the audit, by the person and
+## device asking.
+mcp_answered! : Context, Str => Try(Str, _)
+mcp_answered! = |context, body| {
+	audited_tool! = |action, tool, detail| {
+		transaction = Sqlite.begin!(context.db, Immediate)?
+		audited!(transaction, context, action, tool, detail)?
+		transaction.commit!()
+	}
+	match McpFace.message(body) {
+		Err(why) => Ok(McpFace.malformed(why))
+		Ok(Notification) => Ok("")
+		Ok(Request({ id, method: "initialize" })) => {
+			named : List({ name : Str })
+			named = Sqlite.query_many!({ db: context.db, query: "SELECT name FROM persons WHERE id = :person;", params: { person: context.person }, limits: Sqlite.default_query_limits })?
+			Ok(McpFace.result(id, McpFace.initialized(body, named.first().map_ok(|row| row.name) ?? "you")))
+		}
+		Ok(Request({ id, method: "ping" })) => Ok(McpFace.result(id, "{}"))
+		Ok(Request({ id, method: "tools/list" })) => Ok(McpFace.result(id, McpFace.listed(face_tools!(context)?)))
+		Ok(Request({ id, method: "tools/call" })) => {
+			name = McpFace.tool_named(body)
+			match (face_tools!(context)?.find_first(|tool| tool.name == name), McpFace.tools.find_first(|tool| tool.name == name)) {
+				(Ok(tool), _) =>
+					match McpFace.call(tool, body) {
+						Err(why) => Ok(McpFace.error(id, -32602, why))
+						Ok(call) => {
+							answer = called!(context, call)?
+							audited_tool!("tool.called", tool.name, Json.to_str({ capability: tool.capability, failed: McpFace.failed(answer) }))?
+							Ok(McpFace.result(id, McpFace.called(answer)))
+						}
+					}
+				(_, Ok(known)) => {
+					audited_tool!("tool.refused", known.name, Json.to_str({ capability: known.capability }))?
+					Ok(McpFace.error(id, -32602, "${name} isn't yours to use: your role, ${role_of(context.access)}, doesn't allow ${known.capability}, or you are paused"))
+				}
+				_ => Ok(McpFace.error(id, -32602, "there is no tool ${name}"))
+			}
+		}
+		Ok(Request({ id, method })) => Ok(McpFace.error(id, -32601, "the MCP face has no method ${method}"))
+	}
 }
 
 ## A call's answer that it failed with `error`.
@@ -1981,7 +2072,7 @@ chat_call! = |context, provider, asked| {
 				}
 				NoSession => Ok(no_session(session_id))
 			}
-		Create(asked_create) => started!(context, provider, asked_create)
+		Create(asked_create) => started!(context, provider, asked_create, Err(Missing))
 		ListHistory(asked_history) =>
 			match history!(context, provider, asked_history)? {
 				Ok(page) => Ok(Ok(History(page)))
@@ -2100,8 +2191,8 @@ paseo_history! = |db, daemon, asked| {
 
 ## Starts an agent in a workspace of the provider that has it, or in a
 ## directory of Paseo's, when the call names it.
-started! : Context, Try(Str, [Missing]), Chat.Create => Try(Protocol.Answer(Chat.Response), _)
-started! = |context, provider, { place, agent, model, mode, thinking, prompt }| {
+started! : Context, Try(Str, [Missing]), Chat.Create, Try(Granted, [Missing]) => Try(Protocol.Answer(Chat.Response), _)
+started! = |context, provider, { place, agent, model, mode, thinking, prompt }, granted| {
 	db = context.db
 	mock_listed = if (context.mock.agents and Protocol.serves(provider, Mock.provider.id)) mock_workspaces!(db)? else []
 	paseo_listed = if (context.paseo.is_ok() and Protocol.serves(provider, Paseo.provider.id)) paseo_listed!(db)?.workspaces else []
@@ -2116,27 +2207,60 @@ started! = |context, provider, { place, agent, model, mode, thinking, prompt }| 
 					next : { position : I64 }
 					next = Sqlite.query!({ db, query: "SELECT coalesce(max(position), -1) + 1 AS position FROM sessions WHERE provider = 'mock';", params: {}, limits: Sqlite.default_query_limits })?
 					Sqlite.execute!({ db, query: "INSERT INTO sessions (id, provider, agent, title, position, workspace_id, model, mode, thinking) VALUES (:id, 'mock', :agent, :title, :position, :workspace_id, :model, :mode, :thinking);", params: { id: session_id, agent, title, position: next.position, workspace_id, model: settings.model, mode: settings.mode, thinking: settings.thinking } })?
-					insert_events!(db, session_id, 1, Mock.on_create(prompt), now_ms!())?
+					scheduled =
+						match granted {
+							Ok({ token, .. }) if Mock.files_ticket(prompt) => Mock.ended(Err(Missing), now_ms!(), Mock.on_tools(prompt, mock_tools_used!(context, token, prompt)?))
+							_ => Mock.on_create(prompt)
+						}
+					insert_events!(db, session_id, 1, scheduled, now_ms!())?
 					Ok(Ok(Started({ session_id: session_id })))
 				}
 			}
 		(Workspace(workspace_id), Ok(daemon)) if paseo_listed.any(|shown| shown.id == workspace_id) => {
 			cwd = paseo_listed.find_first(|shown| shown.id == workspace_id).map_ok(|shown| shown.directory) ?? ""
-			paseo_started!(context, daemon, { agent, cwd, workspace_id: Ok(workspace_id), model, mode, thinking, prompt })
+			paseo_started!(context, daemon, { agent, cwd, workspace_id: Ok(workspace_id), model, mode, thinking, prompt, granted })
 		}
-		(Directory(directory), Ok(daemon)) if provider == Ok(Paseo.provider.id) => paseo_started!(context, daemon, { agent, cwd: directory, workspace_id: Err(Missing), model, mode, thinking, prompt })
+		(Directory(directory), Ok(daemon)) if provider == Ok(Paseo.provider.id) => paseo_started!(context, daemon, { agent, cwd: directory, workspace_id: Err(Missing), model, mode, thinking, prompt, granted })
 		(Workspace(workspace_id), _) => Ok(Err({ code: NotFound, message: "no workspace ${workspace_id}" }))
 		(Directory(_), _) => Ok(Err({ code: NotFound, message: "name a provider that starts agents in a directory, such as paseo" }))
 	}
 }
 
+## What a session is given to act as its agent through the MCP face: a
+## token of a device of the agent's, and the tools its role allows.
+Granted : { token : Str, tools : List(McpFace.Tool) }
+
+## The tools the mock's agent uses to file the ticket `prompt` asks for,
+## through the MCP face as an MCP client would, with the session's
+## `token`: it lists the tickets for a project, then creates one there.
+mock_tools_used! : Context, Str, Str => Try(List(Mock.Used), _)
+mock_tools_used! = |served, token, prompt| {
+	seen = signed_in!(served, [{ name: "Authorization", value: "Bearer ${token}" }])?
+	context =
+		match seen {
+			Ok(Device(id)) => asked_by!(served, Device(id))?
+			_ => return Ok([{ tool: "list_tickets", input: "{}", output: "the session's token was refused", failed: Bool.True }])
+		}
+	used! = |id, tool, input| {
+		{ text: output, failed } = McpFace.outcome(mcp_answered!(context, McpFace.request(id, tool, input))?)
+		Ok({ tool, input, output, failed })
+	}
+	listed = used!(1, "list_tickets", "{}")?
+	match (listed.failed, Mock.ticket_asked(prompt, listed.output)) {
+		(Bool.False, Ok(asked)) => Ok([listed, used!(2, "create_ticket", asked)?])
+		(Bool.False, Err(NoProject)) => Ok([{ ..listed, output: "there is no project to file it in", failed: Bool.True }])
+		_ => Ok([listed])
+	}
+}
+
 ## Starts a Paseo agent, as an id the daemon picks (see `Paseo.create_request`),
 ## over a connection of its own, and lets the next poll list it at once.
-paseo_started! : Context, PaseoDaemon, { agent : Str, cwd : Str, workspace_id : Try(Str, [Missing]), model : Try(Str, [Missing]), mode : Try(Str, [Missing]), thinking : Try(Str, [Missing]), prompt : Str } => Try(Protocol.Answer(Chat.Response), _)
-paseo_started! = |context, daemon, { agent, cwd, workspace_id, model, mode, thinking, prompt }| {
+paseo_started! : Context, PaseoDaemon, { agent : Str, cwd : Str, workspace_id : Try(Str, [Missing]), model : Try(Str, [Missing]), mode : Try(Str, [Missing]), thinking : Try(Str, [Missing]), prompt : Str, granted : Try(Granted, [Missing]) } => Try(Protocol.Answer(Chat.Response), _)
+paseo_started! = |context, daemon, { agent, cwd, workspace_id, model, mode, thinking, prompt, granted }| {
 	request_id = "liton-create-${now_ms!().to_str()}"
 	agent_id = Paseo.uuid("${request_id} ${cwd} ${agent} ${prompt}")
-	outcome = written!(daemon, Paseo.create_request({ agent_id, agent, cwd, workspace_id, model, mode, thinking, prompt, request_id }), request_id, Paseo.created)
+	mcp = granted.map_ok(|{ token, tools }| { url: context.mcp_url, token, tools: tools.map(|tool| tool.name) })
+	outcome = written!(daemon, Paseo.create_request({ agent_id, agent, cwd, workspace_id, model, mode, thinking, prompt, request_id, mcp }), request_id, Paseo.created)
 	forget_check!(context.db, "cycle")?
 	match outcome {
 		Ok(session_id) => Ok(Ok(Started({ session_id: session_id })))
@@ -2625,7 +2749,7 @@ schedule_prompted! = |context, { prompt, target, .. }|
 				_ => Ok(Err("no session ${session_id}"))
 			}
 		NewSession({ place, agent, model, mode, thinking, .. }) =>
-			match started!(context, Ok(Mock.provider.id), { place, agent, model, mode, thinking, prompt })? {
+			match started!(context, Ok(Mock.provider.id), { place, agent, model, mode, thinking, prompt }, Err(Missing))? {
 				Ok(Started({ session_id })) => Ok(Ok(session_id))
 				Ok(Rejected(reason)) => Ok(Err(reason))
 				Ok(_) => Ok(Err("the session didn't start"))
@@ -4986,14 +5110,23 @@ agent_told! = |context, room, root, agent| {
 	told_at = threads.first().map_ok(|thread| thread.told_at) ?? 0
 	said : List({ name : Str, text : Str, created_at : I64 })
 	said = Sqlite.query_many!({ db, query: "SELECT coalesce(persons.name, messages.author) AS name, text, messages.created_at AS created_at FROM messages LEFT JOIN persons ON persons.id = messages.author WHERE room_id = :room_id AND (messages.id = :root OR root = :root) AND deleted_at = 0 AND messages.created_at > :told_at AND author != :person ORDER BY messages.created_at, messages.rowid;", params: { room_id: room.id, root, told_at, person: agent.person_id }, limits: Sqlite.default_query_limits })?
-	prompt = |first| RoomAgents.prompt({ name: agent.name, room: room.name, instructions: agent.instructions, said: said.map(|row| { name: row.name, text: row.text }), first })
+	prompt = |first, tools| RoomAgents.prompt({ name: agent.name, room: room.name, instructions: agent.instructions, said: said.map(|row| { name: row.name, text: row.text }), first, tools })
 	told = said.last().map_ok(|row| row.created_at) ?? told_at
 	answer =
 		match threads {
-			[] => chat_call!(context, Err(Missing), Create({ place: Workspace(agent.workspace), agent: agent.agent, model: if (agent.model == "") Err(Missing) else Ok(agent.model), mode: Err(Missing), thinking: Err(Missing), prompt: prompt(Bool.True) }))?
+			[] => {
+				granted = session_granted!(context, agent, room)?
+				tools = granted.map_ok(|given| given.granted.tools.map(|tool| tool.title)) ?? []
+				started = started!(context, Err(Missing), { place: Workspace(agent.workspace), agent: agent.agent, model: if (agent.model == "") Err(Missing) else Ok(agent.model), mode: Err(Missing), thinking: Err(Missing), prompt: prompt(Bool.True, tools) }, granted.map_ok(|given| given.granted))?
+				match (started, granted) {
+					(Ok(Started(_)), _) | (_, Err(_)) => {}
+					(_, Ok({ device_id, .. })) => Sqlite.execute!({ db, query: "DELETE FROM devices WHERE id = :id;", params: { id: device_id } })?
+				}
+				started
+			}
 			[thread, ..] => {
 				last = visible!(db, thread.session_id, 0)?.last().map_ok(|entry| entry.sequence.to_i64_wrap()) ?? 0
-				sent = chat_call!(context, Err(Missing), SendMessage({ session_id: thread.session_id, text: prompt(Bool.False), while_running: if (thread.answering == 1) Ok(Steer) else Err(Missing), attachments: Err(Missing) }))?
+				sent = chat_call!(context, Err(Missing), SendMessage({ session_id: thread.session_id, text: prompt(Bool.False, []), while_running: if (thread.answering == 1) Ok(Steer) else Err(Missing), attachments: Err(Missing) }))?
 				if sent == Ok(Accepted) {
 					Sqlite.execute!({ db, query: "UPDATE agent_threads SET told_at = :told, read_through = CASE WHEN answering = 1 THEN read_through ELSE max(read_through, :last) END, answering = 1 WHERE person_id = :person AND room_id = :room_id AND root = :root;", params: { told, last, person: agent.person_id, room_id: room.id, root } })?
 				}
@@ -5013,6 +5146,26 @@ agent_told! = |context, room, root, agent| {
 		Ok(_) => {}
 	}
 	transaction.commit!()
+}
+
+## What a new session of `agent` in `room` is given to act as the agent
+## (`Granted`): the tools its role allows, and the token of a device of
+## its own, made for it alone, which removing the agent revokes; none when
+## its role allows no tool. A paused agent's token gets no tools.
+session_granted! : Context, RoomAgent, RoomStore.Kept => Try(Try({ device_id : Str, granted : Granted }, [Missing]), _)
+session_granted! = |context, agent, room| {
+	held : List({ role : Str })
+	held = Sqlite.query_many!({ db: context.db, query: "SELECT role FROM persons WHERE id = :person;", params: { person: agent.person_id }, limits: Sqlite.default_query_limits })?
+	as_agent = { ..context, person: agent.person_id, access: access_of(context.roles, held.first().map_ok(|row| row.role) ?? "") }
+	tools = face_tools!(as_agent)?
+	if tools.is_empty() {
+		return Ok(Err(Missing))
+	}
+	transaction = Sqlite.begin!(context.db, Immediate)?
+	{ device, token } = device_made!(transaction, "Session in #${room.name}", agent.person_id)?
+	audited!(transaction, { ..as_agent, asking: Device(device.id) }, "device.paired", device.id, Json.to_str({ name: device.name }))?
+	transaction.commit!()?
+	Ok(Ok({ device_id: device.id, granted: { token, tools } }))
 }
 
 ## Gives an agent's reply in the thread of `root`: posted there as the
@@ -5074,7 +5227,8 @@ held_decided! = |context, held_id, decision| {
 
 ## Posts, as each room agent, in its thread, the answer of each turn of its
 ## sessions that ended, unless the agent was paused or removed meanwhile,
-## and denies what they ask permission for: a room agent runs no commands.
+## and denies what they ask permission for: a room agent runs no commands,
+## and acts in liton only through the MCP face (`session_granted!`).
 ## At most every `room_agents_interval_ms`, while one answers.
 room_agents_cycle! : Context => Try({}, _)
 room_agents_cycle! = |context| {
