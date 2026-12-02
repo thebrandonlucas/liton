@@ -869,6 +869,18 @@ subscriber, naming the workspaces.v1 project of its own the tickets are
 worked in, so Start works on them there. `Link` and `Unlink` stay with the
 subscriber's sessions too. The box never contacts the subscriber.
 
+A setup declares the projects a box starts with, as it does rooms:
+`projects: [{ name: "Feedback", prefix: "FB" }]`. The daemon makes each at
+start unless it has a project of that name, its prefix as `CreateProject`
+takes it, and logs why it can't, such as its prefix being another
+project's. The Kai box example (`examples/litonfile-kai-box`) starts with
+Feedback, offers its staff a Feedback deck, a Board scoped to it, and
+declares `vendor`. To hand it over, the box's operator runs
+`liton invite --agent --role vendor "Builders' liton"` and gives the
+builders the link; opened, it gives a token, and they add the box under
+Settings → Hosts with it as its password. Their liton then shows the box's
+feedback as `box/FB-1`.
+
 The mock provider offers it with scripted tickets of two sources, one
 shaped as GitHub's issues and one as a Linear team's, and keeps the changes
 calls make; its LIT-12 suggests the branch the mock's fix-auth session works

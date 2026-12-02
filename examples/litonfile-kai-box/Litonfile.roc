@@ -16,6 +16,18 @@
 ## Tickets is liton's Board: staff write tickets in the box's own
 ## projects, work on them, and Start an agent on one, in the repo its
 ## project names, which they watch in the ticket's chat.
+##
+## Feedback is a Board of the box's Feedback project (prefix FB), which the
+## box starts with: staff file bugs and wishes about liton itself there,
+## and see what becomes of them. It reaches whoever builds the box's liton
+## without the box contacting them: their liton subscribes to it
+## (docs/protocol.md, Federation), holding the role `vendor`, which keeps it
+## to Feedback's tickets. To hand it over, the box's operator runs
+## `liton invite --agent --role vendor "Builders' liton"` on the box and
+## gives the builder the link it prints. Opened, it gives a token, and the
+## builder adds the box under Settings → Hosts with it as its password.
+## Their liton then shows its tickets as `<box>/FB-1`, on a Board scoped to
+## `<box>/Feedback`.
 ## `liton setup examples/litonfile-kai-box/Litonfile.roc` evaluates it into
 ## the liton.setup.json the box's services.liton.setupFile names (liton.nix).
 app [main!] {
@@ -31,21 +43,33 @@ import setup.Setup
 tickets : Setup.Preset
 tickets = { ..Default.board, name: "Tickets" }
 
+## The box's Feedback project, a Board showing it alone.
+feedback : Setup.Preset
+feedback = {
+	name: "Feedback",
+	snapshot: {
+		..Default.board.snapshot,
+		grid: Default.with_tiles(Default.board.snapshot.grid, |tile| { ..tile, panes: tile.panes.map(|pane| if (pane.widget == "board") { ..pane, options: [{ key: "scope", value: "Feedback" }] } else pane) }),
+	},
+}
+
 setup : Setup.Declared
 setup = {
 	..Setup.empty,
-	presets: [Default.rooms, Default.inbox, tickets],
+	presets: [Default.rooms, Default.inbox, tickets, feedback],
 	default_preset: Default.rooms.name,
 	themes: [Default.sky],
 	default_theme: Default.sky.name,
-	deck: [Default.rooms.name, Default.inbox.name, tickets.name],
+	deck: [Default.rooms.name, Default.inbox.name, tickets.name, feedback.name],
 	transformers: ["attention"],
 	roles: [
-		{ name: "staff", capabilities: ["rooms.v1", "voice.v1", "attention.v1", "tickets.v1", "chat.v1", "workspaces.v1"], presets: [Default.rooms.name, Default.inbox.name, tickets.name], locked: Bool.True, projects: [] },
+		{ name: "staff", capabilities: ["rooms.v1", "voice.v1", "attention.v1", "tickets.v1", "chat.v1", "workspaces.v1"], presets: [Default.rooms.name, Default.inbox.name, tickets.name, feedback.name], locked: Bool.True, projects: [] },
 		{ name: "agent", capabilities: ["rooms.v1"], presets: [], locked: Bool.True, projects: [] },
+		{ name: "vendor", capabilities: ["tickets.v1"], presets: [], locked: Bool.True, projects: ["Feedback"] },
 	],
+	projects: [{ name: "Feedback", prefix: "FB" }],
 }
 
 main! = |_arguments| Stdout.line!(Setup.to_json(setup))
 
-expect setup.presets.map(|preset| preset.name) == ["Rooms", "Inbox", "Tickets"] and setup.deck == ["Rooms", "Inbox", "Tickets"] and setup.transformers == ["attention"] and setup.roles.map(|role| role.name) == ["staff", "agent"]
+expect setup.presets.map(|preset| preset.name) == ["Rooms", "Inbox", "Tickets", "Feedback"] and setup.deck == ["Rooms", "Inbox", "Tickets", "Feedback"] and setup.transformers == ["attention"] and setup.roles.map(|role| (role.name, role.projects)) == [("staff", []), ("agent", []), ("vendor", ["Feedback"])] and setup.projects == [{ name: "Feedback", prefix: "FB" }]
