@@ -44,6 +44,14 @@ Tickets := [].{
 	## A link set by hand; with `ticket_id` "", a session unlinked by hand.
 	Linked : { session_id : Str, ticket_id : Str }
 
+	## A host's ticket triaged into one of the daemon's own (`FileIn`,
+	## `LinkTicket`): `linked_id` is the daemon's ticket its work is done in.
+	Triaged : { ticket_id : Str, linked_id : Str }
+
+	## The one event of the `triage` topic: the host's tickets triaged, and
+	## the commits the daemon's own tickets were fixed in (`SetFixed`).
+	Triage : { links : List(Triaged), fixed : List({ ticket_id : Str, commit : Str }) }
+
 	## Which tickets to list: of the sources named (all for none), of the
 	## kinds of status named (any for none), assigned to anyone, the user
 	## (`Me`), nobody or a person by id, with a label ("" for any), and whose
@@ -63,7 +71,13 @@ Tickets := [].{
 	## project a source's tickets are worked in, "" for none, answering
 	## `Accepted`. `AttachImage` keeps an image, its bytes in base64, with a
 	## source of the daemon's own, for its tickets' Markdown to show, and
-	## answers `Attached` with the URL the daemon serves it at.
+	## answers `Attached` with the URL the daemon serves it at. `FileIn` makes
+	## a ticket of a source of the daemon's own from a host's ticket, with its
+	## title and description and where it was reported, triaged into it,
+	## answering `Created`; `LinkTicket` triages a host's ticket into one of the
+	## daemon's own instead, "" to undo it; and `SetFixed` names the commit a
+	## ticket of the daemon's own was fixed in, "" for none: each of those
+	## answers `Accepted`.
 	Request : [
 		ListTickets(Filter),
 		GetTicket({ ticket_id : Str }),
@@ -77,6 +91,9 @@ Tickets := [].{
 		AttachImage({ source : Str, name : Str, mime_type : Str, data : Str }),
 		Link({ session_id : Str, ticket_id : Str }),
 		Unlink({ session_id : Str }),
+		FileIn({ ticket_id : Str, source : Str }),
+		LinkTicket({ ticket_id : Str, linked_id : Str }),
+		SetFixed({ ticket_id : Str, commit : Str }),
 	]
 
 	## What a request answers: a listing, one ticket, what was created, an

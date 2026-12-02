@@ -28,8 +28,9 @@
 ## `liton invite --agent --role vendor "Builders' liton"` on the box and
 ## gives the builder the link it prints. Opened, it gives a token, and the
 ## builder adds the box under Settings → Hosts with it as its password.
-## Their liton then shows its tickets as `<box>/FB-1`, on a Board scoped to
-## `<box>/Feedback`.
+## Their liton then shows its tickets as `<box>/FB-1` on its Customer
+## feedback Board, files them in its own projects, and tells the box how
+## they go.
 ## `liton setup examples/litonfile-kai-box/Litonfile.roc` evaluates it into
 ## the liton.setup.json the box's services.liton.setupFile names (liton.nix).
 app [main!] {

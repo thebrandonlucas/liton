@@ -203,6 +203,34 @@ TicketStore := [].{
 		}
 	}
 
+	## What a host's ticket triaged into one of the daemon's own is told next
+	## of its work, and the status it moves to there, from what it was told
+	## last (`told`, "" for nothing yet): being worked on once the daemon's
+	## ticket `linked_key` is started; fixed in its commit once Done with one, then
+	## Done, available now, once the host runs a liton that has that commit
+	## (`host_has_fix`); Done without a commit, or Canceled, as the daemon's.
+	progress : { told : Str, linked_key : Str, status : Str, fixed_in : Str, host_has_fix : Bool } -> Try({ told : Str, status : Str, comment : Str }, [Stays])
+	progress = |{ told, linked_key, status, fixed_in, host_has_fix }| {
+		kind = TicketStore.statuses.find_first(|known| known.id == status).map_ok(|known| known.kind) ?? Open
+		next =
+			match kind {
+				Canceled => { told: "canceled", status: "canceled", comment: "Not to be done: ${linked_key} was canceled." }
+				Done if fixed_in == "" => { told: "done", status: "done", comment: "Done, as ${linked_key}." }
+				Done if host_has_fix => { told: "available", status: "done", comment: "Available now: this box runs a liton with the fix (${fixed_in})." }
+				Done => { told: "fixed:${fixed_in}", status: "in_review", comment: "Fixed in ${fixed_in}, as ${linked_key}. It is done once this box runs a liton with that commit." }
+				Started if told == "" => { told: "started", status: "in_progress", comment: "Being worked on, as ${linked_key}." }
+				_ => { told, status: "", comment: "" }
+			}
+		if (next.told == told) Err(Stays) else Ok(next)
+	}
+
+	## Whether `commit` names a git commit: 7 to 40 hex digits.
+	is_commit : Str -> Bool
+	is_commit = |commit| {
+		bytes = commit.to_utf8()
+		bytes.len() >= 7 and bytes.len() <= 40 and bytes.all(|byte| (byte >= '0' and byte <= '9') or (byte >= 'a' and byte <= 'f'))
+	}
+
 	## A kept ticket, its assignees named from `people`, with its `comments`.
 	ticket : Kept, List(Tickets.Person), List(Tickets.Comment) -> Tickets.Ticket
 	ticket = |kept, people, comments| {
@@ -237,4 +265,15 @@ expect {
 		and refused(CreateTicket({ source: "tickets/p1", title: "Go", body: "", labels: [] })) == Ok({}) and refused(CreateTicket({ source: "tickets/p2", title: "Go", body: "", labels: [] })) == Err("tickets/p2")
 		and refused(CreateProject({ name: "Mine", prefix: "" })) == Err("Mine") and refused(Unlink({ session_id: "s1" })) == Err("s1")
 		and TicketStore.scope_refusal([], listing, CreateProject({ name: "Mine", prefix: "" })) == Ok({})
+}
+
+# A host's ticket hears of the work once at each step, Done only once its
+# liton has the fix.
+expect {
+	told = |was, status, fixed_in, host_has_fix| TicketStore.progress({ told: was, linked_key: "LIT-30", status, fixed_in, host_has_fix }).map_ok(|next| (next.told, next.status))
+	told("", "todo", "", Bool.False) == Err(Stays) and told("", "in_progress", "", Bool.False) == Ok(("started", "in_progress")) and told("started", "in_review", "", Bool.False) == Err(Stays)
+		and told("started", "done", "4250da7", Bool.False) == Ok(("fixed:4250da7", "in_review")) and told("fixed:4250da7", "done", "4250da7", Bool.False) == Err(Stays)
+		and told("fixed:4250da7", "done", "4250da7", Bool.True) == Ok(("available", "done")) and told("available", "done", "4250da7", Bool.True) == Err(Stays)
+		and told("started", "done", "", Bool.False) == Ok(("done", "done")) and told("", "canceled", "", Bool.False) == Ok(("canceled", "canceled"))
+		and TicketStore.is_commit("4250da7") and !TicketStore.is_commit("HEAD") and !TicketStore.is_commit("4250DA7")
 }

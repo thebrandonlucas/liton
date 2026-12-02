@@ -169,7 +169,7 @@ Remote := [].{
 	tickets_owner = |endpoints, asked|
 		match asked {
 			CreateTicket({ source, .. }) => Remote.owner(endpoints, source)
-			ListTickets(_) | CreateProject(_) | LinkRepo(_) | Link(_) | Unlink(_) => Err(Local)
+			ListTickets(_) | CreateProject(_) | LinkRepo(_) | Link(_) | Unlink(_) | FileIn(_) | LinkTicket(_) | SetFixed(_) => Err(Local)
 			_ => Remote.owner(endpoints, Tickets.ticket_of(asked))
 		}
 

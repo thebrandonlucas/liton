@@ -2964,6 +2964,48 @@ Liton := [].{
 						Html.span_s(summary.map2(model.signal(), |listed, state| if (TicketDesk.pending(state.tickets, listed.id)) "Saving…" else ""), [Engine.class("ticket-saving"), Engine.test_id("ticket-saving")]),
 					],
 				),
+				# A host's ticket, filed in a project of liton's own or linked to
+				# one of its tickets, where its work is done.
+				Engine.when(
+					summary.map(|listed| listed.provider.ends_with("/tickets")),
+					||
+						Html.div(
+							"ticket-field ticket-triage",
+							[
+								Html.span_s(Engine.const("Here"), [Engine.class("field-name"), Engine.attr("aria-hidden", "true")]),
+								Html.span_s(summary.map2(model.signal(), |listed, state| Model.triage_text(state, listed.id)), [Engine.test_id("ticket-triaged")]),
+								Engine.when(
+									summary.map2(model.signal(), |listed, state| TicketDesk.triaged_into(state.tickets, listed.id) == ""),
+									||
+										Html.div(
+											"ticket-triage-actions",
+											[
+												Dropdown.select(Engine.const("File in"), Engine.const(""), [], Liton.choices(model.signal().map(|state| [{ value: "", label: "File in…" }].concat(state.tickets.listing.sources.keep_if(|source| source.provider == "tickets").map(|source| { value: source.id, label: source.name })))), model.set_value_by(summary.map(|listed| listed.id), |state, ticket_id, source| if (source == "") state else Model.ask_tickets(state, FileIn({ ticket_id, source })))),
+												Dropdown.select(Engine.const("Link to a ticket"), Engine.const(""), [], Liton.choices(model.signal().map(|state| [{ value: "", label: "Link to a ticket…" }].concat(state.tickets.listing.tickets.keep_if(|shown| shown.provider == "tickets").map(|shown| { value: shown.id, label: "${shown.key} ${shown.title}" })))), model.set_value_by(summary.map(|listed| listed.id), |state, ticket_id, linked_id| if (linked_id == "") state else Model.ask_tickets(state, LinkTicket({ ticket_id, linked_id })))),
+											],
+										),
+									|| Html.button("Unlink", [], model.update_by(summary.map(|listed| listed.id), |state, ticket_id| Model.ask_tickets(state, LinkTicket({ ticket_id, linked_id: "" })))),
+								),
+							],
+						),
+					|| Engine.text(""),
+				),
+				# A ticket of liton's own: the commit it was fixed in, which the
+				# hosts' tickets triaged into it are told of, and those tickets.
+				Engine.when(
+					summary.map(|listed| listed.provider == "tickets"),
+					||
+						Html.form(
+							"Fixed in",
+							[Engine.class("ticket-field ticket-fixed"), Engine.on("submit", model.update_by(summary.map(|listed| listed.id), Model.save_fixed))],
+							[
+								Html.span_s(Engine.const("Fixed in"), [Engine.class("field-name"), Engine.attr("aria-hidden", "true")]),
+								Html.text_input(Engine.const("Fixed in commit"), "text", summary.map2(model.signal(), |listed, state| if (Model.draft(state, "${listed.id}/fixed") == "") TicketDesk.fixed_in(state.tickets, listed.id) else Model.draft(state, "${listed.id}/fixed")), [Engine.attr("placeholder", "The commit, such as 4250da7"), Engine.attr("spellcheck", "false")], model.set_value_by(summary.map(|listed| "${listed.id}/fixed"), Model.set_draft)),
+								Html.span_s(summary.map2(model.signal(), |listed, state| Liton.reported_as(TicketDesk.reports_of(state.tickets, listed.id))), [Engine.class("help"), Engine.test_id("ticket-reports")]),
+							],
+						),
+					|| Engine.text(""),
+				),
 				Engine.when(
 					summary.map(|listed| TicketDesk.kept_by_liton(listed.provider)),
 					|| Html.div(
@@ -3547,6 +3589,12 @@ Liton := [].{
 
 	## A drop-down's options, each a value and what it says, as twelve
 	## options, those left over hidden: of more, only the first twelve show.
+
+	## What a ticket of liton's own says of the hosts' tickets triaged into
+	## it, as `Reported as box/FB-1, box/FB-4`, "" for none.
+	reported_as : List(Str) -> Str
+	reported_as = |keys| if (keys.is_empty()) "" else "Reported as ${Str.join_with(keys, ", ")}"
+
 	## Twelve elements cost the module far less than a list of them would.
 	choices : Signal(ctx, List({ value : Str, label : Str })) -> List(Elem(ctx))
 	choices = |listed| {

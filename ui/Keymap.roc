@@ -209,7 +209,7 @@ Keymap := [].{
 # shown was changed.
 expect {
 	state = Keymap.pressed(Keymap.defaults, Model.toggle_drawer(Model.initial(""), Right), "3")
-	Model.preset_shown(state, "Tiling") and Model.preset_shown(Keymap.pressed(Keymap.defaults, Model.close_pane(state, "pane-2"), "Alt+1"), "Developer") and Keymap.pressed(Keymap.defaults, state, "8") == state
+	Model.preset_shown(state, "Tiling") and Model.preset_shown(Keymap.pressed(Keymap.defaults, Model.close_pane(state, "pane-2"), "Alt+1"), "Developer") and Keymap.pressed(Keymap.defaults, state, "9") == state
 }
 
 # `g` waits for the key after it: a digit goes to that workspace, Escape

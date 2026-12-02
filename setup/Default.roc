@@ -138,6 +138,19 @@ Default := [].{
 		},
 	}
 
+	## The Board named `name`, its Board showing the tickets `scope` names,
+	## as its pane option does: a project, a host's, or every host's.
+	board_of : Str, Str -> Setup.Preset
+	board_of = |name, scope| {
+		name,
+		snapshot: { ..Default.board.snapshot, grid: Default.with_tiles(Default.board.snapshot.grid, |tile| { ..tile, panes: tile.panes.map(|pane| if (pane.widget == "board") { ..pane, options: [{ key: "scope", value: scope }] } else pane) }) },
+	}
+
+	## Every liton host's Feedback project, by host: what the boxes whose
+	## liton this one builds report (docs/protocol.md, Sharing a project).
+	customer_feedback : Setup.Preset
+	customer_feedback = Default.board_of("Customer feedback", "*/Feedback")
+
 	## `grid` with `change` made to each of its tiles.
 	with_tiles : Grid.Layout, (Grid.Tile -> Grid.Tile) -> Grid.Layout
 	with_tiles = |grid, change| { ..grid, tiles: grid.tiles.map(change) }
@@ -299,5 +312,5 @@ Default := [].{
 	## liton's own setup: no remotes, the attention and limits transformers, and its
 	## presets and themes, starting with Developer in Pastoral.
 	setup : Setup.Declared
-	setup = { ..Setup.empty, remotes: [], transformers: ["attention", "limits"], presets: [Default.developer, Default.inbox, Default.tiling, Default.chat, Default.rooms, Default.review, Default.board], default_preset: "Developer", themes: [Default.pastoral, Default.hypr, Default.plain, Default.neutral, Default.sky, Default.graphite], default_theme: "Pastoral", deck: [Default.developer.name, Default.rooms.name, Default.review.name, Default.board.name] }
+	setup = { ..Setup.empty, remotes: [], transformers: ["attention", "limits"], presets: [Default.developer, Default.inbox, Default.tiling, Default.chat, Default.rooms, Default.review, Default.board, Default.customer_feedback], default_preset: "Developer", themes: [Default.pastoral, Default.hypr, Default.plain, Default.neutral, Default.sky, Default.graphite], default_theme: "Pastoral", deck: [Default.developer.name, Default.rooms.name, Default.review.name, Default.board.name] }
 }

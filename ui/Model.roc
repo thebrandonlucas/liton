@@ -2577,7 +2577,7 @@ Model := [].{
 		# pane shows.
 		desks = laid_out.keep_if(|shown| ["tickets", "ticket", "ticket-scopes", "board", "ticket-properties"].contains(shown.widget) and Model.pane_visible(state, shown.id))
 		# And the projects, for a report of a problem being written.
-		tickets = if (offered(Capability.tickets_v1) and (!desks.is_empty() or state.report.open)) [TicketList, TicketLinks].concat(desks.keep_if(|shown| shown.widget == "ticket" or (shown.widget == "board" and TicketDesk.board(state.tickets, shown.id).opened)).map(|shown| Model.ticket_of(state, shown.id)).drop_if(Str.is_empty).map(|ticket_id| TicketDetail(ticket_id))) else []
+		tickets = if (offered(Capability.tickets_v1) and (!desks.is_empty() or state.report.open)) [TicketList, TicketLinks].concat(desks.keep_if(|shown| shown.widget == "ticket" or (shown.widget == "board" and TicketDesk.board(state.tickets, shown.id).opened)).map(|shown| Model.ticket_of(state, shown.id)).drop_if(Str.is_empty).map(|ticket_id| TicketDetail(ticket_id))).append(TicketTriage) else []
 		threads = if (offered(Capability.review_v1)) showing("files").concat(showing("changes")).concat(showing("review")).concat(showing("review-files")).concat(showing("review-threads")).map(|shown| Threads(Model.context_of(state, shown))) else []
 		listing = if (offered(Capability.workspaces_v1) and laid_out.any(|shown| ["workspaces", "inbox", "tickets", "ticket", "board"].contains(shown.widget))) [WorkspaceList, Agents] else []
 		# The kinds of agent, with their models and modes, for chat panes'
@@ -2767,6 +2767,7 @@ Model := [].{
 			(_, Tickets(listing)) => { ..state, tickets: TicketDesk.received(state.tickets, Listing(listing)) }
 			(_, Ticket(ticket)) => { ..state, tickets: TicketDesk.received(state.tickets, Opened(ticket)) }
 			(_, Links(links)) => { ..state, tickets: TicketDesk.received(state.tickets, Links(links)) }
+			(_, Triage(triage)) => { ..state, tickets: TicketDesk.received(state.tickets, Triage(triage)) }
 			(_, Schedules(listed)) => { ..state, schedules: ScheduleDesk.received(state.schedules, Listed(listed)) }
 			(ScheduleRuns(schedule_id), Runs(runs)) => { ..state, schedules: ScheduleDesk.received(state.schedules, Ran(schedule_id, runs)) }
 			(_, Hosts(listed)) => { ..state, hosts: { ..state.hosts, listed } }
@@ -4153,7 +4154,8 @@ Model := [].{
 		group = TicketDesk.groups(state.tickets, pane_id, Model.board_scope(state, pane_id), Model.board_layout(state, pane_id)).find_first(|shown| shown.key == over)
 		ticket = TicketDesk.listing_shown(state.tickets).tickets.find_first(|shown| shown.id == ticket_id)
 		match (group, ticket) {
-			(Ok(into), Ok(moved)) if !into.tickets.contains(moved) =>
+			# A list by host has no status to take.
+			(Ok(into), Ok(moved)) if !into.tickets.contains(moved) and !over.starts_with("host:") =>
 				match TicketDesk.status_for(state.tickets, moved, { id: over.drop_prefix("status:"), name: into.title, kind: into.kind }) {
 					Ok(status_id) => Model.ask_tickets(let_go, SetStatus({ ticket_id, status_id }))
 					Err(_) => let_go
@@ -4647,6 +4649,20 @@ Model := [].{
 			_ => Model.send_waiting(taken)
 		}
 	}
+
+	## Saves the commit typed into a ticket's Fixed in, shown at once.
+	save_fixed : State, Str -> State
+	save_fixed = |state, ticket_id| Model.ask_tickets(Model.set_draft(state, "${ticket_id}/fixed", ""), SetFixed({ ticket_id, commit: Model.draft(state, "${ticket_id}/fixed") }))
+
+	## What a host's ticket shows of its triage: the ticket of liton's own
+	## its work is done in, or that File in is on its way.
+	triage_text : State, Str -> Str
+	triage_text = |state, ticket_id|
+		match TicketDesk.triaged_into(state.tickets, ticket_id) {
+			"" => "Not filed here yet"
+			"filing" => "Filing…"
+			linked_id => "Filed as ${TicketDesk.key_of(state.tickets, linked_id)}"
+		}
 
 	## No ticket being started.
 	no_start : TicketStart
@@ -6607,7 +6623,7 @@ expect {
 expect {
 	advertised = |capabilities| { ..Model.initial(""), daemon: { id: "liton", name: "liton" }, capabilities }
 	names = |state| Model.surfaces(state).map(|preset| preset.name)
-	names(Model.initial("")) == ["Developer", "Inbox", "Tiling", "Chat", "Rooms", "Review", "Board"] and names(advertised([Capability.chat_v1])) == ["Tiling", "Chat"] and names(advertised([Capability.chat_v1, Capability.workspaces_v1])) == ["Developer", "Tiling", "Chat"]
+	names(Model.initial("")) == ["Developer", "Inbox", "Tiling", "Chat", "Rooms", "Review", "Board", "Customer feedback"] and names(advertised([Capability.chat_v1])) == ["Tiling", "Chat"] and names(advertised([Capability.chat_v1, Capability.workspaces_v1])) == ["Developer", "Tiling", "Chat"]
 }
 
 # A part swaps for another of its role that fits its slot and whose

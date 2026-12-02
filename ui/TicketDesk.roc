@@ -15,9 +15,10 @@ TicketDesk := [].{
 	View : { pane : Str, filter : Tickets.Filter }
 
 	## Which tickets Board panes show, as a Scopes pane picked: every one,
-	## the user's, those assigned to nobody, a source's, or those a view
+	## the user's, those assigned to nobody, a source's, every liton host's
+	## project of a name, or those a view
 	## saved passes.
-	Scope : [All, Mine, Unassigned, Source(Str), Saved(Str)]
+	Scope : [All, Mine, Unassigned, Source(Str), Hosts(Str), Saved(Str)]
 
 	## A filter saved by name, which this browser keeps.
 	SavedView : { name : Str, filter : Tickets.Filter }
@@ -38,11 +39,11 @@ TicketDesk := [].{
 	## `composing` are the Board panes writing a new ticket, each with the
 	## project it goes in ("" while naming a new one), and `editing` the
 	## panes editing a ticket, each with the ticket.
-	State : { listing : Tickets.Listing, opened : List(Tickets.Ticket), links : List(Tickets.Link), asked : List(Asked), waiting : List(Tickets.Request), views : List(View), scope : Scope, boards : List(Board), saved : List(SavedView), dragged : { ticket : Str, moved : Bool, over : Str }, composing : List({ pane : Str, source : Str }), editing : List({ pane : Str, ticket : Str }) }
+	State : { listing : Tickets.Listing, opened : List(Tickets.Ticket), links : List(Tickets.Link), triage : Tickets.Triage, asked : List(Asked), waiting : List(Tickets.Request), views : List(View), scope : Scope, boards : List(Board), saved : List(SavedView), dragged : { ticket : Str, moved : Bool, over : Str }, composing : List({ pane : Str, source : Str }), editing : List({ pane : Str, ticket : Str }) }
 
 	## No tickets, links, views or boards yet, scoped to All.
 	initial : State
-	initial = { listing: { sources: [], tickets: [] }, opened: [], links: [], asked: [], waiting: [], views: [], scope: All, boards: [], saved: [], dragged: { ticket: "", moved: Bool.False, over: "" }, composing: [], editing: [] }
+	initial = { listing: { sources: [], tickets: [] }, opened: [], links: [], triage: { links: [], fixed: [] }, asked: [], waiting: [], views: [], scope: All, boards: [], saved: [], dragged: { ticket: "", moved: Bool.False, over: "" }, composing: [], editing: [] }
 
 	## A pane's view: its open and started tickets, until it changes them.
 	view : State, Str -> View
@@ -74,17 +75,42 @@ TicketDesk := [].{
 			Mine => { ..TicketDesk.everything, assignee: Me }
 			Unassigned => { ..TicketDesk.everything, assignee: Nobody }
 			Source(source_id) => { ..TicketDesk.everything, sources: [source_id] }
+			Hosts(name) => { ..TicketDesk.everything, sources: TicketDesk.hosts_sources(desk, name) }
 		}
 
 	## A Board pane's scope from its `scope` option: "" for the one a Scopes
-	## pane picked, "All", or a project by its name (`project_name`).
+	## pane picked, "All", every host's project of a name, as `*/Feedback`, or a
+	## project by its name (`project_name`).
 	pane_scope : State, Str -> Scope
 	pane_scope = |desk, named|
 		match named {
 			"" => desk.scope
 			"All" => All
+			_ if named.starts_with("*/") => Hosts(named.drop_prefix("*/"))
 			_ => Source(desk.listing.sources.find_first(|source| TicketDesk.project_name(source) == named).map_ok(|source| source.id) ?? named)
 		}
+
+	## The sources of every liton host's project named `name`, as
+	## `box/Feedback`; one that is none, if no host has it, as no sources
+	## would be every one.
+	hosts_sources : State, Str -> List(Str)
+	hosts_sources = |desk, name|
+		match desk.listing.sources.keep_if(|source| source.provider.ends_with("/tickets") and source.name == name).map(|source| source.id) {
+			[] => ["none"]
+			ids => ids
+		}
+
+	## Whether a scope is every host's project of a name.
+	across_hosts : Scope -> Bool
+	across_hosts = |scope|
+		match scope {
+			Hosts(_) => Bool.True
+			_ => Bool.False
+		}
+
+	## The host a ticket of a liton host is under, by its provider, as `box`.
+	host_of : Tickets.Summary -> Str
+	host_of = |ticket| ticket.provider.split_first("/").map_ok(|{ before, .. }| before) ?? ""
 
 	## How a Board's `scope` option names a project: by its name, a host's
 	## under the host's, as `box/Feedback`.
@@ -125,7 +151,10 @@ TicketDesk := [].{
 		by_kind = |kind| { key: "kind:${TicketDesk.kind_name(kind)}", title: TicketDesk.kind_name(kind), kind, tickets: tickets.keep_if(|ticket| ticket.status.kind == kind) }
 		shown_kind = |kind| filter.kinds.is_empty() or filter.kinds.contains(kind)
 		one_source = if (filter.sources.len() == 1) desk.listing.sources.find_first(|source| filter.sources == [source.id]) else if (desk.listing.sources.len() == 1) desk.listing.sources.first() else Err(NotFound)
+		hosts = tickets.map(TicketDesk.host_of).fold([], |seen, host| if (seen.contains(host)) seen else seen.append(host))
 		match (layout, one_source) {
+			# Every host's project of a name, listed by host.
+			(List, _) if TicketDesk.across_hosts(scope) => hosts.map(|host| { key: "host:${host}", title: host, kind: Open, tickets: tickets.keep_if(|ticket| TicketDesk.host_of(ticket) == host) })
 			(List, _) => [Started, Open, Done, Canceled].map(by_kind).drop_if(|group| group.tickets.is_empty())
 			(Board, Ok(source)) => source.statuses.keep_if(|status| shown_kind(status.kind)).map(|status| { key: "status:${status.id}", title: status.name, kind: status.kind, tickets: tickets.keep_if(|ticket| ticket.status.id == status.id) })
 			(Board, Err(_)) => [Open, Started, Done, Canceled].keep_if(shown_kind).map(by_kind)
@@ -158,6 +187,7 @@ TicketDesk := [].{
 			Mine => "Mine"
 			Unassigned => "Unassigned"
 			Source(source_id) => TicketDesk.source_name(desk, source_id)
+			Hosts(name) => "Every host's ${name}"
 			Saved(name) => name
 		}
 
@@ -347,14 +377,53 @@ TicketDesk := [].{
 	settled : State, U64 -> State
 	settled = |desk, serial| { ..desk, asked: desk.asked.drop_if(|asked| asked.accepted > 0 and asked.accepted <= serial) }
 
-	## `desk` with what a topic sent: a listing, a ticket opened, or the links.
-	received : State, [Listing(Tickets.Listing), Opened(Tickets.Ticket), Links(List(Tickets.Link))] -> State
+	## `desk` with what a topic sent: a listing, a ticket opened, the links, or
+	## the hosts' tickets triaged.
+	received : State, [Listing(Tickets.Listing), Opened(Tickets.Ticket), Links(List(Tickets.Link)), Triage(Tickets.Triage)] -> State
 	received = |desk, event|
 		match event {
 			Listing(listing) => { ..desk, listing }
 			Opened(shown) => { ..desk, opened: desk.opened.drop_if(|known| known.summary.id == shown.summary.id).append(shown) }
 			Links(links) => { ..desk, links }
+			Triage(triage) => { ..desk, triage }
 		}
+
+	## The ticket of the daemon's own a host's ticket is triaged into, as
+	## asked if a request for it is on its way: its id, "" for none, or
+	## `filing` while File in is on its way.
+	triaged_into : State, Str -> Str
+	triaged_into = |desk, ticket_id|
+		desk.asked.fold(
+			desk.triage.links.find_first(|link| link.ticket_id == ticket_id).map_ok(|link| link.linked_id) ?? "",
+			|so_far, asked|
+				match asked.request {
+					LinkTicket(link) if link.ticket_id == ticket_id => link.linked_id
+					FileIn(filing) if filing.ticket_id == ticket_id => "filing"
+					_ => so_far
+				},
+		)
+
+	## The commit a ticket of the daemon's own was fixed in, as asked if a
+	## request for it is on its way, "" for none.
+	fixed_in : State, Str -> Str
+	fixed_in = |desk, ticket_id|
+		desk.asked.fold(
+			desk.triage.fixed.find_first(|fixed| fixed.ticket_id == ticket_id).map_ok(|fixed| fixed.commit) ?? "",
+			|so_far, asked|
+				match asked.request {
+					SetFixed(fixed) if fixed.ticket_id == ticket_id => fixed.commit.trim()
+					_ => so_far
+				},
+		)
+
+	## The keys of the hosts' tickets triaged into a ticket of the daemon's
+	## own, as listed.
+	reports_of : State, Str -> List(Str)
+	reports_of = |desk, ticket_id| desk.triage.links.keep_if(|link| link.linked_id == ticket_id).map(|link| desk.listing.tickets.find_first(|shown| shown.id == link.ticket_id).map_ok(|shown| shown.key) ?? link.ticket_id)
+
+	## The key of a ticket, as listed, else its id.
+	key_of : State, Str -> Str
+	key_of = |desk, ticket_id| desk.listing.tickets.find_first(|shown| shown.id == ticket_id).map_ok(|shown| shown.key) ?? ticket_id
 
 	## The kinds of status a list's Status filter offers, by name.
 	kinds : List({ name : Str, kinds : List(Tickets.Kind) })
@@ -454,4 +523,13 @@ expect {
 	shown = { ..TicketDesk.initial, listing: { sources: [feedback, office], tickets: [] }, scope: Mine }
 	[TicketDesk.pane_scope(shown, ""), TicketDesk.pane_scope(shown, "All"), TicketDesk.pane_scope(shown, "box/Feedback"), TicketDesk.pane_scope(shown, "Office"), TicketDesk.pane_scope(shown, "Feedback")] == [Mine, All, Source("box/tickets/p1"), Source("tickets/p2"), Source("Feedback")]
 		and TicketDesk.kept_by_liton("box/tickets") and !TicketDesk.kept_by_liton("github")
+}
+
+# A Board scoped to `*/Feedback` lists every host's Feedback, by host.
+expect {
+	source = |host, name| { id: "${host}/tickets/p1", provider: "${host}/tickets", name, url: "", me: Err(Missing), people: [], statuses: [], repo: Err(Missing) }
+	ticket = |host, number| { id: "${host}/tickets/${number}", provider: "${host}/tickets", source: "${host}/tickets/p1", key: "${host}/FB-${number}", title: "Hi", url: "", status: { id: "todo", name: "Todo", kind: Open }, assignees: [], labels: [], waiting_on: [], branch: Err(Missing), updated: "" }
+	hosts_desk = { ..TicketDesk.initial, listing: { sources: [source("a", "Feedback"), source("b", "Feedback"), source("c", "Office")], tickets: [ticket("a", "1"), ticket("b", "2"), ticket("a", "3"), ticket("c", "4")] } }
+	grouped = TicketDesk.groups(hosts_desk, "board", TicketDesk.pane_scope(hosts_desk, "*/Feedback"), List).map(|group| (group.title, group.tickets.len(), group.tickets.all(|shown| shown.key.starts_with("${group.title}/FB-"))))
+	grouped == [("a", 2, Bool.True), ("b", 1, Bool.True)] and TicketDesk.scope_filter({ ..hosts_desk, listing: { sources: [], tickets: [] } }, Hosts("Feedback")).sources == ["none"]
 }
