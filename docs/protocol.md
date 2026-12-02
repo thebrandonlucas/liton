@@ -892,6 +892,33 @@ with their title and description and the context they keep of what it
 attaches: the version of liton (the manifest's `version`), the surface and
 pane they were on, the browser, and the last messages the UI showed.
 
+The subscriber turns a host's ticket into work of its own, and tells the
+host how it goes. `FileIn` makes a ticket in one of its own projects from a
+host's, with its title and description and `Reported as box/FB-7`;
+`LinkTicket` links a host's ticket to one of its own instead, so many
+reports of one bug point at one ticket, `linked_id` "" undoing it; and
+`SetFixed` names the commit one of its own tickets was fixed in. The
+`triage` topic holds both, `{"Triage": {"links": [{"ticket_id",
+"linked_id"}], "fixed": [{"ticket_id", "commit"}]}}`:
+
+```json
+{ "capability": "tickets.v1", "request": { "FileIn": { "ticket_id": "box/tickets/7", "source": "tickets/p1" } } }
+{ "capability": "tickets.v1", "request": { "LinkTicket": { "ticket_id": "box/tickets/9", "linked_id": "tickets/30" } } }
+{ "capability": "tickets.v1", "request": { "SetFixed": { "ticket_id": "tickets/30", "commit": "4250da7" } } }
+```
+
+As its clients poll it, at most every `LITON_TICKETS_INTERVAL_MS`, the
+subscriber tells each host's ticket triaged into one of its own what
+became of it, with a comment and a status, once each: In progress, being
+worked on, once its ticket is started; In review, fixed in its commit, once
+its ticket is Done with one; and Done, available now, once the host's
+manifest gives a `version` whose commit has the fix, as `git merge-base
+--is-ancestor` says in `LITON_SOURCE` (default the daemon's working
+directory), the checkout of what the host runs. A ticket Done without a
+commit, or Canceled, tells the host so at once. Comments go both ways as
+before. A Board pane scoped to `*/Feedback`, as liton's Customer feedback
+preset is, shows every host's project of that name, its list by host.
+
 The mock provider offers it with scripted tickets of two sources, one
 shaped as GitHub's issues and one as a Linear team's, and keeps the changes
 calls make; its LIT-12 suggests the branch the mock's fix-auth session works

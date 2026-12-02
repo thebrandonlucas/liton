@@ -1,4 +1,4 @@
-// node e2e/shared-tickets.mjs, after `zig build daemon cli`: a box from the
+// node e2e/shared-tickets.mjs CDP, after `zig build ui daemon cli`: a box from the
 // Kai box example shares its Feedback project with another liton
 // (docs/protocol.md, Federation). The owning daemon requires pairing and
 // gives its role `vendor`, limited to Feedback, to an agent person, whose
@@ -10,7 +10,11 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+// CDP is roc-signals's DevTools client, which `zig build e2e` passes, to
+// drive the subscriber's UI; CHROME names the browser.
+const { launch } = await import(pathToFileURL(process.argv[2]).href);
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const freePort = () =>
@@ -103,7 +107,7 @@ try {
     assert.deepEqual(audit.filter((a) => a.action === "tickets.refused").map((a) => a.subject), [rent.id, rent.id, office.id, "Ours"]);
   });
 
-  start({ LITON_PORT: String(homePort), LITON_DB: path.join(scratch, "home.db"), LITON_PROVIDERS: `box=http://127.0.0.1:${boxPort}`, LITON_PROVIDER_TOKENS: `box=${token}`, LITON_PROVIDERS_INTERVAL_MS: "300", LITON_TICKETS_INTERVAL_MS: String(ticketsInterval) });
+  start({ LITON_PORT: String(homePort), LITON_DB: path.join(scratch, "home.db"), LITON_PROVIDERS: `box=http://127.0.0.1:${boxPort}`, LITON_PROVIDER_TOKENS: `box=${token}`, LITON_PROVIDERS_INTERVAL_MS: "300", LITON_TICKETS_INTERVAL_MS: String(ticketsInterval), LITON_UI: path.join(repo, "zig-out/www") });
   const home = client(homePort);
   const shown = (listing) => listing.tickets.map((t) => t.key);
   await step("the subscriber shows the shared project and its tickets under the box's name", async () => {
@@ -145,14 +149,75 @@ try {
     assert.equal((await home.call("tickets.v1", { SetStatus: { ticket_id: `box/${rent.id}`, status_id: "done" } })).Err.code, "Refused");
     assert.equal((await owner.call("tickets.v1", { GetTicket: { ticket_id: rent.id } })).Ok.Ticket.summary.status.id, "todo");
   });
+  // Real commits of this checkout, which the subscriber's git, in its
+  // working directory, tells apart: the fix, a commit before it and the
+  // checkout's own, which has it.
+  const commit = (ref) => new Promise((resolve) => execFile("git", ["-C", repo, "rev-parse", ref], (_, stdout) => resolve(stdout.trim())));
+  const [before, fix, after] = [await commit("HEAD~2"), await commit("HEAD~1"), await commit("HEAD")];
+  const runs = (commit) => fs.writeFileSync(path.join(scratch, "www/version.json"), JSON.stringify({ version: "0.3.0", commit }));
+  let triaged, browser, page, picked, opened;
+  const onBox = async (id) => (await owner.call("tickets.v1", { GetTicket: { ticket_id: id } })).Ok.Ticket;
+  // The subscriber tells the box as its clients poll it, as this does.
+  const told = (id, status, said) => until(`${status} on the box, saying "${said}"`, async () => { await home.topic("tickets.v1", "triage"); const t = await onBox(id); return t.summary.status.id === status && t.comments.some((c) => c.body.includes(said)); }, ticketsInterval * 4);
+  await step("File in turns a box's ticket into one of the subscriber's own, which tells it", async () => {
+    runs(before);
+    const lit = (await home.call("tickets.v1", { CreateProject: { name: "liton", prefix: "LIT" } })).Ok.Created;
+    // Through the subscriber's UI: its Board, the box's ticket, File in.
+    browser = await launch({ executablePath: process.env.CHROME || "chromium", args: ["--window-size=1280,800"] });
+    page = await browser.newPage();
+    await page.goto(`http://127.0.0.1:${homePort}/`);
+    const shows = (selector, text) => page.evaluate((selector, text) => [...document.querySelectorAll(selector)].some((e) => e.textContent.includes(text)), selector, text);
+    const clicked = async (selector, text) => {
+      await until(`${selector} "${text}"`, () => shows(selector, text).then((found) => !!found));
+      await (await page.evaluateHandle((selector, text) => [...document.querySelectorAll(selector)].find((e) => e.textContent.includes(text)), selector, text)).click();
+    };
+    picked = async (label, value) => {
+      await until(`a ${label} drop-down`, () => page.evaluate((label) => !!document.querySelector(`select[aria-label="${label}"]`), label));
+      await page.evaluate((label, value) => { const select = document.querySelector(`select[aria-label="${label}"]`); select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); }, label, value);
+    };
+    opened = clicked;
+    await clicked(".settings-toggle", "");
+    await clicked('section[aria-label="Settings"] button', "Board preset");
+    await clicked('section[aria-label="Settings"] .settings-close', "Back");
+    await clicked("button", "box/FB-1");
+    await picked("File in", lit.id);
+    await until("Filed as LIT-1 shown", () => shows('[data-testid="ticket-triaged"]', "Filed as LIT-1").then((found) => !!found));
+    triaged = (await home.call("tickets.v1", { ListTickets: { sources: [lit.id], kinds: [], assignee: "Anyone", label: "", text: "" } })).Ok.Listed.tickets[0];
+    assert.equal(triaged.key, "LIT-1");
+    const mine = (await home.call("tickets.v1", { GetTicket: { ticket_id: triaged.id } })).Ok.Ticket;
+    assert.equal(mine.summary.title, "Search is slow on big boards");
+    assert.ok(mine.body.includes("Reported as box/FB-1"), mine.body);
+    assert.deepEqual(await home.call("tickets.v1", { LinkTicket: { ticket_id: fresh.id, linked_id: triaged.id } }), { Ok: "Accepted" });
+    const triage = (await home.topic("tickets.v1", "triage")).events[0].Triage;
+    assert.deepEqual(triage.links, [{ ticket_id: `box/${slow.id}`, linked_id: triaged.id }, { ticket_id: fresh.id, linked_id: triaged.id }].sort((a, b) => a.ticket_id.localeCompare(b.ticket_id)));
+  });
+  await step("the box's ticket shows it being worked on, then fixed in its commit, then Done once the box runs a liton with it", async () => {
+    await home.call("tickets.v1", { SetStatus: { ticket_id: triaged.id, status_id: "in_progress" } });
+    await told(slow.id, "in_progress", "Being worked on, as LIT-1.");
+    assert.equal((await home.call("tickets.v1", { SetFixed: { ticket_id: triaged.id, commit: "HEAD" } })).Err.code, "BadRequest");
+    // Through the UI: the ticket of its own, Fixed in.
+    // Back from the ticket opened in place of the list.
+    await page.keyboard.press("Escape");
+    await opened("button", "LIT-1");
+    await until("a Fixed in field", () => page.evaluate(() => !!document.querySelector('input[aria-label="Fixed in commit"]')));
+    await (await page.$('input[aria-label="Fixed in commit"]')).type(fix);
+    await page.keyboard.press("Enter");
+    await until("the fix kept", async () => (await home.topic("tickets.v1", "triage")).events[0].Triage.fixed.some((f) => f.commit === fix));
+    await home.call("tickets.v1", { SetStatus: { ticket_id: triaged.id, status_id: "done" } });
+    await told(slow.id, "in_review", `Fixed in ${fix}`);
+    runs(after);
+    await told(slow.id, "done", "Available now");
+    await told(fresh.id.replace(/^box\//, ""), "done", "Available now");
+  });
   await step("removing the person the token belongs to cuts the subscriber off", async () => {
     assert.deepEqual(await owner.call("people.v1", { Remove: { person: person.id } }), { Ok: "Accepted" });
     assert.notEqual((await home.call("tickets.v1", { Comment: { ticket_id: fresh.id, body: "Still here?" } })).Ok, "Accepted");
-    await until("the box's tickets gone", async () => !(await home.topic("tickets.v1", "list")).events[0].Tickets.tickets.length, ticketsInterval * 3);
+    await until("the box's tickets gone", async () => !(await home.topic("tickets.v1", "list")).events[0].Tickets.tickets.some((t) => t.id.startsWith("box/")), ticketsInterval * 3);
     const box = (await home.call("hosts.v1", "ListHosts")).Ok.Hosts.find((h) => h.name === "box");
     assert.ok(box.status.Error, JSON.stringify(box.status));
   });
-  console.log("PASS a box shares one ticket project with another liton");
+  await browser.close();
+  console.log("PASS a box shares one ticket project with another liton, which files its tickets in its own and tells the box how they go");
   process.exit(0);
 } catch (error) {
   fail(error);
