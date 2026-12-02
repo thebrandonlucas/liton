@@ -5312,9 +5312,27 @@ Liton := [].{
 							[
 								Engine.switch(
 									row.field(|block| block.kind),
-									[Paragraph, Heading, Code, List, Rule],
+									[Paragraph, Heading, Code, List, Rule, Table],
 									|kind|
 										match kind {
+											Table =>
+												Html.div(
+													"md-table",
+													[
+														Engine.element(
+															"table",
+															[],
+															[
+																Engine.element("thead", [], [Engine.element("tr", [], [Liton.cells("th", "columnheader", row.field(|block| block.table.head))])]),
+																Engine.element(
+																	"tbody",
+																	[],
+																	[Engine.each(row.field(|block| block.table.rows.map_with_index(|row_cells, index| { index: index.to_str(), row_cells })), |keyed| keyed.index, |table_row| Engine.element("tr", [], [Liton.cells("td", "cell", table_row.field(|keyed| keyed.row_cells))]))],
+																),
+															],
+														),
+													],
+												)
 											Paragraph => Engine.element("p", attrs("md-p"), [Liton.spans(row.field(|block| block.spans))])
 											Heading => Engine.element("p", attrs("md-h").concat([Engine.attr("role", "heading"), Engine.attr_s("aria-level", row.field(|block| block.level.to_str()))]), [Liton.spans(row.field(|block| block.spans))])
 											Rule => Engine.element("hr", attrs("md-rule"), [])
@@ -5338,6 +5356,16 @@ Liton := [].{
 					},
 				),
 			],
+		)
+
+	## A table row's cells, `tag` elements of `role`, each aligned as its
+	## column is.
+	cells : Engine.Tag, Str, Signal(ctx, List(Markdown.Cell)) -> Elem(ctx)
+	cells = |tag, role, listed|
+		Engine.each(
+			listed.map(|shown| shown.map_with_index(|cell, index| { index: index.to_str(), cell })),
+			|keyed| keyed.index,
+			|cell| Engine.element(tag, [Engine.attr("role", role), Engine.class_s(cell.field(|keyed| if (keyed.cell.align.is_empty()) "md-cell" else "md-cell align-${keyed.cell.align}"))], [Liton.spans(cell.field(|keyed| keyed.cell.spans))]),
 		)
 
 	## Inline Markdown: text, set as its class says, links, which open in a
