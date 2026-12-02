@@ -1638,6 +1638,7 @@ polled_topics! = |context0, request| {
 			remotes_cycle!(context)?
 			room_agents_cycle!(context)?
 			ticket_flow_cycle!(context)?
+			triage_cycle!(context)?
 			var $updates = []
 			for wanted in topics {
 				if !allows(context.access, wanted.capability) {
@@ -1839,6 +1840,7 @@ update! = |context, wanted, subject| {
 				Err(_) => Ok(Protocol.failed(wanted, { code: NotFound, message: "no ticket ${ticket_id}" }))
 			}
 		TicketLinks => Ok(Protocol.snapshot(wanted, Links(ticket_links!(context)?)))
+		TicketTriage => Ok(Protocol.snapshot(wanted, Triage(triage!(context.db)?)))
 		ScheduleList => Ok(Protocol.snapshot(wanted, Schedules(schedules!(context)?.map(|kept| kept.schedule).concat(paseo_schedules!(context)?))))
 		ScheduleRuns(schedule_id) =>
 			match schedules!(context)?.find_first(|kept| kept.schedule.id == schedule_id) {
@@ -2368,6 +2370,76 @@ ticket_links! = |context| {
 	Ok(if (scoped_projects(context.access).is_empty()) links else links.keep_if(|link| tickets.any(|ticket| ticket.id == link.ticket_id)))
 }
 
+## The hosts' tickets triaged into the daemon's own, and the commits its
+## own were fixed in.
+triage! : Sqlite.Db => Try(Tickets.Triage, _)
+triage! = |db| {
+	links : List({ ticket_id : Str, linked_seq : I64 })
+	links = Sqlite.query_many!({ db, query: "SELECT ticket_id, linked_seq FROM ticket_triage ORDER BY ticket_id;", params: {}, limits: Sqlite.default_query_limits })?
+	fixed : List({ seq : I64, fixed_in : Str })
+	fixed = Sqlite.query_many!({ db, query: "SELECT seq, fixed_in FROM tickets WHERE fixed_in != '' ORDER BY seq;", params: {}, limits: Sqlite.default_query_limits })?
+	Ok({ links: links.map(|row| { ticket_id: row.ticket_id, linked_id: TicketStore.id_of(row.linked_seq) }), fixed: fixed.map(|row| { ticket_id: TicketStore.id_of(row.seq), commit: row.fixed_in }) })
+}
+
+## Tells each host's ticket triaged into one of the daemon's own how its
+## work goes (`TicketStore.progress`), at most every
+## LITON_TICKETS_INTERVAL_MS: a comment and a status, forwarded to the host,
+## noted as told once the host took both. Whether a host runs a liton with a
+## fix, the daemon asks git, in LITON_SOURCE (default its working
+## directory), of the commit the host's manifest gives.
+triage_cycle! : Context => Try({}, _)
+triage_cycle! = |asking| {
+	context = { ..asking, access: Operator }
+	db = context.db
+	rows : List({ ticket_id : Str, told : Str, number : I64, prefix : Str, status : Str, fixed_in : Str })
+	rows = Sqlite.query_many!({ db, query: "SELECT ticket_triage.ticket_id AS ticket_id, ticket_triage.told AS told, tickets.number AS number, ticket_projects.prefix AS prefix, tickets.status AS status, tickets.fixed_in AS fixed_in FROM ticket_triage JOIN tickets ON tickets.seq = ticket_triage.linked_seq JOIN ticket_projects ON ticket_projects.id = tickets.project_id WHERE ticket_triage.told != 'available';", params: {}, limits: Sqlite.default_query_limits })?
+	if rows.is_empty() or recently_checked!(db, "triage", context.tickets_interval_ms)? {
+		return Ok({})
+	}
+	for row in rows {
+		match Remote.owner(context.remotes, row.ticket_id) {
+			Err(_) => {}
+			Ok(endpoint) => {
+				# The host is asked which liton it runs only while a fix waits on it.
+				host_has_fix = row.status == "done" and row.fixed_in != "" and has_commit!(remote_version!(db, endpoint), row.fixed_in)
+				match TicketStore.progress({ told: row.told, linked_key: "${row.prefix}-${row.number.to_str()}", status: row.status, fixed_in: row.fixed_in, host_has_fix }) {
+					Err(Stays) => {}
+					Ok(next) => {
+						commented = forwarded_tickets!(db, endpoint, Err(Missing), Comment({ ticket_id: row.ticket_id, body: next.comment }))?
+						moved = forwarded_tickets!(db, endpoint, Err(Missing), SetStatus({ ticket_id: row.ticket_id, status_id: next.status }))?
+						if (commented, moved) == (Ok(Accepted), Ok(Accepted)) {
+							Sqlite.execute!({ db, query: "UPDATE ticket_triage SET told = :told WHERE ticket_id = :ticket_id;", params: { ticket_id: row.ticket_id, told: next.told } })?
+						}
+					}
+				}
+			}
+		}
+	}
+	Ok({})
+}
+
+## The commit the liton host `endpoint` runs, as its manifest tells now,
+## "" if it tells none or can't be asked.
+remote_version! : Sqlite.Db, Remote.Endpoint => Str
+remote_version! = |db, endpoint| {
+	told : Try({ version : Manifest.Version }, _)
+	told = Json.parse(remote_asked!(db, endpoint, GET, "manifest", "") ?? "")
+	told.map_ok(|{ version }| version.commit) ?? ""
+}
+
+## Whether the commit `running` has `fix`, as git says in LITON_SOURCE: no
+## when it can't say, as when either is unknown there.
+has_commit! : Str, Str => Bool
+has_commit! = |running, fix|
+	if running == "" or !TicketStore.is_commit(fix) {
+		Bool.False
+	} else {
+		match Cmd.new_str("git").args_str(["-C", env_or!("LITON_SOURCE", "."), "merge-base", "--is-ancestor", fix, running]).exec_exit_code!() {
+			Ok(0) => Bool.True
+			_ => Bool.False
+		}
+	}
+
 ## How often, at most, the daemon moves its tickets on (`ticket_flow_cycle!`).
 ticket_flow_interval_ms : I64
 ticket_flow_interval_ms = 30_000
@@ -2551,6 +2623,52 @@ tickets_call! = |context, provider, asked| {
 					Sqlite.execute!({ db, query: "INSERT INTO ticket_images (id, project_id, name, mime_type, data, created_by, created_at) VALUES (:id, :project_id, :name, :mime_type, :data, :created_by, :now);", params: { id: random.id, project_id: TicketStore.project_of(source) ?? "", name, mime_type, data: Sqlite.Blob.from_bytes(bytes), created_by: context.person, now } })?
 					Ok(Ok(Attached({ url: "${TicketStore.image_route}${random.id}" })))
 				}
+			}
+		FileIn({ ticket_id, source }) =>
+			match (Remote.owner(context.remotes, ticket_id), tickets.find_first(|shown| shown.summary.id == ticket_id)) {
+				(_, Err(_)) => Ok(no_ticket(ticket_id))
+				(Err(_), _) => refused("${ticket_id} is not a host's ticket")
+				(Ok(endpoint), Ok(shown)) => {
+					# The listing holds no description: the host gives it.
+					body =
+						match forwarded_tickets!(db, endpoint, Err(Missing), GetTicket({ ticket_id: ticket_id }))? {
+							Ok(Ticket(full)) => full.body.trim()
+							_ => ""
+						}
+					reported = "Reported as ${shown.summary.key}."
+					made = tickets_call!(context, Err(Missing), CreateTicket({ source, title: shown.summary.title, body: Str.join_with([body, reported].drop_if(Str.is_empty), "\n\n"), labels: [] }))?
+					match made {
+						Ok(Created({ id, .. })) => {
+							Sqlite.execute!({ db, query: "INSERT INTO ticket_triage (ticket_id, linked_seq) VALUES (:ticket_id, :seq) ON CONFLICT (ticket_id) DO UPDATE SET linked_seq = excluded.linked_seq, told = '';", params: { ticket_id, seq: TicketStore.seq_of(id) ?? 0.I64 } })?
+							Ok(made)
+						}
+						_ => Ok(made)
+					}
+				}
+			}
+		LinkTicket({ ticket_id, linked_id }) =>
+			match (Remote.owner(context.remotes, ticket_id), TicketStore.seq_of(linked_id)) {
+				(Err(_), _) => refused("${ticket_id} is not a host's ticket")
+				(Ok(_), _) if linked_id == "" => {
+					Sqlite.execute!({ db, query: "DELETE FROM ticket_triage WHERE ticket_id = :ticket_id;", params: { ticket_id } })?
+					Ok(Ok(Accepted))
+				}
+				(Ok(_), Ok(seq)) if tickets.any(|shown| shown.summary.id == ticket_id) and tickets.any(|shown| shown.summary.id == linked_id) => {
+					Sqlite.execute!({ db, query: "INSERT INTO ticket_triage (ticket_id, linked_seq) VALUES (:ticket_id, :seq) ON CONFLICT (ticket_id) DO UPDATE SET linked_seq = excluded.linked_seq, told = '';", params: { ticket_id, seq } })?
+					Ok(Ok(Accepted))
+				}
+				_ => Ok(no_ticket(if (tickets.any(|shown| shown.summary.id == ticket_id)) linked_id else ticket_id))
+			}
+		SetFixed({ ticket_id, commit }) =>
+			match TicketStore.seq_of(ticket_id) {
+				Ok(seq) if tickets.any(|shown| shown.summary.id == ticket_id) =>
+					if commit.trim() == "" or TicketStore.is_commit(commit.trim()) {
+						Sqlite.execute!({ db, query: "UPDATE tickets SET fixed_in = :commit, updated_at = :now WHERE seq = :seq;", params: { seq, commit: commit.trim(), now } })?
+						Ok(Ok(Accepted))
+					} else {
+						refused("a commit is 7 to 40 hex digits, in lowercase, as 4250da7")
+					}
+				_ => Ok(no_ticket(ticket_id))
 			}
 		CreateTicket({ source, title, body, labels }) => {
 			projects = ticket_projects!(db)?
@@ -3269,6 +3387,7 @@ create_tables! = |db| {
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS mock_tickets (id TEXT PRIMARY KEY, value TEXT NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS mock_schedules (id TEXT PRIMARY KEY, position INTEGER NOT NULL, value TEXT NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_links (session_id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL);", params: {} })?
+	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_triage (ticket_id TEXT PRIMARY KEY, linked_seq INTEGER NOT NULL, told TEXT NOT NULL DEFAULT '');", params: {} })?
 	# The workspaces.v1 project each remote's ticket source is worked in here.
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS remote_ticket_repos (source TEXT PRIMARY KEY, repo TEXT NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS ticket_projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);", params: {} })?
@@ -3329,9 +3448,10 @@ create_tables! = |db| {
 	# codes and invites kept before people came are the owner's
 	# (`owner_made!`), and their devices' sessions don't expire. Ticket
 	# projects made before repos came name none, and tickets whose status was
-	# set before who set it was kept, by no one, at 0; remote topics kept before
+	# set before who set it was kept, by no one, at 0, and before fixes were
+	# kept, fixed in no commit; remote topics kept before
 	# their answers were timed are due.
-	added = [("sessions", "provider", "TEXT NOT NULL DEFAULT 'mock'"), ("sessions", "directory", "TEXT NOT NULL DEFAULT ''"), ("sessions", "workspace_id", "TEXT NOT NULL DEFAULT ''"), ("sessions", "listed", "TEXT NOT NULL DEFAULT ''"), ("sessions", "archived", "INTEGER NOT NULL DEFAULT 0"), ("sessions", "model", "TEXT NOT NULL DEFAULT ''"), ("sessions", "mode", "TEXT NOT NULL DEFAULT ''"), ("sessions", "thinking", "TEXT NOT NULL DEFAULT ''"), ("devices", "person_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "passkey_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "expires_at", "INTEGER NOT NULL DEFAULT 0"), ("pairing_codes", "person_id", "TEXT NOT NULL DEFAULT ''"), ("invites", "agent", "INTEGER NOT NULL DEFAULT 0"), ("invites", "person_id", "TEXT NOT NULL DEFAULT ''"), ("ticket_projects", "repo", "TEXT NOT NULL DEFAULT ''"), ("tickets", "status_by", "TEXT NOT NULL DEFAULT ''"), ("tickets", "status_at", "INTEGER NOT NULL DEFAULT 0"), ("remote_topics", "answered_at", "INTEGER NOT NULL DEFAULT 0")]
+	added = [("sessions", "provider", "TEXT NOT NULL DEFAULT 'mock'"), ("sessions", "directory", "TEXT NOT NULL DEFAULT ''"), ("sessions", "workspace_id", "TEXT NOT NULL DEFAULT ''"), ("sessions", "listed", "TEXT NOT NULL DEFAULT ''"), ("sessions", "archived", "INTEGER NOT NULL DEFAULT 0"), ("sessions", "model", "TEXT NOT NULL DEFAULT ''"), ("sessions", "mode", "TEXT NOT NULL DEFAULT ''"), ("sessions", "thinking", "TEXT NOT NULL DEFAULT ''"), ("devices", "person_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "passkey_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "expires_at", "INTEGER NOT NULL DEFAULT 0"), ("pairing_codes", "person_id", "TEXT NOT NULL DEFAULT ''"), ("invites", "agent", "INTEGER NOT NULL DEFAULT 0"), ("invites", "person_id", "TEXT NOT NULL DEFAULT ''"), ("ticket_projects", "repo", "TEXT NOT NULL DEFAULT ''"), ("tickets", "status_by", "TEXT NOT NULL DEFAULT ''"), ("tickets", "status_at", "INTEGER NOT NULL DEFAULT 0"), ("tickets", "fixed_in", "TEXT NOT NULL DEFAULT ''"), ("remote_topics", "answered_at", "INTEGER NOT NULL DEFAULT 0")]
 	for (table, column, definition) in added {
 		existing : List({ name : Str })
 		existing = Sqlite.query_many!({ db, query: "SELECT name FROM pragma_table_info(:table) WHERE name = :column;", params: { table, column }, limits: Sqlite.default_query_limits })?
