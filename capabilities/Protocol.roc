@@ -60,8 +60,9 @@ Protocol := [].{
 	## What `POST /liton/v1/poll` answers: an update of each topic asked, and
 	## for a cached poll, whether the daemon has providers to `refresh`; and
 	## the devices signed in as the person asking since the device asking,
-	## within a day, for them to see.
-	Polled : { topics : List(Update), refresh : Try(Bool, [Missing]), sign_ins : Try(List(SignIn), [Missing]) }
+	## within a day, for them to see; and the version of liton the daemon
+	## serves now, so a client running another sees it.
+	Polled : { topics : List(Update), refresh : Try(Bool, [Missing]), sign_ins : Try(List(SignIn), [Missing]), version : Try(Manifest.Version, [Missing]) }
 
 	## A device signed in: its id, its name, and when, as
 	## 2026-01-01T09:00:00.000Z.
@@ -388,7 +389,7 @@ expect {
 
 expect {
 	polled : Protocol.Polled
-	polled = { topics: [Protocol.appended({ capability: "chat.v1", topic: "timeline/s1", after: "" }, [{ sequence: 1, event: StatusChanged(Running) }]), Protocol.failed({ capability: "chat.v2", topic: "sessions", after: "" }, { code: Unsupported, message: "the daemon offers no chat.v2" })], refresh: Err(Missing), sign_ins: Err(Missing) }
+	polled = { topics: [Protocol.appended({ capability: "chat.v1", topic: "timeline/s1", after: "" }, [{ sequence: 1, event: StatusChanged(Running) }]), Protocol.failed({ capability: "chat.v2", topic: "sessions", after: "" }, { code: Unsupported, message: "the daemon offers no chat.v2" })], refresh: Err(Missing), sign_ins: Err(Missing), version: Err(Missing) }
 	Json.to_str(polled) == "{\"topics\":[{\"capability\":\"chat.v1\",\"cursor\":\"1\",\"events\":[{\"Entry\":{\"event\":{\"StatusChanged\":\"Running\"},\"sequence\":1}}],\"topic\":\"timeline/s1\"},{\"capability\":\"chat.v2\",\"cursor\":\"\",\"error\":{\"code\":\"Unsupported\",\"message\":\"the daemon offers no chat.v2\"},\"events\":[],\"topic\":\"sessions\"}]}"
 }
 # A cached poll says so, and its answer which topics are refreshing; a poll that doesn't is as before.
@@ -398,7 +399,7 @@ expect {
 	plain : Try(Protocol.Poll, _)
 	plain = Json.parse("{\"topics\":[]}")
 	polled : Protocol.Polled
-	polled = { topics: [{ ..Protocol.appended({ capability: "chat.v1", topic: "timeline/s1", after: "" }, []), refreshing: Ok(Bool.True) }], refresh: Ok(Bool.True), sign_ins: Err(Missing) }
+	polled = { topics: [{ ..Protocol.appended({ capability: "chat.v1", topic: "timeline/s1", after: "" }, []), refreshing: Ok(Bool.True) }], refresh: Ok(Bool.True), sign_ins: Err(Missing), version: Err(Missing) }
 	cached.map_ok(|poll| poll.cached) == Ok(Ok(Bool.True)) and plain.map_ok(|poll| poll.cached) == Ok(Err(Missing)) and Json.to_str(polled) == "{\"refresh\":true,\"topics\":[{\"capability\":\"chat.v1\",\"cursor\":\"\",\"events\":[],\"refreshing\":true,\"topic\":\"timeline/s1\"}]}"
 }
 

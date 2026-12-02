@@ -21,6 +21,10 @@ Manifest := [].{
 	## the providers alone.
 	Offered : { protocol : U32, daemon : { id : Str, name : Str }, providers : List(Provider), transformers : List(Transformer), topics : List(Topics) }
 
+	## liton's version, as build.zig.zon gives it, and the commit it is built
+	## from, "" for one not built from a git checkout.
+	Version : { version : Str, commit : Str }
+
 	## The version of the daemon's wire protocol these types describe.
 	protocol : U32
 	protocol = 1
