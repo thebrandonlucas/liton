@@ -1205,6 +1205,15 @@ button.scope[aria-pressed="true"] { background: var(--selected); }
 .md-code-bar .copy:hover { color: var(--text); border-color: var(--edge); }
 .entry .md-code pre { margin: 0; padding: 8px 10px; overflow-x: auto; white-space: pre; word-break: normal; font: 12px/1.5 var(--font-mono); tab-size: 2; }
 .md-code .line { display: block; min-height: 1.5em; }
+.md-table { overflow-x: auto; overscroll-behavior-x: contain; border: 1px solid var(--edge); border-radius: var(--small-radius); }
+.md-table table { border-collapse: collapse; min-width: 100%; }
+.md-cell { padding: .3em .7em; text-align: left; vertical-align: top; overflow-wrap: break-word; border-bottom: 1px solid var(--edge); }
+td.md-cell { min-width: 7em; }
+.md-cell + .md-cell { border-left: 1px solid var(--edge); }
+th.md-cell { font-weight: 650; white-space: nowrap; background: color-mix(in srgb, var(--text) 4%, transparent); }
+tbody tr:last-child > .md-cell { border-bottom: 0; }
+.md-cell.align-center { text-align: center; }
+.md-cell.align-right { text-align: right; font-variant-numeric: tabular-nums; }
 .tok-keyword { color: var(--accent); }
 .tok-string { color: var(--ok); }
 .tok-comment { color: var(--muted); font-style: italic; }

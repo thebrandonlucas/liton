@@ -4,7 +4,7 @@
 ##
 ## Blocks: ATX headings, paragraphs, block quotes, fenced and indented code,
 ## bullet and ordered lists (nested by indentation), thematic breaks and
-## tables, as their source. Inline: code spans, emphasis, strong emphasis,
+## tables (GFM's). Inline: code spans, emphasis, strong emphasis,
 ## strikethrough, links (http, https and mailto only; images the daemon
 ## keeps show, any other as a link to it), autolinks (`<url>` and bare
 ## `https://` links), backslash escapes, a few entities and hard line
@@ -25,17 +25,22 @@ Markdown := [].{
 	## A list item: how deep it is nested, its bullet or number, its text.
 	Item : { depth : U64, marker : Str, spans : List(Markdown.Span) }
 
+	## A table's cell: its text and how its column aligns, `left`, `center`,
+	## `right` or "".
+	Cell : { spans : List(Markdown.Span), align : Str }
+
 	## `level` is a heading's. `code` is a code block's, highlighted line by
-	## line.
+	## line. `table` is a table's header row and its other rows.
 	Block : {
 		key : Str,
-		kind : [Paragraph, Heading, Code, List, Rule],
+		kind : [Paragraph, Heading, Code, List, Rule, Table],
 		level : U64,
 		indent : U64,
 		quote : U64,
 		spans : List(Markdown.Span),
 		items : List(Markdown.Item),
 		code : { language : Str, text : Str, lines : List(List(Highlight.Token)) },
+		table : { head : List(Markdown.Cell), rows : List(List(Markdown.Cell)) },
 	}
 
 	## The blocks of the Markdown `source`, each keyed by its place.
@@ -47,7 +52,8 @@ Markdown := [].{
 	mentions : List(Markdown.Block), List({ name : Str, class : Str }) -> List(Markdown.Block)
 	mentions = |parsed, names| {
 		marked = |spans| spans.join_map(|span| if (span.class.contains("code") or !span.href.is_empty()) [span] else mentioned(span, names))
-		parsed.map(|block| { ..block, spans: marked(block.spans), items: block.items.map(|item| { ..item, spans: marked(item.spans) }) })
+		cells = |row| row.map(|cell| { ..cell, spans: marked(cell.spans) })
+		parsed.map(|block| { ..block, spans: marked(block.spans), items: block.items.map(|item| { ..item, spans: marked(item.spans) }), table: { head: cells(block.table.head), rows: block.table.rows.map(cells) } })
 	}
 
 	## Whether an image at `url` shows as itself: one a ticket keeps in the
@@ -81,8 +87,8 @@ mentioned = |span, names| {
 	}
 }
 
-block_of : [Paragraph, Heading, Code, List, Rule], U64, U64 -> Markdown.Block
-block_of = |kind, indent, quote| { key: "", kind, level: 0, indent, quote, spans: [], items: [], code: { language: "", text: "", lines: [] } }
+block_of : [Paragraph, Heading, Code, List, Rule, Table], U64, U64 -> Markdown.Block
+block_of = |kind, indent, quote| { key: "", kind, level: 0, indent, quote, spans: [], items: [], code: { language: "", text: "", lines: [] }, table: { head: [], rows: [] } }
 
 parse : List(Str), U64, U64 -> List(Markdown.Block)
 parse = |lines, indent, quote| {
@@ -377,9 +383,6 @@ list_item = |lines, i, marker| {
 
 # ---- Tables
 
-## A table shows as its source, in a code block: drawn as a table, its
-## cells nest a level deeper than roc-signals 0.5.0 draws cheaply (about
-## 780 KB more of the UI's download).
 is_table_start : List(Str), U64 -> Bool
 is_table_start = |lines, i| {
 	head = lines.get(i) ?? ""
@@ -417,10 +420,18 @@ cells_of = |line| {
 	$cells.append(Str.from_utf8_lossy($cell).trim())
 }
 
+## A table's header and delimiter rows and the rows after them up to a line
+## that starts another block or has no `|`. Each row has the header's
+## cells, aligned as the delimiter's `:`s say.
 table : List(Str), U64, U64, U64 -> Found
 table = |lines, i, indent, quote| {
-	rows = lines.drop_first(i).find_first_index(|line| is_blank(line) or !line.contains("|")) ?? (lines.len() - i)
-	{ blocks: [code_block(lines.sublist({ start: i, len: rows }).map(Str.trim), "", indent, quote)], next: i + rows }
+	aligns = cells_of(lines.get(i + 1) ?? "").map(|cell| if (cell.starts_with(":") and cell.ends_with(":")) "center" else if (cell.ends_with(":")) "right" else if (cell.starts_with(":")) "left" else "")
+	row = |line| {
+		cells = cells_of(line)
+		aligns.map_with_index(|align, index| { spans: inline(cells.get(index) ?? ""), align })
+	}
+	rows = lines.drop_first(i + 2).find_first_index(|line| interrupts(line) or !line.contains("|")) ?? (lines.len() - i - 2)
+	{ blocks: [{ ..block_of(Table, indent, quote), table: { head: row(lines.get(i) ?? ""), rows: lines.sublist({ start: i + 2, len: rows }).map(row) } }], next: i + 2 + rows }
 }
 
 paragraph : List(Str), U64, U64, U64 -> Found
@@ -714,7 +725,8 @@ expect inline("[Roc](https://www.roc-lang.org) [x](javascript:alert(1)) see http
 expect Markdown.blocks("- a\n- b\n  1. c").map(|block| block.items.map(|item| (item.depth, item.marker))) == [[(0, "•"), (0, "•"), (1, "1.")]]
 expect Markdown.blocks("> **hi**\n\n```sh\nnix run\n```").map(|block| (block.kind, block.quote, block.code.text)) == [(Paragraph, 1, ""), (Code, 0, "nix run")]
 expect Markdown.blocks("1. Run:\n   ```\n   x\n   ```\n2. Done").map(|block| (block.kind, block.indent)) == [(List, 0), (Code, 1), (List, 0)]
-expect Markdown.blocks("| a | b |\n|---|:-:|\n| 1 | `x|y` |\nafter").map(|block| (block.kind, block.code.text)) == [(Code, "| a | b |\n|---|:-:|\n| 1 | `x|y` |"), (Paragraph, "")]
+expect Markdown.blocks("| a | b |\n|---|:-:|\n| 1 | `x|y` \\| z |\nafter").map(|block| (block.kind, block.table.head.map(|cell| cell.align), block.table.rows.map(|row| row.map(|cell| cell.spans)))) == [(Table, ["", "center"], [[[{ text: "1", class: "", href: "" }], [{ text: "x|y", class: "code", href: "" }, { text: " | z", class: "", href: "" }]]]), (Paragraph, [], [])]
+expect Markdown.blocks("| a | b |\n|--:|---|\n| 1 |\n| 2 | 3 | 4 |").map(|block| block.table.rows.map(|row| row.map(|cell| (cell.align, cell.spans.map(|span| span.text))))) == [[[("right", ["1"]), ("", [])], [("right", ["2"]), ("", ["3"])]]]
 expect Markdown.blocks("## Plan ##").map(|block| (block.kind, block.level, block.spans)) == [(Heading, 2, [{ text: "Plan", class: "", href: "" }])]
 expect Markdown.blocks("```\na\n\nb\n```").map(|block| block.code.text) == ["a\n\nb"]
 expect inline("![shot](/liton/v1/tickets/images/ab12) ![x](https://example.org/x.png)") == [{ text: "shot", class: "image", href: "/liton/v1/tickets/images/ab12" }, { text: " ", class: "", href: "" }, { text: "x", class: "", href: "https://example.org/x.png" }]
