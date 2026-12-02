@@ -1,8 +1,9 @@
-// node e2e/shared-tickets.mjs, after `zig build daemon cli`: a box shares one
-// ticket project with another liton (docs/protocol.md, Federation). The
-// owning daemon requires pairing and gives a role limited to its Feedback
-// project to an agent person, whose token the subscribing daemon polls it
-// with; each on a free port with a fresh database.
+// node e2e/shared-tickets.mjs, after `zig build daemon cli`: a box from the
+// Kai box example shares its Feedback project with another liton
+// (docs/protocol.md, Federation). The owning daemon requires pairing and
+// gives its role `vendor`, limited to Feedback, to an agent person, whose
+// token the subscribing daemon polls it with; each on a free port with a
+// fresh database.
 import { execFile, spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -61,9 +62,11 @@ const client = (port, token) => {
   };
 };
 
+// The box runs the Kai box example's setup, as `liton setup` evaluates it:
+// it starts with a Feedback project and the role `vendor` limited to it.
 fs.mkdirSync(path.join(scratch, "www"));
-const setup = { remotes: [], transformers: [], presets: [], default_preset: "", themes: [], default_theme: "", deck: [], roles: [{ name: "vendor", capabilities: ["tickets.v1"], presets: [], locked: true, projects: ["Feedback"] }], rooms: [] };
-fs.writeFileSync(path.join(scratch, "box.setup.json"), JSON.stringify(setup));
+await new Promise((resolve) => execFile(path.join(repo, "zig-out/bin/liton"), ["setup", path.join(repo, "examples/litonfile-kai-box/Litonfile.roc")], { cwd: scratch }, (error, _, stderr) => (error ? fail(`liton setup: ${stderr}`) : resolve())));
+fs.renameSync(path.join(scratch, "liton.setup.json"), path.join(scratch, "box.setup.json"));
 const boxDatabase = path.join(scratch, "box.db");
 start({ LITON_PORT: String(boxPort), LITON_DB: boxDatabase, LITON_SETUP: path.join(scratch, "box.setup.json"), LITON_AUTH: "required" });
 await until("the box", () => fetch(`http://127.0.0.1:${boxPort}/ui/`).then(() => true));
@@ -74,9 +77,15 @@ try {
   const { token: ownerToken } = await (await fetch(`http://127.0.0.1:${boxPort}/liton/v1/pair`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: paired, name: "Owner's CLI", token: true }) })).json();
   const owner = client(boxPort, ownerToken);
   const made = async (request) => (await owner.call("tickets.v1", request)).Ok.Created;
-  const feedback = await made({ CreateProject: { name: "Feedback", prefix: "FB" } });
+  check = "a box from the Kai box example starts with its Feedback project and deck";
+  const started = (await owner.topic("tickets.v1", "list")).events[0].Tickets.sources;
+  assert.deepEqual(started.map((s) => s.name), ["Feedback"], "the box starts with the setup's Feedback project");
+  const feedback = started[0];
   const office = await made({ CreateProject: { name: "Office", prefix: "OFF" } });
   const slow = await made({ CreateTicket: { source: feedback.id, title: "Search is slow", body: "", labels: [] } });
+  assert.equal(slow.key, "FB-1");
+  const manifest = await (await fetch(`http://127.0.0.1:${boxPort}/liton/v1/manifest`, { headers: { Authorization: `Bearer ${ownerToken}` } })).json();
+  assert.ok(manifest.setup.deck.includes("Feedback"), "the box offers a Feedback deck");
   const rent = await made({ CreateTicket: { source: office.id, title: "Pay the rent", body: "", labels: [] } });
   const invited = (await owner.call("people.v1", { Invite: { name: "Builders' liton", role: "vendor", rooms: [], agent: true } })).Ok.Invited;
   const { person, token } = await (await fetch(`http://127.0.0.1:${boxPort}/liton/v1/invite`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ secret: invited.secret, token: true }) })).json();

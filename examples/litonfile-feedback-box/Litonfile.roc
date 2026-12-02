@@ -1,6 +1,7 @@
 ## A team's box that keeps its own tickets and shares its Feedback project
 ## with whoever builds the software it runs (docs/protocol.md, Sharing a
-## project). Its decks are two Boards: Office, the team's own project, and
+## project). It starts with two projects, Office and Feedback, and its decks
+## are two Boards: Office, the team's own project, and
 ## Feedback, the one it shares. The builders' liton holds the role `vendor`,
 ## which keeps it to Feedback's tickets: an operator invites it with
 ## `liton invite --agent --role vendor "Builders' liton"`, and the builders
@@ -32,6 +33,7 @@ setup = {
 	presets: Default.setup.presets.concat([board_of("Office", "Office"), board_of("Feedback", "Feedback")]),
 	deck: [Default.developer.name, "Office", "Feedback"],
 	roles: [{ name: "vendor", capabilities: ["tickets.v1"], presets: [], locked: Bool.True, projects: ["Feedback"] }],
+	projects: [{ name: "Office", prefix: "" }, { name: "Feedback", prefix: "FB" }],
 }
 
 main! = |_arguments| Stdout.line!(Setup.to_json(setup))
