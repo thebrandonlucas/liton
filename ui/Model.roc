@@ -26,6 +26,7 @@ import HostDesk
 import LimitDesk
 import Markdown
 import PeopleDesk
+import ReportDesk
 import ReviewDesk
 import ScheduleDesk
 import Speech
@@ -428,6 +429,17 @@ Model := [].{
 		## What Settings' People shows (ui/PeopleDesk.roc), and the people.v1
 		## requests on their way (sent as `call_outbox`).
 		people : PeopleDesk.State,
+
+		## The report of a problem with liton being written (ui/ReportDesk.roc),
+		## and the last few messages the UI showed (`notice`), which it attaches.
+		report : ReportDesk.Report,
+		shown_notices : List(Str),
+
+		## The version of liton this page runs, as the manifest first told
+		## it, and the one the daemon serves now, as its polls tell it, each
+		## "" until known; and the reloads asked, to run the newer one.
+		version : { running : Str, served : Str },
+		reloads : U64,
 	}
 
 	## The platform the page runs on, which decides how keys are written.
@@ -652,6 +664,10 @@ Model := [].{
 				hosts: HostDesk.initial,
 				limits: LimitDesk.initial,
 				people: PeopleDesk.initial,
+				report: ReportDesk.closed,
+				shown_notices: [],
+				version: { running: "", served: "" },
+				reloads: 0,
 			},
 			restored.map_ok(Model.layout_of) ?? Model.developer,
 		)
@@ -2560,7 +2576,8 @@ Model := [].{
 		# The tickets and their sessions' links, and the ticket each Ticket
 		# pane shows.
 		desks = laid_out.keep_if(|shown| ["tickets", "ticket", "ticket-scopes", "board", "ticket-properties"].contains(shown.widget) and Model.pane_visible(state, shown.id))
-		tickets = if (offered(Capability.tickets_v1) and !desks.is_empty()) [TicketList, TicketLinks].concat(desks.keep_if(|shown| shown.widget == "ticket" or (shown.widget == "board" and TicketDesk.board(state.tickets, shown.id).opened)).map(|shown| Model.ticket_of(state, shown.id)).drop_if(Str.is_empty).map(|ticket_id| TicketDetail(ticket_id))) else []
+		# And the projects, for a report of a problem being written.
+		tickets = if (offered(Capability.tickets_v1) and (!desks.is_empty() or state.report.open)) [TicketList, TicketLinks].concat(desks.keep_if(|shown| shown.widget == "ticket" or (shown.widget == "board" and TicketDesk.board(state.tickets, shown.id).opened)).map(|shown| Model.ticket_of(state, shown.id)).drop_if(Str.is_empty).map(|ticket_id| TicketDetail(ticket_id))) else []
 		threads = if (offered(Capability.review_v1)) showing("files").concat(showing("changes")).concat(showing("review")).concat(showing("review-files")).concat(showing("review-threads")).map(|shown| Threads(Model.context_of(state, shown))) else []
 		listing = if (offered(Capability.workspaces_v1) and laid_out.any(|shown| ["workspaces", "inbox", "tickets", "ticket", "board"].contains(shown.widget))) [WorkspaceList, Agents] else []
 		# The kinds of agent, with their models and modes, for chat panes'
@@ -2628,7 +2645,8 @@ Model := [].{
 	## screen shows a turn running. Where the daemon offers a refresh, it
 	## asks for one in place of the poll, which follows its answer.
 	tick : State, I64 -> State
-	tick = |state0, at| {
+	tick = |unnoted, at| {
+		state0 = Model.noted(unnoted)
 		timing = Model.panes(state0).any(|shown| shown.widget == "chat" and Model.pane_visible(state0, shown.id) and Model.working(state0, shown).is_ok())
 		state = if (at // 60_000 == state0.now // 60_000 and !timing) state0 else { ..state0, now: at }
 		if (state.polling) { ..state, waited: state.waited + 1 } else if (state.refresh.offered and !state.refresh.on_its_way) Model.refreshed_again(state) else Model.poll(state)
@@ -4253,6 +4271,109 @@ Model := [].{
 		serial = state.call_outbox.serial + 1
 		{ ..state, call_outbox: { serial, key: "people.v1", text: Json.to_str({ capability: "people.v1", request }) }, people: PeopleDesk.asking(state.people, serial, request), notice: "" }
 	}
+
+	## How a version of liton is shown and compared: its version, and the
+	## commit it was built from, if known.
+	version_text : Manifest.Version -> Str
+	version_text = |{ version, commit }| if (commit.is_empty()) version else "${version} (${commit})"
+
+	## Notes the version of liton the daemon serves: the first told is the
+	## one this page runs.
+	served : State, Try(Manifest.Version, [Missing]) -> State
+	served = |state, told|
+		match told {
+			Err(Missing) => state
+			Ok(version) => {
+				text = Model.version_text(version)
+				{ ..state, version: { running: if (state.version.running.is_empty()) text else state.version.running, served: text } }
+			}
+		}
+
+	## Whether the daemon serves another liton than this page runs, as after
+	## an upgrade while it was open.
+	outdated : State -> Bool
+	outdated = |state| !state.version.running.is_empty() and !state.version.served.is_empty() and state.version.running != state.version.served
+
+	## Reloads the page, to run the liton the daemon serves.
+	reload : State -> State
+	reload = |state| { ..state, reloads: state.reloads + 1 }
+
+	## Notes the message shown, keeping the last five for a report.
+	noted : State -> State
+	noted = |state| if (state.notice.is_empty() or state.shown_notices.last() == Ok(state.notice)) state else { ..state, shown_notices: state.shown_notices.append(state.notice).take_last(5) }
+
+	## Where the person is, for a report: Settings, or the surface shown and
+	## the pane focused.
+	whereabouts : State -> Str
+	whereabouts = |state| {
+		focused_widget = Model.panes(state).find_first(|shown| shown.id == state.focused_pane).map_ok(|shown| ", pane ${shown.widget}") ?? ""
+		if (state.show_settings) "Settings" else "${state.surface}${focused_widget}"
+	}
+
+	## Whether Report a problem is offered: while the daemon offers
+	## tickets.v1, or isn't known yet, as when its manifest went unread.
+	reportable : State -> Bool
+	reportable = |state| state.daemon.id.is_empty() or state.capabilities.contains(Capability.tickets_v1)
+
+	## Opens Report a problem, with the context the UI knows attached.
+	open_report : State -> State
+	open_report = |state0| {
+		state = Model.noted(state0)
+		{ ..state, report: ReportDesk.opened({ version: state.version.running, place: Model.whereabouts(state), errors: state.shown_notices }), menu: "" }
+	}
+
+	## Changes the report being written.
+	with_report : State, (ReportDesk.Report -> ReportDesk.Report) -> State
+	with_report = |state, change| { ..state, report: change(state.report) }
+
+	## Sends the report written, shown as sending at once, or says why it
+	## can't be.
+	send_report : State -> State
+	send_report = |state| {
+		report = state.report
+		match ReportDesk.request(report, TicketDesk.listing_shown(state.tickets).sources) {
+			Err(why) => { ..state, report: { ..report, failed: why } }
+			Ok(request) => {
+				serial = state.call_outbox.serial + 1
+				{ ..state, call_outbox: { serial, key: "report", text: Json.to_str({ capability: "tickets.v1", request }) }, report: { ..report, serial, sending: Bool.True, failed: "" } }
+			}
+		}
+	}
+
+	## Takes the daemon's answer to a report: the ticket it filed, or why it
+	## didn't, the report kept to send again.
+	report_answered : State, U64, Str -> State
+	report_answered = |state, serial, text| {
+		answered : Try(Protocol.Answer(Tickets.Response), _)
+		answered = Json.parse(text)
+		report = { ..state.report, sending: Bool.False }
+		if serial != state.report.serial {
+			state
+		} else {
+			match answered {
+				Ok(Ok(Created(filed))) => { ..state, report: { ..report, filed: Ok(filed) } }
+				Ok(Err({ message, .. })) => { ..state, report: { ..report, failed: message } }
+				_ => { ..state, report: { ..report, failed: "The daemon did not answer." } }
+			}
+		}
+	}
+
+	## Shows the ticket a report filed, on the deck's Feedback surface if it
+	## has one.
+	open_filed : State -> State
+	open_filed = |state|
+		match state.report.filed {
+			Err(Missing) => state
+			Ok({ id, .. }) => {
+				closed = { ..(if (state.show_settings) Model.toggle_settings(state) else state), report: ReportDesk.closed }
+				shown =
+					match closed.deck.find_first_index(|surface| surface.name == ReportDesk.project) {
+						Ok(index) => Model.show_surface(closed, index)
+						Err(_) => closed
+					}
+				Model.open(shown, Ticket(id))
+			}
+		}
 
 	## Sends the invite Settings' People writes, or says why it can't.
 	invite : State -> State

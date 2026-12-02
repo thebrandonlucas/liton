@@ -166,7 +166,8 @@ capability as patterns:
     "themes": [{ "name": "Pastoral", "scheme": "Dark", "accent": "#e8c872", … }, …]
   },
   "access": { "role": "operator", "locked": false },
-  "address": "https://box.example.ts.net"
+  "address": "https://box.example.ts.net",
+  "version": { "version": "0.3.0", "commit": "4250da7…" }
 }
 ```
 
@@ -178,7 +179,12 @@ locks its UI, whose layout and Settings then stay as they are. `address` is
 where the box's UI is, which the links it gives begin with: at the box's
 name, `https://<LITON_RP_ID>`, with the port asked at if the request came
 to that name, or `http://localhost:<port>`; without one, where the request
-came to.
+came to. `version` is the version of liton served, as the build wrote it
+beside the UI (`www/version.json`), and the git commit it was built from,
+"" for none; the daemon reads it again for each manifest and each poll,
+whose answers tell it as `version` too, so a client running an older UI,
+such as a tab left open across an upgrade, sees that a newer one is served.
+It is left out when the daemon serves no `version.json`.
 
 `setup` holds what the daemon's setup (design.md, Setups) offers its
 clients: its presets, each a layout as a client saves it, a snapshot, with a
@@ -872,6 +878,23 @@ within that interval. `LinkRepo` on a host's project is kept by the
 subscriber, naming the workspaces.v1 project of its own the tickets are
 worked in, so Start works on them there. `Link` and `Unlink` stay with the
 subscriber's sessions too. The box never contacts the subscriber.
+
+A setup declares the projects a box starts with, as it does rooms:
+`projects: [{ name: "Feedback", prefix: "FB" }]`. The daemon makes each at
+start unless it has a project of that name, its prefix as `CreateProject`
+takes it, and logs why it can't, such as its prefix being another
+project's. The Kai box example (`examples/litonfile-kai-box`) starts with
+Feedback, offers its staff a Feedback deck, a Board scoped to it, and
+declares `vendor`. To hand it over, the box's operator runs
+`liton invite --agent --role vendor "Builders' liton"` and gives the
+builders the link; opened, it gives a token, and they add the box under
+Settings → Hosts with it as its password. Their liton then shows the box's
+feedback as `box/FB-1`. Staff report a problem with liton itself from its UI:
+**Report a problem with liton**, in the connection menu and beside each
+message the UI shows, files a ticket in the box's project named Feedback,
+with their title and description and the context they keep of what it
+attaches: the version of liton (the manifest's `version`), the surface and
+pane they were on, the browser, and the last messages the UI showed.
 
 The mock provider offers it with scripted tickets of two sources, one
 shaped as GitHub's issues and one as a Linear team's, and keeps the changes

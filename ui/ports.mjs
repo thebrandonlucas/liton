@@ -284,6 +284,10 @@ export default {
     },
   },
   "liton/voice/order": { command: (asked) => voice().then((v) => v.order(asked)) },
+  // The browser, as it names itself, for a report of a problem.
+  "liton/browser": { call: async () => navigator.userAgent },
+  // Reloads the page, to run the UI the daemon serves now.
+  "liton/reload": { command: () => location.reload() },
   "liton/voice/voices": { call: () => voice().then((v) => v.voices()) },
   "liton/passkey": { call: passkey },
 };

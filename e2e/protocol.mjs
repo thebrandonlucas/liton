@@ -67,9 +67,11 @@ try {
     manifest = await fetch(`${base}/manifest`).then((r) => r.json()).catch(() => null);
     if (Date.now() - start > 10000) throw new Error("no manifest after 10 s");
   }
-  await step("the manifest lists the mock, attention as a transformer, and topics", () => {
+  await step("the manifest lists the mock, attention as a transformer, and topics, and the version served", () => {
     assert.equal(manifest.protocol, 1);
     assert.equal(manifest.address, `http://127.0.0.1:${port}`);
+    // The version the build wrote beside the UI, zig-out/www/version.json.
+    assert.deepEqual(manifest.version, JSON.parse(fs.readFileSync(path.join(repo, "zig-out/www/version.json"), "utf8")));
     assert.deepEqual(manifest.providers.map((p) => p.id), ["mock", "review", "rooms", "tickets", "hosts", "people"]);
     assert.deepEqual(manifest.transformers.map((t) => [t.id, t.offers.name, t.uses.map((u) => u.name).join(",")]), [["attention", "attention", "chat"], ["limits", "limits", "chat,usage"]]);
     assert.deepEqual(manifest.topics.find((t) => t.capability.name === "chat").patterns, ["sessions", "timeline/<session_id>", "importable", "agents"]);
@@ -116,7 +118,9 @@ try {
       { capability: "chat.v1", topic: "importable", after: "" },
       { capability: "chat.v1", topic: "nothing", after: "" },
     ];
-    const first = (await post("poll", { topics })).topics;
+    const answered = await post("poll", { topics });
+    assert.deepEqual(answered.version, manifest.version, "a poll tells the version served");
+    const first = answered.topics;
     assert.deepEqual(first.map((t) => t.events.length), [1, 6, 1, 1, 1, 1, 1, 0]);
     assert.equal(first[1].cursor, "6");
     assert.equal(first[4].events[0].Changes.changes.files[0].path, "src/Auth.roc");

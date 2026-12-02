@@ -1,0 +1,16 @@
+(test "Liton — a message shown offers Report a problem, which attaches it; with every item of context removed, nothing else is sent, and with no Feedback project it says why"
+  (steps
+    (stub-http "manifest" :url "/liton/v1/manifest" :status 500 :body "")
+    (run-effect 1)
+    (expect-visible (text "Could not read the daemon's manifest."))
+    (click (role button :name "Report a problem"))
+    (expect-visible (role dialog :name "Report a problem"))
+    (expect-visible (role button :name "Remove Error"))
+    (click (role button :name "Remove Where"))
+    (click (role button :name "Remove Error"))
+    (expect-visible (text "Nothing else is sent."))
+    (fill (label "What went wrong") "It lost the connection")
+    (click (role button :name "Send report"))
+    (expect-visible (text "This box has no Feedback project to report to."))
+  )
+)

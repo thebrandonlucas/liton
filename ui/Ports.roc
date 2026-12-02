@@ -3,7 +3,8 @@
 ## offered (a page served over plain HTTP from another machine), voice
 ## (ui/Speech.roc), the pointer while a pane is dragged (ui/Drag.roc),
 ## a trackpad's swipe across the page, files attached to a chat's composer,
-## and passkeys, which the browser makes and uses (navigator.credentials).
+## passkeys, which the browser makes and uses (navigator.credentials), the
+## browser a report of a problem names, and reloading the page.
 import pf.Engine
 import pf.Port
 import Drag
@@ -34,7 +35,16 @@ Ports := [].{
 	passkey : Port.Call({ create : Bool, options : Str, name : Str, person_name : Str }, Str)
 	passkey = Port.call({ name: "liton/passkey", timeout: Ms(300000) })
 
+	## The browser the page runs in, as it names itself (its user agent),
+	## for a report of a problem.
+	browser : Port.Call({}, Str)
+	browser = Port.call({ name: "liton/browser", timeout: Ms(5000) })
+
+	## Reloads the page, to run the UI the daemon serves now.
+	reload : Port.Command({})
+	reload = Port.command({ name: "liton/reload" })
+
 	## The ports the page's JavaScript answers.
 	registrations : List(Engine.PortRegistration)
-	registrations = Port.registrations({ copy: Ports.copy, capture: Speech.capture, drag: Drag.pointer, order: Speech.order, voices: Speech.voices, swipe: Ports.swipe, attach: Ports.attach, passkey: Ports.passkey })
+	registrations = Port.registrations({ copy: Ports.copy, capture: Speech.capture, drag: Drag.pointer, order: Speech.order, voices: Speech.voices, swipe: Ports.swipe, attach: Ports.attach, passkey: Ports.passkey, browser: Ports.browser, reload: Ports.reload })
 }

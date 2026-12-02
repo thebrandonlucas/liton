@@ -392,8 +392,16 @@ pub fn build(b: *std.Build) void {
     // Without specialization unless -Dspecialize: about 9 MB, built in about
     // three minutes, against 81 MB in about an hour.
     const ui_step = b.step("ui", "Build the browser UI into zig-out/www");
+    // liton's version and the commit it is built from, "" outside a git
+    // checkout, beside the UI as www/version.json: the daemon tells it in
+    // its manifest and polls, so a tab sees that a newer UI is served.
+    var git_code: u8 = undefined;
+    const commit = std.mem.trim(u8, b.runAllowFail(&.{ "git", "-C", b.pathFromRoot("."), "rev-parse", "HEAD" }, &git_code, .ignore) catch "", " \n");
+    const version_json = b.addWriteFiles().add("version.json", b.fmt("{{\"commit\":\"{s}\",\"version\":\"{s}\"}}\n", .{ commit, @import("build.zig.zon").version }));
     const www = addUiBuild(b, sources, devtool, roc_ui, roc_signals, specialize, dev);
     const install_ui = b.addInstallDirectory(.{ .source_dir = www, .install_dir = .prefix, .install_subdir = "www" });
+    const install_version = b.addInstallFileWithDir(version_json, .prefix, "www/version.json");
+    install_ui.step.dependOn(&install_version.step);
     ui_step.dependOn(&install_ui.step);
 
     // The packages' and apps' API docs, from their `##` comments, into
@@ -458,6 +466,7 @@ pub fn build(b: *std.Build) void {
         const verify_target = b.resolveTargetQuery(std.Target.Query.parse(.{ .arch_os_abi = b.fmt("{s}-musl", .{release[0]}) }) catch unreachable);
         _ = tree.addCopyFile(addVerifyBuild(b, verify_target), "bin/liton-verify");
         _ = tree.addCopyDirectory(release_www, "share/liton/www", .{});
+        _ = tree.addCopyFile(version_json, "share/liton/www/version.json");
         const name = b.fmt("liton-{s}-{s}.tar.gz", .{ version, release[0] });
         const archive = b.addSystemCommand(&.{ "tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "--use-compress-program=gzip -n" });
         archive.addPrefixedDirectoryArg("--directory=", tree.getDirectory());
@@ -497,6 +506,8 @@ pub fn build(b: *std.Build) void {
     run_protocol.has_side_effects = true;
     run_protocol.step.dependOn(&install_daemon.step);
     run_protocol.step.dependOn(&install_cli.step);
+    // It serves the UI from zig-out/www, as zig build run does.
+    run_protocol.step.dependOn(&install_ui.step);
     e2e_step.dependOn(&run_protocol.step);
     const run_auth = b.addSystemCommand(&.{ "node", "e2e/auth.mjs" });
     run_auth.has_side_effects = true;
