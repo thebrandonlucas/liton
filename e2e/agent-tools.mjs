@@ -2,9 +2,9 @@
 // session acting through the daemon's MCP face, as far as the agent's role
 // allows, against a daemon on a free port with a fresh database that
 // requires pairing, the mock's agents answering. Asked in a room to file
-// something as a ticket, an agent whose role has tickets.v1 files it; once
-// the setup's role no longer has it, the agent is refused. The face itself
-// answers token devices alone, each with the tools of its role.
+// something as a ticket, an agent whose role has tickets.v1 files it, and
+// one whose role hasn't is refused. The face itself answers token devices
+// alone, each with the tools of its role.
 import { execFile, spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -31,13 +31,13 @@ fs.writeFileSync(path.join(scratch, "www/index.html"), "<!doctype html><title>li
 const database = path.join(scratch, "liton.db");
 const daemon = `http://127.0.0.1:${port}`;
 let daemon_process;
-// Starts the daemon with the agent role's capabilities `agent`.
-const started = async (agent) => {
+const started = async () => {
   const setup = {
     remotes: [], transformers: ["attention"], presets: [], default_preset: "", themes: [], default_theme: "", deck: [], owner: "",
     roles: [
       { name: "staff", capabilities: ["rooms.v1"], presets: [], locked: true },
-      { name: "agent", capabilities: agent, presets: [], locked: true },
+      { name: "agent", capabilities: ["rooms.v1"], presets: [], locked: true },
+      { name: "triage", capabilities: ["rooms.v1", "tickets.v1"], presets: [], locked: true },
     ],
     rooms: [{ name: "Front desk", about: "", kind: "Channel", private: false, open: true }],
   };
@@ -52,12 +52,6 @@ const started = async (agent) => {
   for (const begin = Date.now(); !(await fetch(`${daemon}/ui/index.html`).then((r) => r.ok).catch(() => false)); await new Promise((r) => setTimeout(r, 100))) {
     if (Date.now() - begin > 10000) fail("no answer after 10 s");
   }
-};
-const stopped = async () => {
-  daemon_process.removeAllListeners("exit");
-  const exited = new Promise((resolve) => daemon_process.on("exit", resolve));
-  daemon_process.kill("SIGTERM");
-  await exited;
 };
 process.on("exit", () => {
   if (daemon_process && daemon_process.exitCode === null && daemon_process.signalCode === null) daemon_process.kill("SIGKILL");
@@ -87,11 +81,12 @@ const answers = { workspace: "main", agent: "claude", model: "", instructions: "
 const tickets = async (token) => (await call(token, "tickets.v1", { ListTickets: { sources: [], kinds: [], assignee: "Anyone", label: "", text: "" } })).Ok.Listed.tickets;
 
 try {
-  await started(["rooms.v1", "tickets.v1"]);
+  await started();
   let owner;
   let staff;
   let scout;
-  await step("the owner pairs, invites a staff member, makes a project and adds an agent into a room", async () => {
+  let desk;
+  await step("the owner pairs, invites a staff member, makes a project and adds two agents into a room, of roles with and without tickets.v1", async () => {
     const pairing = await liton(["pair"]);
     const login = await liton(["login", pairing.stdout.split("\n")[0]]);
     assert.equal(login.code, 0, login.stderr);
@@ -100,9 +95,12 @@ try {
     assert.equal(invited.code, 0, invited.stderr);
     staff = (await ask("invite", { secret: new URL(invited.stdout.split("\n")[0]).hash.slice("#invite=".length), token: true })).token;
     assert.ok((await call(owner, "tickets.v1", { CreateProject: { name: "Front desk", prefix: "FD" } })).Ok.Created);
-    scout = (await people(owner, { AddAgent: { name: "Scout", rooms: ["front-desk"], answers, approver: "" } })).Ok.Added.person;
+    assert.deepEqual(await people(owner, { AddAgent: { name: "Boss", rooms: ["front-desk"], answers, approver: "", role: "operator" } }), { Ok: { Rejected: "an agent holds the role agent or another the setup declares, but operator" } });
+    scout = (await people(owner, { AddAgent: { name: "Scout", rooms: ["front-desk"], answers, approver: "", role: "triage" } })).Ok.Added.person;
+    desk = (await people(owner, { AddAgent: { name: "Desk", rooms: ["front-desk"], answers, approver: "staff", role: "agent" } })).Ok.Added.person;
     const [listed] = await polled(owner, ["people.v1", "people"]);
-    assert.deepEqual(listed.at(-1).People.agents[0].can, ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Post in rooms"]);
+    assert.deepEqual(listed.at(-1).People.agents.map((agent) => agent.can), [["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Post in rooms"], ["List rooms"]]);
+    assert.equal(listed.at(-1).People.people.find((person) => person.id === scout).role, "triage");
   });
   await step("the MCP face answers a token device alone, each with the tools of its role, and refuses the rest", async () => {
     assert.equal((await mcp("", 1, "tools/list")).status, 401);
@@ -128,7 +126,16 @@ try {
       if (Date.now() - begin > 20000) throw new Error("no answer from Scout after 20 s");
     }
   };
-  const mention = async (text) => (await call(staff, "rooms.v1", { Send: { room_id: "front-desk", text, place: "TopLevel", mentions: [scout] } })).Ok.Sent.message_id;
+  // The reply of Desk's held for staff to approve, within 20 s.
+  const held = async () => {
+    for (const begin = Date.now(); ; await new Promise((r) => setTimeout(r, 300))) {
+      const [items] = await polled(staff, ["rooms.v1", "held"]);
+      const found = (items.at(-1)?.Held ?? []).filter((reply) => reply.agent === desk);
+      if (found.length) return found[0].text;
+      if (Date.now() - begin > 20000) throw new Error("no reply held from Desk after 20 s");
+    }
+  };
+  const mention = async (text, agent = scout) => (await call(staff, "rooms.v1", { Send: { room_id: "front-desk", text, place: "TopLevel", mentions: [agent] } })).Ok.Sent.message_id;
   const audited = async (action) => (await polled(owner, ["people.v1", "audit"]))[0].at(-1).Audit.filter((entry) => entry.action === action).map((entry) => [entry.person, entry.subject]);
   await step("an agent whose role has tickets.v1, asked in a room, files a ticket as itself through its tools, noted in the audit", async () => {
     const root = await mention("@Scout the printer jams again, file that as a ticket");
@@ -141,15 +148,16 @@ try {
     assert.deepEqual(timeline.flatMap((e) => (e.Entry?.event.ToolCall ? [e.Entry.event.ToolCall.tool] : [])), ["mcp__liton__list_tickets", "mcp__liton__create_ticket"]);
     assert.match(timeline.find((e) => e.Entry?.event.UserMessage).Entry.event.UserMessage.text, /Your liton tools act as you, as far as your role allows: list tickets, read a ticket, create tickets, comment on tickets, move tickets, list rooms, post in rooms\./);
   });
-  await step("once its role no longer has tickets.v1, the agent asked again is refused, and files nothing", async () => {
-    await stopped();
-    await started(["rooms.v1"]);
-    const [listed] = await polled(owner, ["people.v1", "people"]);
-    assert.deepEqual(listed.at(-1).People.agents[0].can, ["List rooms", "Post in rooms"]);
-    const root = await mention("@Scout the door sticks, file that as a ticket");
-    assert.match(await answered(root), /^I couldn't file it: list_tickets isn't yours to use: your role, agent, doesn't allow tickets\.v1/);
+  await step("an agent whose role hasn't tickets.v1, asked the same, is refused, and files nothing", async () => {
+    await mention("@Desk the door sticks, file that as a ticket", desk);
+    assert.match(await held(), /^I couldn't file it: list_tickets isn't yours to use: your role, agent, doesn't allow tickets\.v1/);
     assert.deepEqual((await tickets(owner)).map((ticket) => ticket.key), ["FD-1"]);
-    assert.deepEqual(await audited("tool.refused"), [["Dana", "create_ticket"], ["Scout", "list_tickets"]]);
+    assert.deepEqual(await audited("tool.refused"), [["Dana", "create_ticket"], ["Desk", "list_tickets"]]);
+  });
+  await step("an operator changes an agent's role, and with it what it can do", async () => {
+    assert.deepEqual(await people(owner, { SetAgent: { person: desk, answers, approver: "staff", role: "triage" } }), { Ok: "Accepted" });
+    const [listed] = await polled(owner, ["people.v1", "people"]);
+    assert.deepEqual(listed.at(-1).People.agents.find((agent) => agent.person === desk).can, ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms"]);
   });
 } catch (error) {
   fail(error);

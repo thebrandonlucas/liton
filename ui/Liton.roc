@@ -1188,7 +1188,7 @@ Liton := [].{
 
 	## The agent being added, or the page of one: its name and rooms when
 	## added, the workspace and agent it answers from, its model and
-	## instructions, and who approves its replies; and on its page, the
+	## instructions, its role, and who approves its replies; and on its page, the
 	## threads it answered in, each with Open session, which shows the chat
 	## behind it, what its role lets it do in liton, Pause or Resume, and
 	## Remove.
@@ -1222,6 +1222,7 @@ Liton := [].{
 								),
 							|| Engine.text(""),
 						),
+						Html.div("settings-row", [Engine.text("Its role"), Dropdown.select(Engine.const("Its role"), form.map(|shown| shown.role), [], Liton.choices(model.signal().map(|state| PeopleDesk.agent_roles(state.people).map(|role| { value: role, label: role }))), set(|shown, role| { ..shown, role }))]),
 						Html.div("settings-row", [Engine.text("Replies approved by"), Dropdown.select(Engine.const("Replies approved by"), form.map(|shown| shown.approver), [], [Dropdown.option("", "No one")].concat(Liton.choices(model.signal().map(|state| PeopleDesk.invite_roles(state.people).map(|role| { value: role, label: role })))), set(|shown, approver| { ..shown, approver }))]),
 						Html.div(
 							"settings-row",

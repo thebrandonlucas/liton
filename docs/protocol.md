@@ -686,7 +686,8 @@ operators alone follow, is the latest 200 changes to people, passkeys,
 devices, invites, rooms and their members, who made each and when.
 
 An agent the daemon answers as is added, not invited: an operator's
-`AddAgent` makes a person holding the role `agent`, a member of its rooms
+`AddAgent` makes a person holding `role`, `agent` or another role the
+setup declares but `operator`, a member of its rooms
 at once, with no device or link, and answers `{"Added": {"person"}}`. The
 topic `people` lists each such agent under `agents`, `{"person",
 "answers", "paused", "approver", "threads", "can"}`: what it answers with, `{"workspace",
@@ -697,7 +698,7 @@ whether it is paused; the role whose people approve its replies, ""
 for none; and `can`, what its role lets its sessions do in liton (Agents):
 the titles of their tools, such as `"Create tickets"`, and, when the role
 limits its tickets to `projects`, `"In the projects Feedback"`. An
-operator changes these with `SetAgent` and `Pause`, and
+operator changes these, and its role, with `SetAgent` and `Pause`, and
 `Remove` takes the agent out of its rooms, as it does a person.
 
 Such an agent is chat routed by mentions. A message that mentions it in a
@@ -728,7 +729,7 @@ says, edited or not, and `{"Drop": {"held_id"}}` throws it away, each
 answering `Accepted` or `Rejected` with why, and noted in the audit.
 
 ```json
-{ "capability": "people.v1", "request": { "AddAgent": { "name": "Scout", "rooms": ["front-desk"], "answers": { "workspace": "main", "agent": "claude", "model": "", "instructions": "You answer the front desk." }, "approver": "" } } }
+{ "capability": "people.v1", "request": { "AddAgent": { "name": "Scout", "rooms": ["front-desk"], "answers": { "workspace": "main", "agent": "claude", "model": "", "instructions": "You answer the front desk." }, "approver": "", "role": "agent" } } }
 { "Ok": { "Added": { "person": "5f1c0a7e2b9d4c13" } } }
 { "capability": "people.v1", "request": { "Pause": { "person": "5f1c0a7e2b9d4c13", "paused": true } } }
 { "Ok": "Accepted" }
@@ -1354,7 +1355,10 @@ named for the room, and passes the face to the session as an MCP server
 `liton` at `LITON_MCP_URL` with that token, its tools allowed without
 asking. The session's first prompt names what they let it do. The token
 is the agent's own: removing the agent revokes it, and a paused agent's
-gets no tools. An agent whose replies wait for approval gets no
+gets no tools. The tools a call may use are its role's when it is made, so
+changing the agent's role (`SetAgent`) takes effect at once, though a
+session started before asks permission, which is denied, for a tool it
+wasn't given. An agent whose replies wait for approval gets no
 `send_message`, which would post around it, and one whose role allows no
 tool gets no face. The session still runs no commands of its own.
 

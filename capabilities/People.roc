@@ -60,11 +60,13 @@ People := [].{
 	## makes a person a member of a room, and its admin if `admin`, which an
 	## operator alone asks; `RemoveMember` takes them out, as an operator or
 	## an admin of the room. `Rename` names a person: yourself, or anyone as
-	## an operator. `AddAgent` makes an agent the daemon answers as, a member
+	## an operator. `AddAgent` makes an agent the daemon answers as, holding
+	## `role`, `agent` or another the setup declares but `operator`, which
+	## decides what its sessions may do in liton (`Agent.can`), a member
 	## of its rooms at once, answering `Added` with its person's id;
-	## `SetAgent` changes what it answers with and who approves it, and
+	## `SetAgent` changes what it answers with, its role and who approves it, and
 	## `Pause` stops or restarts its answers, each an operator's to ask.
-	Request : [Invite({ name : Str, role : Str, rooms : List(Str), agent : Bool }), Relink({ person : Str }), Remove({ person : Str }), Cancel({ id : Str }), CreateRoom({ name : Str, about : Str, kind : Rooms.Kind, private : Bool }), AddMember({ room : Str, person : Str, admin : Bool }), RemoveMember({ room : Str, person : Str }), Rename({ person : Str, name : Str }), AddAgent({ name : Str, rooms : List(Str), answers : Answers, approver : Str }), SetAgent({ person : Str, answers : Answers, approver : Str }), Pause({ person : Str, paused : Bool })]
+	Request : [Invite({ name : Str, role : Str, rooms : List(Str), agent : Bool }), Relink({ person : Str }), Remove({ person : Str }), Cancel({ id : Str }), CreateRoom({ name : Str, about : Str, kind : Rooms.Kind, private : Bool }), AddMember({ room : Str, person : Str, admin : Bool }), RemoveMember({ room : Str, person : Str }), Rename({ person : Str, name : Str }), AddAgent({ name : Str, rooms : List(Str), answers : Answers, approver : Str, role : Str }), SetAgent({ person : Str, answers : Answers, approver : Str, role : Str }), Pause({ person : Str, paused : Bool })]
 
 	Response : [Invited({ id : Str, secret : Str }), RoomCreated({ room_id : Str }), Added({ person : Str }), Accepted, Rejected(Str)]
 }
@@ -78,6 +80,6 @@ expect {
 expect {
 	answers = { workspace: "w1", agent: "claude", model: "", instructions: "Answer the front desk." }
 	asked : List(People.Request)
-	asked = [AddAgent({ name: "Scout", rooms: ["dispatch"], answers, approver: "staff" }), SetAgent({ person: "ab", answers, approver: "" }), Pause({ person: "ab", paused: Bool.True })]
-	Json.to_str(asked) == "[{\"AddAgent\":{\"answers\":{\"agent\":\"claude\",\"instructions\":\"Answer the front desk.\",\"model\":\"\",\"workspace\":\"w1\"},\"approver\":\"staff\",\"name\":\"Scout\",\"rooms\":[\"dispatch\"]}},{\"SetAgent\":{\"answers\":{\"agent\":\"claude\",\"instructions\":\"Answer the front desk.\",\"model\":\"\",\"workspace\":\"w1\"},\"approver\":\"\",\"person\":\"ab\"}},{\"Pause\":{\"paused\":true,\"person\":\"ab\"}}]"
+	asked = [AddAgent({ name: "Scout", rooms: ["dispatch"], answers, approver: "staff", role: "triage" }), SetAgent({ person: "ab", answers, approver: "", role: "agent" }), Pause({ person: "ab", paused: Bool.True })]
+	Json.to_str(asked) == "[{\"AddAgent\":{\"answers\":{\"agent\":\"claude\",\"instructions\":\"Answer the front desk.\",\"model\":\"\",\"workspace\":\"w1\"},\"approver\":\"staff\",\"name\":\"Scout\",\"role\":\"triage\",\"rooms\":[\"dispatch\"]}},{\"SetAgent\":{\"answers\":{\"agent\":\"claude\",\"instructions\":\"Answer the front desk.\",\"model\":\"\",\"workspace\":\"w1\"},\"approver\":\"\",\"person\":\"ab\",\"role\":\"agent\"}},{\"Pause\":{\"paused\":true,\"person\":\"ab\"}}]"
 }

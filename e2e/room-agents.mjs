@@ -84,11 +84,11 @@ try {
   });
   let scout;
   await step("an operator adds an agent into a room, a member there at once, with no link to redeem; a staff member can't", async () => {
-    assert.deepEqual(await people(owner, { AddAgent: { name: "Scout", rooms: ["nowhere"], answers, approver: "" } }), { Ok: { Rejected: "there is no room nowhere" } });
-    assert.deepEqual(await people(owner, { AddAgent: { name: "Scout", rooms: ["front-desk"], answers: { ...answers, workspace: "" }, approver: "" } }), { Ok: { Rejected: "an agent answers from a workspace, as a kind of agent" } });
-    assert.deepEqual(await people(owner, { AddAgent: { name: "Scout", rooms: ["front-desk"], answers, approver: "boss" } }), { Ok: { Rejected: "the setup declares no role boss" } });
-    assert.ok((await people(staff, { AddAgent: { name: "Scout", rooms: ["front-desk"], answers, approver: "" } })).Err);
-    const added = await people(owner, { AddAgent: { name: "Scout", rooms: ["front-desk"], answers, approver: "" } });
+    assert.deepEqual(await people(owner, { AddAgent: { name: "Scout", rooms: ["nowhere"], answers, approver: "", role: "agent" } }), { Ok: { Rejected: "there is no room nowhere" } });
+    assert.deepEqual(await people(owner, { AddAgent: { name: "Scout", rooms: ["front-desk"], answers: { ...answers, workspace: "" }, approver: "", role: "agent" } }), { Ok: { Rejected: "an agent answers from a workspace, as a kind of agent" } });
+    assert.deepEqual(await people(owner, { AddAgent: { name: "Scout", rooms: ["front-desk"], answers, approver: "boss", role: "agent" } }), { Ok: { Rejected: "the setup declares no role boss" } });
+    assert.ok((await people(staff, { AddAgent: { name: "Scout", rooms: ["front-desk"], answers, approver: "", role: "agent" } })).Err);
+    const added = await people(owner, { AddAgent: { name: "Scout", rooms: ["front-desk"], answers, approver: "", role: "agent" } });
     scout = added.Ok.Added.person;
     const [members] = await polled(staff, ["rooms.v1", "members/front-desk"]);
     assert.deepEqual(members.at(-1).Members.find((member) => member.id === scout)?.kind, { Agent: {} });
@@ -97,12 +97,12 @@ try {
     assert.equal(listed.at(-1).People.people.find((person) => person.id === scout).role, "agent");
   });
   await step("an operator sets what it answers with and who approves it, and pauses it", async () => {
-    assert.deepEqual(await people(owner, { SetAgent: { person: scout, answers: { ...answers, agent: "codex" }, approver: "staff" } }), { Ok: "Accepted" });
+    assert.deepEqual(await people(owner, { SetAgent: { person: scout, answers: { ...answers, agent: "codex" }, approver: "staff", role: "agent" } }), { Ok: "Accepted" });
     assert.deepEqual(await people(owner, { Pause: { person: scout, paused: true } }), { Ok: "Accepted" });
     const [listed] = await polled(owner, ["people.v1", "people"]);
     assert.deepEqual(listed.at(-1).People.agents, [{ person: scout, answers: { ...answers, agent: "codex" }, paused: true, approver: "staff", threads: [], can: [] }]);
     assert.deepEqual(await people(owner, { Pause: { person: scout, paused: false } }), { Ok: "Accepted" });
-    assert.deepEqual(await people(owner, { SetAgent: { person: scout, answers, approver: "" } }), { Ok: "Accepted" });
+    assert.deepEqual(await people(owner, { SetAgent: { person: scout, answers, approver: "", role: "agent" } }), { Ok: "Accepted" });
   });
   const thread = async (token, root) => (await polled(token, ["rooms.v1", `thread/front-desk/${root}`]))[0].map((e) => e.RoomEntry?.event);
   // The replies the thread holds once one by the agent comes, within 20 s.
@@ -154,7 +154,7 @@ try {
     assert.deepEqual((await thread(staff, asked)).filter((event) => event?.Posted), []);
   });
   await step("an agent whose replies staff approve shows nothing in the room until one approves, edited, from their Inbox, or drops it", async () => {
-    const desk = (await people(owner, { AddAgent: { name: "Desk", rooms: ["front-desk"], answers, approver: "staff" } })).Ok.Added.person;
+    const desk = (await people(owner, { AddAgent: { name: "Desk", rooms: ["front-desk"], answers, approver: "staff", role: "agent" } })).Ok.Added.person;
     const ask = async (text) => (await call(staff, "rooms.v1", { Send: { room_id: "front-desk", text, place: "TopLevel", mentions: [desk] } })).Ok.Sent.message_id;
     // The reply its session holds for approval, as the staff's Inbox shows it, within 20 s.
     const waiting = async () => {

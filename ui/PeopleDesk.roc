@@ -17,10 +17,10 @@ PeopleDesk := [].{
 	Form : { name : Str, role : Str, rooms : List(Str), failed : Str }
 
 	## An agent being added (`person` "") or the page of the agent `person`:
-	## whether it is open, its name and rooms, what it answers with, the
-	## role that approves its replies ("" for none), and why it can't be
-	## sent.
-	AgentForm : { person : Str, open : Bool, name : Str, rooms : List(Str), answers : People.Answers, approver : Str, failed : Str }
+	## whether it is open, its name and rooms, what it answers with, its
+	## role (`agent` at first), the role that approves its replies ("" for
+	## none), and why it can't be sent.
+	AgentForm : { person : Str, open : Bool, name : Str, rooms : List(Str), answers : People.Answers, approver : Str, role : Str, failed : Str }
 
 	## The listing as polls answered it, the requests on their way, the
 	## invite being written, the link that redeems the last one made, the
@@ -37,11 +37,16 @@ PeopleDesk := [].{
 	blank = { name: "", role: "", rooms: [], failed: "" }
 
 	no_agent : AgentForm
-	no_agent = { person: "", open: Bool.False, name: "", rooms: [], answers: { workspace: "", agent: "", model: "", instructions: "" }, approver: "", failed: "" }
+	no_agent = { person: "", open: Bool.False, name: "", rooms: [], answers: { workspace: "", agent: "", model: "", instructions: "" }, approver: "", role: "agent", failed: "" }
 
 	## The roles an invite gives: people are invited, agents added.
 	invite_roles : State -> List(Str)
 	invite_roles = |desk| desk.listed.roles.drop_if(|role| role == "agent")
+
+	## The roles an agent may hold: `agent`, and the others the setup
+	## declares but `operator`.
+	agent_roles : State -> List(Str)
+	agent_roles = |desk| ["agent"].concat(desk.listed.roles.drop_if(|role| role == "agent" or role == "operator"))
 
 	## The page of the agent `person`, as the desk shows it.
 	agent_page : State, Str -> AgentForm
@@ -49,7 +54,7 @@ PeopleDesk := [].{
 		listed = PeopleDesk.shown(desk)
 		name = listed.people.find_first(|kept| kept.id == person).map_ok(|kept| kept.name) ?? ""
 		match listed.agents.find_first(|kept| kept.person == person) {
-			Ok(agent) => { ..PeopleDesk.no_agent, person, open: Bool.True, name, answers: agent.answers, approver: agent.approver }
+			Ok(agent) => { ..PeopleDesk.no_agent, person, open: Bool.True, name, answers: agent.answers, approver: agent.approver, role: listed.people.find_first(|kept| kept.id == person).map_ok(|kept| kept.role) ?? "agent" }
 			Err(_) => PeopleDesk.no_agent
 		}
 	}
@@ -72,9 +77,9 @@ PeopleDesk := [].{
 		} else if form.answers.agent == "" {
 			Err("Pick the agent that answers.")
 		} else if form.person == "" {
-			Ok(AddAgent({ name: form.name.trim(), rooms: form.rooms, answers: form.answers, approver: form.approver }))
+			Ok(AddAgent({ name: form.name.trim(), rooms: form.rooms, answers: form.answers, approver: form.approver, role: form.role }))
 		} else {
-			Ok(SetAgent({ person: form.person, answers: form.answers, approver: form.approver }))
+			Ok(SetAgent({ person: form.person, answers: form.answers, approver: form.approver, role: form.role }))
 		}
 
 	## The people and invites as shown: those listed with the requests on
@@ -88,11 +93,11 @@ PeopleDesk := [].{
 					Invite({ name, role, rooms, agent }) => { ..so_far, invites: so_far.invites.append({ id: "asking:${serial.to_str()}", name, role, rooms, expires: "", agent, person: "" }) }
 					Remove({ person }) => { ..so_far, people: so_far.people.drop_if(|listed| listed.id == person), agents: so_far.agents.drop_if(|listed| listed.person == person) }
 					Cancel({ id }) => { ..so_far, invites: so_far.invites.drop_if(|invite| invite.id == id) }
-					AddAgent({ name, answers, approver, .. }) => {
+					AddAgent({ name, answers, approver, role, .. }) => {
 						person = "asking:${serial.to_str()}"
-						{ ..so_far, people: so_far.people.append({ id: person, name, role: "agent", agent: Bool.True, owner: Bool.False, passkeys: 0, devices: 0 }), agents: so_far.agents.append({ person, answers, paused: Bool.False, approver, threads: [], can: [] }) }
+						{ ..so_far, people: so_far.people.append({ id: person, name, role, agent: Bool.True, owner: Bool.False, passkeys: 0, devices: 0 }), agents: so_far.agents.append({ person, answers, paused: Bool.False, approver, threads: [], can: [] }) }
 					}
-					SetAgent({ person, answers, approver }) => { ..so_far, agents: so_far.agents.map(|listed| if (listed.person == person) { ..listed, answers, approver } else listed) }
+					SetAgent({ person, answers, approver, role }) => { ..so_far, people: so_far.people.map(|listed| if (listed.id == person) { ..listed, role } else listed), agents: so_far.agents.map(|listed| if (listed.person == person) { ..listed, answers, approver } else listed) }
 					Pause({ person, paused }) => { ..so_far, agents: so_far.agents.map(|listed| if (listed.person == person) { ..listed, paused } else listed) }
 					Relink(_) | CreateRoom(_) | AddMember(_) | RemoveMember(_) | Rename(_) => so_far
 				},
@@ -145,14 +150,15 @@ PeopleDesk := [].{
 expect {
 	answers = { workspace: "w1", agent: "claude", model: "", instructions: "" }
 	listed = { people: [{ id: "bot", name: "Scout", role: "agent", agent: Bool.True, owner: Bool.False, passkeys: 0, devices: 0 }], invites: [], roles: ["staff", "agent"], agents: [{ person: "bot", answers, paused: Bool.False, approver: "", threads: [], can: [] }] }
-	desk = PeopleDesk.asking(PeopleDesk.asking({ ..PeopleDesk.initial, listed }, 1, AddAgent({ name: "Desk", rooms: [], answers, approver: "staff" })), 2, Pause({ person: "bot", paused: Bool.True }))
+	desk = PeopleDesk.asking(PeopleDesk.asking({ ..PeopleDesk.initial, listed }, 1, AddAgent({ name: "Desk", rooms: [], answers, approver: "staff", role: "staff" })), 2, Pause({ person: "bot", paused: Bool.True }))
 	shown = PeopleDesk.shown(desk)
 	shown.people.map(|person| person.name) == ["Scout", "Desk"]
 		and shown.agents.map(|agent| (agent.person, agent.paused)) == [("bot", Bool.True), ("asking:1", Bool.False)]
 		and PeopleDesk.invite_roles(desk) == ["staff"]
 		and PeopleDesk.agent_page(desk, "bot").answers == answers
-		and PeopleDesk.agent_request({ ..PeopleDesk.no_agent, name: "Desk", answers }) == Ok(AddAgent({ name: "Desk", rooms: [], answers, approver: "" }))
-		and PeopleDesk.agent_request({ ..PeopleDesk.agent_page(desk, "bot"), approver: "staff" }) == Ok(SetAgent({ person: "bot", answers, approver: "staff" }))
+		and PeopleDesk.agent_request({ ..PeopleDesk.no_agent, name: "Desk", answers }) == Ok(AddAgent({ name: "Desk", rooms: [], answers, approver: "", role: "agent" }))
+		and PeopleDesk.agent_request({ ..PeopleDesk.agent_page(desk, "bot"), approver: "staff" }) == Ok(SetAgent({ person: "bot", answers, approver: "staff", role: "agent" }))
+		and shown.people.map(|person| person.role) == ["agent", "staff"] and PeopleDesk.agent_roles(desk) == ["agent", "staff"]
 		and PeopleDesk.agent_request({ ..PeopleDesk.no_agent, name: "Desk" }).is_err()
 }
 

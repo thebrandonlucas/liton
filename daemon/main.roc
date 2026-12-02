@@ -704,25 +704,25 @@ people_call! = |context, asked| {
 				Ok(Ok(Accepted))
 			}
 		}
-		AddAgent({ name, rooms: named, answers, approver }) =>
-			match agent_refusal(context, rooms.map(|room| room.id), named, answers, approver) {
+		AddAgent({ name, rooms: named, answers, approver, role }) =>
+			match agent_refusal(context, rooms.map(|room| room.id), named, answers, approver, role) {
 				Err(why) => refused(why)
 				Ok({}) if name.trim() == "" => refused("an agent has a name")
 				Ok({}) => {
 					transaction = Sqlite.begin!(db, Immediate)?
 					made : { id : Str }
-					made = transaction.query!({ query: "INSERT INTO persons (id, name, role, agent, created_at) VALUES (lower(hex(randomblob(8))), :name, 'agent', 1, :now) RETURNING id;", params: { name: Str.from_utf8_lossy(name.trim().to_utf8().take_first(80)), now: now_ms!() }, limits: Sqlite.default_query_limits })?
+					made = transaction.query!({ query: "INSERT INTO persons (id, name, role, agent, created_at) VALUES (lower(hex(randomblob(8))), :name, :role, 1, :now) RETURNING id;", params: { name: Str.from_utf8_lossy(name.trim().to_utf8().take_first(80)), role, now: now_ms!() }, limits: Sqlite.default_query_limits })?
 					transaction.execute!({ query: "INSERT INTO room_agents (person_id, workspace, agent, model, instructions, approver, created_at) VALUES (:person, :workspace, :agent, :model, :instructions, :approver, :now);", params: { person: made.id, workspace: answers.workspace, agent: answers.agent, model: answers.model, instructions: answers.instructions, approver, now: now_ms!() } })?
 					for room in named {
 						member_added!(transaction, context, room, made.id, Bool.False)?
 					}
-					audited!(transaction, context, "agent.added", made.id, Json.to_str({ name: name.trim(), rooms: named, answers, approver }))?
+					audited!(transaction, context, "agent.added", made.id, Json.to_str({ name: name.trim(), rooms: named, answers, approver, role }))?
 					transaction.commit!()?
 					Ok(Ok(Added({ person: made.id })))
 				}
 			}
-		SetAgent({ person, answers, approver }) =>
-			match agent_refusal(context, [], [], answers, approver) {
+		SetAgent({ person, answers, approver, role }) =>
+			match agent_refusal(context, [], [], answers, approver, role) {
 				Err(why) => refused(why)
 				Ok({}) => {
 					transaction = Sqlite.begin!(db, Immediate)?
@@ -731,7 +731,8 @@ people_call! = |context, asked| {
 					if set.is_empty() {
 						return refused("there is no agent ${person}")
 					}
-					audited!(transaction, context, "agent.set", person, Json.to_str({ answers, approver }))?
+					transaction.execute!({ query: "UPDATE persons SET role = :role WHERE id = :person AND role != '';", params: { person, role } })?
+					audited!(transaction, context, "agent.set", person, Json.to_str({ answers, approver, role }))?
 					transaction.commit!()?
 					Ok(Ok(Accepted))
 				}
@@ -788,12 +789,14 @@ member_added! = |transaction, context, room_id, person, admin| {
 ## Why an operator alone adds agents, or sets what one answers with: in a
 ## workspace, as a kind of agent, in rooms of the box (`known`), its replies
 ## approved by no one or by a role there is.
-agent_refusal : Context, List(Str), List(Str), People.Answers, Str -> Try({}, Str)
-agent_refusal = |context, known, rooms, answers, approver|
+agent_refusal : Context, List(Str), List(Str), People.Answers, Str, Str -> Try({}, Str)
+agent_refusal = |context, known, rooms, answers, approver, role|
 	if context.access != Operator {
 		Err("only an operator adds agents and sets what they answer with")
 	} else if answers.workspace == "" or answers.agent == "" {
 		Err("an agent answers from a workspace, as a kind of agent")
+	} else if role == "operator" or (role != "agent" and !context.roles.any(|declared| declared.name == role)) {
+		Err("an agent holds the role agent or another the setup declares, but operator")
 	} else if approver != "" and approver != "operator" and !context.roles.any(|declared| declared.name == approver) {
 		Err("the setup declares no role ${approver}")
 	} else {

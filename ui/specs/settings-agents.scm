@@ -18,6 +18,7 @@
     (click (role button :name "Add agent"))
     (expect-value (label "Workspace") "w1")
     (expect-value (label "Agent") "claude")
+    (expect-value (label "Its role") "agent")
     (click (role button :name "Add the agent"))
     (expect-text (test-id "agent-failed") "Name the agent.")
     (fill (label "The agent's name") "Scout")
@@ -44,12 +45,15 @@
     (stub-http "paused" :url "/liton/v1/call" :status 200 :body "{\"Ok\":\"Accepted\"}")
     (run-effect 7)
     (select-option (label "Replies approved by") "staff")
+    (select-option (label "Its role") "staff")
     (click (role button :name "Save"))
     (expect-absent (role button :name "Save"))
     (stub-http "saved" :url "/liton/v1/call" :status 200 :body "{\"Ok\":\"Accepted\"}")
     (run-effect 9)
     (click (role button :name "Open Scout"))
     (expect-value (label "Replies approved by") "staff")
+    ; Its role, shown at once.
+    (expect-value (label "Its role") "staff")
     (click (role button :name "Remove the agent"))
     ; Gone at once.
     (expect-absent (text "Scout"))
