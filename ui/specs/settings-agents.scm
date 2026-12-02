@@ -18,6 +18,7 @@
     (click (role button :name "Add agent"))
     (expect-value (label "Workspace") "w1")
     (expect-value (label "Agent") "claude")
+    (expect-value (label "Its role") "agent")
     (click (role button :name "Add the agent"))
     (expect-text (test-id "agent-failed") "Name the agent.")
     (fill (label "The agent's name") "Scout")
@@ -30,11 +31,13 @@
     (expect-visible (text "Scout"))
     (stub-http "added" :url "/liton/v1/call" :status 200 :body "{\"Ok\":{\"Added\":{\"person\":\"bot\"}}}")
     (run-effect 5)
-    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"chat.v1\",\"topic\":\"sessions\",\"cursor\":\"c1\",\"events\":[]},{\"capability\":\"people.v1\",\"topic\":\"people\",\"cursor\":\"p2\",\"events\":[{\"People\":{\"people\":[{\"id\":\"dd\",\"name\":\"Dana\",\"role\":\"staff\",\"agent\":false,\"owner\":false,\"passkeys\":0,\"devices\":1},{\"id\":\"bot\",\"name\":\"Scout\",\"role\":\"agent\",\"agent\":true,\"owner\":false,\"passkeys\":0,\"devices\":0}],\"invites\":[],\"roles\":[\"staff\",\"agent\"],\"agents\":[{\"person\":\"bot\",\"answers\":{\"workspace\":\"w1\",\"agent\":\"codex\",\"model\":\"\",\"instructions\":\"Answer the dispatchers.\"},\"paused\":false,\"approver\":\"\",\"threads\":[]}]}}]}]}")
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"chat.v1\",\"topic\":\"sessions\",\"cursor\":\"c1\",\"events\":[]},{\"capability\":\"people.v1\",\"topic\":\"people\",\"cursor\":\"p2\",\"events\":[{\"People\":{\"people\":[{\"id\":\"dd\",\"name\":\"Dana\",\"role\":\"staff\",\"agent\":false,\"owner\":false,\"passkeys\":0,\"devices\":1},{\"id\":\"bot\",\"name\":\"Scout\",\"role\":\"agent\",\"agent\":true,\"owner\":false,\"passkeys\":0,\"devices\":0}],\"invites\":[],\"roles\":[\"staff\",\"agent\"],\"agents\":[{\"person\":\"bot\",\"answers\":{\"workspace\":\"w1\",\"agent\":\"codex\",\"model\":\"\",\"instructions\":\"Answer the dispatchers.\"},\"paused\":false,\"approver\":\"\",\"threads\":[],\"can\":[\"List tickets\",\"Create tickets\"]}]}}]}]}")
     (run-effect 6)
     (click (role button :name "Open Scout"))
     (expect-value (label "Agent") "codex")
     (expect-value (label "Instructions") "Answer the dispatchers.")
+    ; What its role lets its sessions do in liton.
+    (expect-text (test-id "agent-can") "List tickets · Create tickets, as its role allows.")
     (click (role button :name "Pause"))
     ; Paused at once.
     (expect-visible (text "agent · paused"))
@@ -42,12 +45,15 @@
     (stub-http "paused" :url "/liton/v1/call" :status 200 :body "{\"Ok\":\"Accepted\"}")
     (run-effect 7)
     (select-option (label "Replies approved by") "staff")
+    (select-option (label "Its role") "staff")
     (click (role button :name "Save"))
     (expect-absent (role button :name "Save"))
     (stub-http "saved" :url "/liton/v1/call" :status 200 :body "{\"Ok\":\"Accepted\"}")
     (run-effect 9)
     (click (role button :name "Open Scout"))
     (expect-value (label "Replies approved by") "staff")
+    ; Its role, shown at once.
+    (expect-value (label "Its role") "staff")
     (click (role button :name "Remove the agent"))
     ; Gone at once.
     (expect-absent (text "Scout"))

@@ -262,12 +262,16 @@ Paseo := [].{
 	## Starts an agent of the kind `agent` in `cwd`, in the workspace
 	## `workspace_id` if any, as `agent_id`: an id liton picks, which makes
 	## the same request sent again start no second agent. Paseo answers once
-	## it made the agent (see `created`).
-	create_request : { agent_id : Str, agent : Str, cwd : Str, workspace_id : Try(Str, [Missing]), model : Try(Str, [Missing]), mode : Try(Str, [Missing]), thinking : Try(Str, [Missing]), prompt : Str, request_id : Str } -> Str
-	create_request = |{ agent_id, agent, cwd, workspace_id, model, mode, thinking, prompt, request_id }| {
+	## it made the agent (see `created`). With `mcp`, its session reaches an
+	## MCP server `liton` at `url` over HTTP with the bearer `token`, and
+	## may use its `tools` without asking.
+	create_request : { agent_id : Str, agent : Str, cwd : Str, workspace_id : Try(Str, [Missing]), model : Try(Str, [Missing]), mode : Try(Str, [Missing]), thinking : Try(Str, [Missing]), prompt : Str, request_id : Str, mcp : Try({ url : Str, token : Str, tools : List(Str) }, [Missing]) } -> Str
+	create_request = |{ agent_id, agent, cwd, workspace_id, model, mode, thinking, prompt, request_id, mcp }| {
 		initial_prompt : Try(Str, [Missing])
 		initial_prompt = if (prompt.is_empty()) Err(Missing) else Ok(prompt)
-		Json.to_str({ type: "session", message: { type: "agent.create.request", requestId: request_id, agentId: agent_id, idempotencyKey: agent_id, workspaceId: workspace_id, initialPrompt: initial_prompt, config: { provider: agent, cwd, model, modeId: mode, thinkingOptionId: thinking } } })
+		mcp_servers = mcp.map_ok(|{ url, token, .. }| { liton: { type: "http", url, headers: { authorization: "Bearer ${token}" } } })
+		tool_policy = mcp.map_ok(|{ tools, .. }| { preapproved: tools.map(|tool| { kind: "mcp", server: "liton", tool }) })
+		Json.to_str({ type: "session", message: { type: "agent.create.request", requestId: request_id, agentId: agent_id, idempotencyKey: agent_id, workspaceId: workspace_id, initialPrompt: initial_prompt, config: { provider: agent, cwd, model, modeId: mode, thinkingOptionId: thinking, mcpServers: mcp_servers, toolPolicy: tool_policy } } })
 	}
 
 	## The requests that switch an agent's model, mode or thinking level,
@@ -1212,9 +1216,9 @@ expect {
 }
 
 expect
-	Paseo.create_request({ agent_id: "a1", agent: "claude", cwd: "/src/app", workspace_id: Ok("wks_1"), model: Err(Missing), mode: Err(Missing), thinking: Err(Missing), prompt: "", request_id: "r1" })
+	Paseo.create_request({ agent_id: "a1", agent: "claude", cwd: "/src/app", workspace_id: Ok("wks_1"), model: Err(Missing), mode: Err(Missing), thinking: Err(Missing), prompt: "", request_id: "r1", mcp: Err(Missing) })
 		== "{\"message\":{\"agentId\":\"a1\",\"config\":{\"cwd\":\"/src/app\",\"provider\":\"claude\"},\"idempotencyKey\":\"a1\",\"requestId\":\"r1\",\"type\":\"agent.create.request\",\"workspaceId\":\"wks_1\"},\"type\":\"session\"}"
-		and Paseo.create_request({ agent_id: "a1", agent: "claude", cwd: "/src/app", workspace_id: Err(Missing), model: Ok("opus"), mode: Ok("plan"), thinking: Ok("high"), prompt: "", request_id: "r1" })
+		and Paseo.create_request({ agent_id: "a1", agent: "claude", cwd: "/src/app", workspace_id: Err(Missing), model: Ok("opus"), mode: Ok("plan"), thinking: Ok("high"), prompt: "", request_id: "r1", mcp: Err(Missing) })
 			== "{\"message\":{\"agentId\":\"a1\",\"config\":{\"cwd\":\"/src/app\",\"modeId\":\"plan\",\"model\":\"opus\",\"provider\":\"claude\",\"thinkingOptionId\":\"high\"},\"idempotencyKey\":\"a1\",\"requestId\":\"r1\",\"type\":\"agent.create.request\"},\"type\":\"session\"}"
 
 expect {
@@ -1235,3 +1239,7 @@ expect {
 
 expect Paseo.address("127.0.0.1:6767") == Ok({ host: "127.0.0.1", port: 6767 }) and Paseo.address("[::1]:6767") == Ok({ host: "::1", port: 6767 }) and Paseo.address("::1:6767") == Ok({ host: "::1", port: 6767 })
 expect ["127.0.0.1", ":6767", "box:0", "box:http"].all(|target| Paseo.address(target) == Err(NotAnAddress))
+
+expect
+	Paseo.create_request({ agent_id: "a1", agent: "claude", cwd: "/src/app", workspace_id: Err(Missing), model: Err(Missing), mode: Err(Missing), thinking: Err(Missing), prompt: "", request_id: "r1", mcp: Ok({ url: "http://127.0.0.1:8095/liton/v1/mcp", token: "d1.s1", tools: ["list_rooms"] }) })
+		== "{\"message\":{\"agentId\":\"a1\",\"config\":{\"cwd\":\"/src/app\",\"mcpServers\":{\"liton\":{\"headers\":{\"authorization\":\"Bearer d1.s1\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8095/liton/v1/mcp\"}},\"provider\":\"claude\",\"toolPolicy\":{\"preapproved\":[{\"kind\":\"mcp\",\"server\":\"liton\",\"tool\":\"list_rooms\"}]}},\"idempotencyKey\":\"a1\",\"requestId\":\"r1\",\"type\":\"agent.create.request\"},\"type\":\"session\"}"

@@ -1216,9 +1216,10 @@ Liton := [].{
 
 	## The agent being added, or the page of one: its name and rooms when
 	## added, the workspace and agent it answers from, its model and
-	## instructions, and who approves its replies; and on its page, the
+	## instructions, its role, and who approves its replies; and on its page, the
 	## threads it answered in, each with Open session, which shows the chat
-	## behind it, Pause or Resume, and Remove.
+	## behind it, what its role lets it do in liton, Pause or Resume, and
+	## Remove.
 	agent_card : State(Ctx, Model.State) -> Elem(Ctx)
 	agent_card = |model| {
 		form = model.signal().map(|state| state.people.agent)
@@ -1249,6 +1250,7 @@ Liton := [].{
 								),
 							|| Engine.text(""),
 						),
+						Html.div("settings-row", [Engine.text("Its role"), Dropdown.select(Engine.const("Its role"), form.map(|shown| shown.role), [], Liton.choices(model.signal().map(|state| PeopleDesk.agent_roles(state.people).map(|role| { value: role, label: role }))), set(|shown, role| { ..shown, role }))]),
 						Html.div("settings-row", [Engine.text("Replies approved by"), Dropdown.select(Engine.const("Replies approved by"), form.map(|shown| shown.approver), [], [Dropdown.option("", "No one")].concat(Liton.choices(model.signal().map(|state| PeopleDesk.invite_roles(state.people).map(|role| { value: role, label: role })))), set(|shown, approver| { ..shown, approver }))]),
 						Html.div(
 							"settings-row",
@@ -1257,6 +1259,11 @@ Liton := [].{
 								Html.button("Cancel", [], model.update(|state| { ..state, people: { ..state.people, agent: PeopleDesk.no_agent } })),
 								Html.p_s(form.map(|shown| shown.failed), [Engine.class("help"), Engine.attr("role", "alert"), Engine.test_id("agent-failed")]),
 							],
+						),
+						Engine.when(
+							adding.map(|yes| !yes),
+							|| Html.div("settings-row", [Engine.text("In liton"), Html.p_s(model.signal().map(|state| PeopleDesk.can(PeopleDesk.shown(state.people), state.people.agent.person)), [Engine.class("help"), Engine.test_id("agent-can")])]),
+							|| Engine.text(""),
 						),
 						Engine.each(
 							model.signal().map(|state| PeopleDesk.shown(state.people).agents.find_first(|agent| agent.person == state.people.agent.person).map_ok(|agent| agent.threads) ?? []),

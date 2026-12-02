@@ -194,6 +194,61 @@ Mock := [].{
 	on_create = |prompt|
 		if (prompt.is_empty()) [{ delay_ms: 0, event: StatusChanged(Idle) }] else Mock.on_message(prompt, 1).map(|scheduled| if (scheduled.event == StatusChanged(Running)) { ..scheduled, delay_ms: 0 } else scheduled)
 
+	## A tool the mock's agent called, with the JSON it passed, what it
+	## answered and whether that failed.
+	Used : { tool : Str, input : Str, output : Str, failed : Bool }
+
+	## Whether a prompt's last line asks the agent to file something as a
+	## ticket, which the mock does with its session's tools (`tickets_used`).
+	files_ticket : Str -> Bool
+	files_ticket = |prompt| (prompt.trim().split_on("\n").last() ?? "").with_ascii_lowercased().contains("as a ticket")
+
+	## The arguments of the ticket the mock files for a prompt, in the
+	## first project of the daemon's own `list_tickets` answered, or else the
+	## first: its title the prompt's last line, its body the prompt.
+	ticket_asked : Str, Str -> Try(Str, [NoProject])
+	ticket_asked = |prompt, listed| {
+		answer : Try([Ok([Listed({ sources : List({ id : Str, provider : Str }) }), Other]), Err({ message : Str })], _)
+		answer = Json.parse(listed)
+		sources = match answer {
+			Ok(Ok(Listed({ sources: found }))) => found
+			_ => []
+		}
+		said = prompt.trim().split_on("\n").last() ?? ""
+		title = Str.from_utf8_lossy((said.split_first(": ").map_ok(|{ after, .. }| after) ?? said).to_utf8().take_first(80))
+		match sources.find_first(|source| source.provider == "tickets").map_err(|_| sources.first()) {
+			Ok(source) => Ok(Json.to_str({ project: source.id, title, body: prompt }))
+			Err(Ok(source)) => Ok(Json.to_str({ project: source.id, title, body: prompt }))
+			Err(Err(_)) => Err(NoProject)
+		}
+	}
+
+	## What follows a first prompt the agent answered with `used` tools: each
+	## call and its result, then its answer, the key of a ticket it made or
+	## why it couldn't.
+	on_tools : Str, List(Used) -> List(Scheduled)
+	on_tools = |prompt, used| {
+		created : Try([Ok([Created({ key : Str }), Other]), Err({ message : Str })], _)
+		created = Json.parse(used.last().map_ok(|last| last.output) ?? "")
+		reply =
+			match (used.last(), created) {
+				(Ok({ failed: Bool.False, .. }), Ok(Ok(Created({ key })))) => "Filed it as ${key}."
+				(Ok(last), _) => "I couldn't file it: ${last.output}"
+				(Err(_), _) => "I couldn't file it: I have no tools for tickets."
+			}
+		calls = used.map_with_index(
+			|{ tool, input, output, failed }, index| {
+				call_id = "tool-${index.to_str()}"
+				at = 300 * (index.to_u64() + 1)
+				[{ delay_ms: at, event: ToolCall({ call_id, tool: "mcp__liton__${tool}", input }) }, { delay_ms: at + 150, event: ToolResult({ call_id, output, failed }) }]
+			},
+		)
+		done = 300 * (used.len() + 1)
+		[{ delay_ms: 0, event: Chat.user_message(prompt) }, { delay_ms: 0, event: StatusChanged(Running) }]
+			.concat(calls.join())
+			.concat([{ delay_ms: done, event: AgentMessage({ text: reply }) }, { delay_ms: done, event: StatusChanged(Idle) }])
+	}
+
 	## `scheduled`, run from `at` (ms since the epoch), with each turn's end
 	## before the status that ends it: a turn starts when the agent runs, or
 	## at `started` if it was already working, and ends when it is idle,
@@ -729,4 +784,22 @@ expect {
 	reports = Mock.usage_reports([{ agent: "codex", asked: 3 }], 3_600_000)
 	weekly = |source| reports.find_first(|report| report.source == source).map_ok(|report| Usage.weekly(report).map_ok(|window| (window.used_pct, window.resets_at)))
 	reports.map(|report| report.source) == ["claude", "codex"] and weekly("codex") == Ok(Ok((Ok(37), Ok("1970-01-08T00:00:00.000Z")))) and weekly("claude") == Ok(Ok((Ok(31), Ok("1970-01-08T00:00:00.000Z"))))
+}
+
+expect {
+	prompt = "Scout in #Front desk\n\nThe thread so far:\nDana: @Scout file that as a ticket"
+	listed = "{\"Ok\":{\"Listed\":{\"sources\":[{\"id\":\"mock/liton\",\"provider\":\"mock\"},{\"id\":\"tickets/p1\",\"provider\":\"tickets\"}],\"tickets\":[]}}}"
+	asked = Mock.ticket_asked(prompt, listed)
+	used = [{ tool: "list_tickets", input: "{}", output: listed, failed: Bool.False }, { tool: "create_ticket", input: "", output: "{\"Ok\":{\"Created\":{\"id\":\"tickets/1\",\"key\":\"FD-1\"}}}", failed: Bool.False }]
+	refused = [{ tool: "list_tickets", input: "{}", output: "not yours", failed: Bool.True }]
+	replies = |scheduled| scheduled.keep_oks(
+		|item| match item.event {
+			AgentMessage({ text }) => Ok(text)
+			_ => Err(NotSaid)
+		},
+	)
+	Mock.files_ticket(prompt) and !Mock.files_ticket("a ticket\nthanks")
+		and asked.map_ok(|args| args.contains("\"project\":\"tickets/p1\"") and args.contains("\"title\":\"@Scout file that as a ticket\"")) == Ok(Bool.True)
+		and Mock.ticket_asked(prompt, "nope") == Err(NoProject)
+		and replies(Mock.on_tools(prompt, used)) == ["Filed it as FD-1."] and replies(Mock.on_tools(prompt, refused)) == ["I couldn't file it: not yours"]
 }

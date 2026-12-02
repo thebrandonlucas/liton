@@ -692,15 +692,19 @@ operators alone follow, is the latest 200 changes to people, passkeys,
 devices, invites, rooms and their members, who made each and when.
 
 An agent the daemon answers as is added, not invited: an operator's
-`AddAgent` makes a person holding the role `agent`, a member of its rooms
+`AddAgent` makes a person holding `role`, `agent` or another role the
+setup declares but `operator`, a member of its rooms
 at once, with no device or link, and answers `{"Added": {"person"}}`. The
 topic `people` lists each such agent under `agents`, `{"person",
-"answers", "paused", "approver"}`: what it answers with, `{"workspace",
+"answers", "paused", "approver", "threads", "can"}`: what it answers with, `{"workspace",
 "agent", "model", "instructions"}`, the workspace (workspaces.v1) whose
 provider runs its sessions, the kind of agent (chat.v1's `agents`), its
 model, "" for the agent's default, and what each session starts with;
-whether it is paused; and the role whose people approve its replies, ""
-for none. An operator changes these with `SetAgent` and `Pause`, and
+whether it is paused; the role whose people approve its replies, ""
+for none; and `can`, what its role lets its sessions do in liton (Agents):
+the titles of their tools, such as `"Create tickets"`, and, when the role
+limits its tickets to `projects`, `"In the projects Feedback"`. An
+operator changes these, and its role, with `SetAgent` and `Pause`, and
 `Remove` takes the agent out of its rooms, as it does a person.
 
 Such an agent is chat routed by mentions. A message that mentions it in a
@@ -714,7 +718,7 @@ since, steering the turn it works on if one runs (`SendMessage` with
 the agent `Typing` meanwhile, and once the turn ends, the agent's last
 message of it is posted there as the agent. A room agent reads its
 project and runs no commands: the daemon denies whatever its session asks
-permission for. It reads those turns while clients poll, at most once a
+permission for, and acts in liton only through the tools its role allows (Agents). It reads those turns while clients poll, at most once a
 second, from the timelines it keeps, so it asks a provider such as Paseo
 nothing a poll of them wouldn't. A paused or removed agent answers no
 more. Each agent's `threads` lists `{"room_id", "root", "session_id"}`,
@@ -731,7 +735,7 @@ says, edited or not, and `{"Drop": {"held_id"}}` throws it away, each
 answering `Accepted` or `Rejected` with why, and noted in the audit.
 
 ```json
-{ "capability": "people.v1", "request": { "AddAgent": { "name": "Scout", "rooms": ["front-desk"], "answers": { "workspace": "main", "agent": "claude", "model": "", "instructions": "You answer the front desk." }, "approver": "" } } }
+{ "capability": "people.v1", "request": { "AddAgent": { "name": "Scout", "rooms": ["front-desk"], "answers": { "workspace": "main", "agent": "claude", "model": "", "instructions": "You answer the front desk." }, "approver": "", "role": "agent" } } }
 { "Ok": { "Added": { "person": "5f1c0a7e2b9d4c13" } } }
 { "capability": "people.v1", "request": { "Pause": { "person": "5f1c0a7e2b9d4c13", "paused": true } } }
 { "Ok": "Accepted" }
@@ -1344,8 +1348,50 @@ can't be run.
 
 ## Agents
 
-The daemon's MCP face offers each capability's calls as tools and its topics as
-resources, so an agent works with the same capabilities as a person.
+The daemon's MCP face, `POST /liton/v1/mcp`, offers capabilities' calls as
+tools, so an agent works with the same capabilities as a person, as a
+person. It speaks MCP's Streamable HTTP without streams: each POST holds
+one JSON-RPC message, answered as JSON, a notification `202` with nothing,
+and a `GET` is `405`. It answers only a device signed in with a token,
+`401` to anything else even where the daemon needs no device, and acts as
+that device's person: the tools it lists are those of the capabilities
+their role allows, and each `tools/call` is a `/liton/v1/call` the daemon
+checks as it does any client's, including a role's `projects`. A tool's
+result is the call's answer as text, `isError` when it is `Err` or
+`Rejected`; a tool the role doesn't allow is a JSON-RPC error `-32602`.
+Each call, and each refusal, is in the audit (`tool.called`,
+`tool.refused`), by the person and device.
+
+| tool | capability | call |
+|---|---|---|
+| `list_tickets` `{"text"?, "closed"?}` | tickets.v1 | `ListTickets`, open and started unless `closed` |
+| `get_ticket` `{"ticket_id"}` | tickets.v1 | `GetTicket` |
+| `create_ticket` `{"project", "title", "body"?, "labels"?}` | tickets.v1 | `CreateTicket` in the source `project` |
+| `comment_on_ticket` `{"ticket_id", "body"}` | tickets.v1 | `Comment` |
+| `move_ticket` `{"ticket_id", "status_id"}` | tickets.v1 | `SetStatus` |
+| `list_rooms` `{}` | rooms.v1 | `ListRooms` |
+| `send_message` `{"room_id", "text"}` | rooms.v1 | `Send`, at the top level |
+
+A room agent's session (people.v1, `AddAgent`) is given the face: the
+daemon makes a token device of the agent's for each session it starts,
+named for the room, and passes the face to the session as an MCP server
+`liton` at `LITON_MCP_URL` with that token, its tools allowed without
+asking. The session's first prompt names what they let it do. The token
+is the agent's own: removing the agent revokes it, and a paused agent's
+gets no tools. The tools a call may use are its role's when it is made, so
+changing the agent's role (`SetAgent`) takes effect at once, though a
+session started before asks permission, which is denied, for a tool it
+wasn't given. An agent whose replies wait for approval gets no
+`send_message`, which would post around it, and one whose role allows no
+tool gets no face. The session still runs no commands of its own.
+
+```json
+POST /liton/v1/mcp  Authorization: Bearer <token>
+{ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "create_ticket", "arguments": { "project": "tickets/4f2a91c07b3e5d18", "title": "The printer jams" } } }
+{ "jsonrpc": "2.0", "id": 3, "result": { "content": [{ "text": "{\"Ok\":{\"Created\":{\"id\":\"tickets/7\",\"key\":\"FD-7\"}}}", "type": "text" }], "isError": false } }
+```
+
+Topics aren't offered as resources yet.
 
 ## Open questions
 

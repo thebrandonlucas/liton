@@ -525,6 +525,13 @@ pub fn build(b: *std.Build) void {
     run_room_agents.step.dependOn(&install_daemon.step);
     run_room_agents.step.dependOn(&install_cli.step);
     e2e_step.dependOn(&run_room_agents.step);
+    // A room agent's session acting through the daemon's MCP face, as far
+    // as its role allows.
+    const run_agent_tools = b.addSystemCommand(&.{ "node", "e2e/agent-tools.mjs" });
+    run_agent_tools.has_side_effects = true;
+    run_agent_tools.step.dependOn(&install_daemon.step);
+    run_agent_tools.step.dependOn(&install_cli.step);
+    e2e_step.dependOn(&run_agent_tools.step);
     // Registers a passkey and signs in with it, in headless Chrome with a
     // virtual authenticator.
     const run_passkeys = b.addSystemCommand(&.{ "node", "e2e/passkeys.mjs" });
