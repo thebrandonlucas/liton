@@ -267,6 +267,22 @@ try {
     await click("Settings", "button", "Developer preset");
     await click("Settings", ".settings-close", "Back");
   });
+  await step("Report a problem with liton, from the connection menu, files a ticket in the Feedback project with the context the page attaches", async () => {
+    const call = async (request) => (await (await fetch(`${base}/liton/v1/call`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ capability: "tickets.v1", request }) })).json()).Ok;
+    await call({ CreateProject: { name: "Feedback", prefix: "FB" } });
+    await page.click('[data-testid="connection"]');
+    await (await page.evaluateHandle(() => [...document.querySelectorAll("button")].find((b) => b.textContent === "Report a problem with liton"))).click();
+    const dialog = 'section[aria-label="Report a problem"]';
+    await until("the browser attached", () => page.evaluate((dialog) => document.querySelector(dialog)?.textContent.includes("Browser"), dialog));
+    await (await page.$(`${dialog} input[aria-label="What went wrong"]`)).type("Search never finishes");
+    await (await page.$(`${dialog} button[type="submit"]`)).click();
+    await until("the ticket filed", () => page.evaluate((dialog) => document.querySelector(dialog)?.textContent.includes("Filed as FB-1"), dialog));
+    const filed = (await call({ ListTickets: { sources: [], kinds: [], assignee: "Anyone", label: "", text: "FB-1" } })).Listed.tickets[0];
+    const { body } = (await call({ GetTicket: { ticket_id: filed.id } })).Ticket;
+    assert.equal(filed.title, "Search never finishes");
+    for (const item of ["**liton:**", "**Where:**", "**Browser:** Mozilla/"]) assert.ok(body.includes(item), `${item} in ${body}`);
+    await (await page.evaluateHandle((dialog) => [...document.querySelectorAll(`${dialog} button`)].find((b) => b.textContent === "Close"), dialog)).click();
+  });
   await step("on a phone, the Workbench opens on the chat, and the strip scrolls to the workspaces", async () => {
     await page.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 800, deviceScaleFactor: 1, mobile: true });
     await page.goto(`${base}/`);
