@@ -141,7 +141,7 @@ import WebAuthn
 ## the owner's id, the person asking (the owner where no device
 ## need be), and what their role lets them do (`Access`), of the setup's
 ## roles.
-Context : { db : Sqlite.Db, allowed_hosts : List(Str), auth : Auth.Mode, mock : Mock.Parts, paseo : Try(PaseoDaemon, [Disabled]), summary_model : Try(Str, [Off]), speech : Try(LocalSpeech.Engine, [Disabled]), remotes : List(Remote.Endpoint), remote_interval_ms : I64, tickets_interval_ms : I64, transformers : List(Transformer.Part), setup : Setup.Offered, upstream : [Ask, Cached], asking : [Device(Str), Open], owner : Str, person : Str, rp_id : Str, verify : Str, roles : List(Setup.Role), access : Access }
+Context : { db : Sqlite.Db, allowed_hosts : List(Str), auth : Auth.Mode, mock : Mock.Parts, paseo : Try(PaseoDaemon, [Disabled]), summary_model : Try(Str, [Off]), speech : Try(LocalSpeech.Engine, [Disabled]), remotes : List(Remote.Endpoint), remote_interval_ms : I64, tickets_interval_ms : I64, transformers : List(Transformer.Part), setup : Setup.Offered, upstream : [Ask, Cached], asking : [Device(Str), Open], owner : Str, person : Str, rp_id : Str, verify : Str, roles : List(Setup.Role), access : Access, ui_path : Str }
 
 ## Where the Paseo daemon is, and its password.
 PaseoDaemon : { host : Str, port : U16, password : Str }
@@ -192,7 +192,8 @@ init! = || {
 	remotes = checked!(Remote.declared(setup.remotes, env_or!("LITON_PROVIDERS", "")))?
 	remote_interval_ms = I64.from_str(env_or!("LITON_PROVIDERS_INTERVAL_MS", "1000")) ?? 1_000
 	tickets_interval_ms = I64.from_str(env_or!("LITON_TICKETS_INTERVAL_MS", "15000")) ?? 15_000
-	ui = Server.file_root({ id: "ui", path: Path.utf8(env_or!("LITON_UI", "zig-out/www")) })
+	ui_path = env_or!("LITON_UI", "zig-out/www")
+	ui = Server.file_root({ id: "ui", path: Path.utf8(ui_path) })
 	docs_path = env_or!("LITON_DOCS", "zig-out/docs")
 	docs = Server.file_root({ id: "docs", path: Path.utf8(docs_path) })
 	# Without the docs built, no /docs, as the platform refuses a missing root.
@@ -218,7 +219,7 @@ init! = || {
 		}
 	seeded_remotes = remotes.map(|endpoint| { name: endpoint.name, kind: "Liton", target: endpoint.url, secret: remote_token(tokens, endpoint.name) ?? "", origin: if (from_environment.contains(endpoint.name)) "Environment" else "Setup" })
 	hosts_seeded!(db, seeded_paseo.concat(seeded_remotes)) ? |_| Exit(3)
-	context = hosted!({ db, allowed_hosts, auth, mock, paseo, summary_model, speech, remotes, remote_interval_ms, tickets_interval_ms, transformers, setup: Setup.offered(setup), upstream: Ask, asking: Open, owner, person: owner, rp_id: env_or!("LITON_RP_ID", "").trim(), verify: env_or!("LITON_VERIFY", verify_beside!()), roles: setup.roles, access: Operator }) ? |_| Exit(3)
+	context = hosted!({ db, allowed_hosts, auth, mock, paseo, summary_model, speech, remotes, remote_interval_ms, tickets_interval_ms, transformers, setup: Setup.offered(setup), upstream: Ask, asking: Open, owner, person: owner, rp_id: env_or!("LITON_RP_ID", "").trim(), verify: env_or!("LITON_VERIFY", verify_beside!()), roles: setup.roles, access: Operator, ui_path }) ? |_| Exit(3)
 	# Each remote starts unasked, and its manifest is asked for at once.
 	Sqlite.execute!({ db, query: "DELETE FROM remotes;", params: {} }) ? |_| Exit(3)
 	Sqlite.execute!({ db, query: "INSERT INTO remotes (name) SELECT name FROM hosts WHERE kind = 'Liton';", params: {} }) ? |_| Exit(3)
@@ -1335,7 +1336,17 @@ manifest! = |context, address_given| {
 		Operator => { role: "operator", locked: Bool.False }
 		Holding(role) => { role: role.name, locked: role.locked }
 	}
-	Ok(json(Json.to_str({ protocol, daemon, providers, transformers, topics, setup: setup_to(context.access, context.setup), access, address: address_given })))
+	Ok(json(Json.to_str({ protocol, daemon, providers, transformers, topics, setup: setup_to(context.access, context.setup), access, address: address_given, version: served_version!(context) })))
+}
+
+## The version of liton the daemon serves, as its build wrote it beside the
+## UI (version.json), read each time, so a UI deployed without restarting
+## the daemon is told; none without one.
+served_version! : Context => Try(Manifest.Version, [Missing])
+served_version! = |context| {
+	read : Try(Manifest.Version, _)
+	read = Json.parse(Path.read_utf8!(Path.utf8("${context.ui_path}/version.json")) ?? "")
+	read.map_err(|_| Missing)
 }
 
 ## What a device's role lets it do: everything, the owner's and any key's
@@ -1644,7 +1655,7 @@ polled_topics! = |context0, request| {
 				}
 			}
 			polled : Protocol.Polled
-			polled = { topics: $updates, refresh: if (context.upstream == Cached) Ok(context.paseo.is_ok() or !context.remotes.is_empty()) else Err(Missing), sign_ins: sign_ins!(context)? }
+			polled = { topics: $updates, refresh: if (context.upstream == Cached) Ok(context.paseo.is_ok() or !context.remotes.is_empty()) else Err(Missing), sign_ins: sign_ins!(context)?, version: served_version!(context) }
 			Ok(json(Json.to_str(polled)))
 		}
 	}

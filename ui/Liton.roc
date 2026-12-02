@@ -39,6 +39,7 @@ import InboxDesk
 import Menu
 import Summary
 import Pairing
+import ReportDesk
 
 Liton := [].{
 
@@ -169,6 +170,7 @@ Liton := [].{
 					|| Html.div_attrs([Engine.class("menu-backdrop"), Engine.test_id("menu-backdrop"), Engine.on_click(model.update(|state| { ..state, menu: "" }))], []),
 					|| Engine.text(""),
 				),
+				Liton.report_dialog(model),
 				Liton.palette(model),
 				Liton.shortcuts(model),
 				Pairing.screen(model),
@@ -316,6 +318,8 @@ Liton := [].{
 				Engine.when(model.signal().map(|state| !state.hosts.listed.is_empty()), || Menu.item(Engine.const("hosts"), Engine.const("Hosts settings"), model.update(|state| { ..Model.show_section(if (state.show_settings) state else Model.toggle_settings(state), "hosts"), menu: "" })), || Engine.text("")),
 				Engine.when(model.signal().map(|state| state.capabilities.contains(Capability.usage_v1) or state.capabilities.contains(Capability.limits_v1)), || Menu.item(Engine.const("usage"), Engine.const("Usage & limits"), model.update(|state| { ..Model.show_section(if (state.show_settings) state else Model.toggle_settings(state), "usage"), menu: "" })), || Engine.text("")),
 				Menu.item(Engine.const("host"), Engine.const("Host settings"), model.update(|state| { ..Model.show_section(if (state.show_settings) state else Model.toggle_settings(state), "host"), menu: "" })),
+				# Into the box's Feedback project (ui/ReportDesk.roc).
+				Engine.when(model.signal().map(Model.reportable), || Menu.item(Engine.const("report"), Engine.const("Report a problem with liton"), model.update(Model.open_report)), || Engine.text("")),
 			],
 		)
 	}
@@ -408,7 +412,7 @@ Liton := [].{
 					# The setup's presets and themes, which a daemon may leave out.
 					match (res, decoded) {
 						(Err(Status(401)), _) => Pairing.refused(state)
-						(_, Ok(offered)) => Model.set_up({ ..Model.advertise(state, offered), locked: Liton.locked_by(text), people: { ..state.people, address: Liton.address_in(text) } }, Setup.offered_from_json(text) ?? Setup.offered(Setup.empty))
+						(_, Ok(offered)) => Model.set_up(Model.served({ ..Model.advertise(state, offered), locked: Liton.locked_by(text), people: { ..state.people, address: Liton.address_in(text) } }, Liton.version_in(text)), Setup.offered_from_json(text) ?? Setup.offered(Setup.empty))
 						(_, Err(_)) => { ..state, notice: "Could not read the daemon's manifest.", unreachable: Bool.True }
 					}
 				},
@@ -430,7 +434,7 @@ Liton := [].{
 					decoded = Json.parse(res ?? "")
 					match (res, decoded) {
 						(Err(Status(401)), _) => Pairing.refused(Model.poll_failed(state))
-						(_, Ok(answer)) => Model.polled({ ..state, unreachable: Bool.False, refresh: { ..state.refresh, offered: answer.refresh == Ok(Bool.True) }, sign_ins: answer.sign_ins ?? [] }, poll, answer.topics)
+						(_, Ok(answer)) => Model.polled(Model.served({ ..state, unreachable: Bool.False, refresh: { ..state.refresh, offered: answer.refresh == Ok(Bool.True) }, sign_ins: answer.sign_ins ?? [] }, answer.version), poll, answer.topics)
 						(_, Err(_)) => Model.poll_failed(state)
 					}
 				},
@@ -490,6 +494,7 @@ Liton := [].{
 						"limits.v1" => Model.limits_answered(state, outbox.serial, res ?? "")
 						"usage.v1" => Model.usage_answered(state, outbox.serial, res ?? "")
 						"people.v1" => Model.people_answered(state, outbox.serial, res ?? "")
+						"report" => Model.report_answered(state, outbox.serial, res ?? "")
 						"edit" => Model.edit_answered(state, outbox.serial, res ?? "")
 						_ => Model.created(state, outbox.serial, res ?? "")
 					},
@@ -518,6 +523,13 @@ Liton := [].{
 		Engine.watch_changes(model.signal().map(|state| state.drafts_rewritten), |rewritten| [Engine.command(ApplyValue("composer-${rewritten.pane}")), Engine.command(Focus("composer-${rewritten.pane}"))], Engine.ignore({})),
 		# The pane that jumped is the latest in `jumps`.
 		Engine.watch_changes(model.signal().map(|state| state.jumps), |jumps| jumps.last().map_ok(|jumped| [Engine.command(Focus("latest-${jumped.pane}"))]) ?? [], Engine.ignore({})),
+		# A report of a problem opened attaches the browser it is written in.
+		Engine.watch_changes(
+			model.signal().map(|state| state.report.open),
+			|open| if (open) [Ports.browser.ask({})] else [],
+			model.on_result(|state, _, res| Model.with_report(state, |report| ReportDesk.with_browser(report, res ?? ""))),
+		),
+		Engine.watch_changes(model.signal().map(|state| state.reloads), |_| [Engine.command(Ports.reload.send({}))], Engine.ignore({})),
 		Engine.watch_changes(
 			model.signal().map(|state| state.clipboard),
 			|clipboard| [Ports.copy.ask(clipboard.text)],
@@ -607,6 +619,14 @@ Liton := [].{
 		said : Try({ address : Str }, _)
 		said = Json.parse(text)
 		said.map_ok(|{ address }| address) ?? ""
+	}
+
+	## The version of liton a manifest says the daemon serves, if it says.
+	version_in : Str -> Try(Manifest.Version, [Missing])
+	version_in = |text| {
+		said : Try({ version : Manifest.Version }, _)
+		said = Json.parse(text)
+		said.map_ok(|{ version }| version).map_err(|_| Missing)
 	}
 
 	## Whether a manifest's `access` says this device's UI is locked; one
@@ -764,6 +784,12 @@ Liton := [].{
 					|| Html.div_attrs([Engine.class("toast waiting"), Engine.attr("role", "status"), Engine.test_id("daemon-waited")], [Spinner.spinner("Connecting", Inline), Html.span_s(model.signal().map(|state| if (Model.daemon_waited(state) == Unreachable) "Can't reach the daemon. Trying again…" else "Waiting for the daemon…"), [])]),
 					|| Engine.text(""),
 				),
+				# A tab left open across an upgrade runs the old UI until reloaded.
+				Engine.when(
+					model.signal().map(Model.outdated),
+					|| Html.div_attrs([Engine.class("toast"), Engine.attr("role", "status"), Engine.test_id("outdated")], [Html.span_s(Engine.const("A new version of liton is available."), []), Html.button("Reload to update", [Engine.class("primary")], model.update(Model.reload))]),
+					|| Engine.text(""),
+				),
 				Liton.notice(model),
 			],
 		)
@@ -773,7 +799,7 @@ Liton := [].{
 	notice = |model|
 		Engine.when(
 			model.signal().map(|state| !state.notice.is_empty()),
-			|| Html.div_attrs([Engine.class("toast"), Engine.attr("role", "status")], [Html.span_s(model.signal().map(|state| state.notice), [Engine.test_id("notice")]), Liton.icon_button(Engine.const("Dismiss"), "icon dismiss", model.update(|state| { ..state, notice: "" }))]),
+			|| Html.div_attrs([Engine.class("toast"), Engine.attr("role", "status")], [Html.span_s(model.signal().map(|state| state.notice), [Engine.test_id("notice")]), Engine.when(model.signal().map(Model.reportable), || Html.button("Report a problem", [], model.update(Model.open_report)), || Engine.text("")), Liton.icon_button(Engine.const("Dismiss"), "icon dismiss", model.update(|state| { ..state, notice: "" }))]),
 			|| Engine.text(""),
 		)
 
@@ -872,7 +898,7 @@ Liton := [].{
 								shown("appearance", || Liton.appearance(model)),
 								shown("keys", || Liton.keys_section(model)),
 								shown("voice", || Liton.voice_section(model)),
-								shown("about", || Liton.about),
+								shown("about", || Liton.about(model)),
 								shown("host", || Liton.host_section(model)),
 								shown("hosts", || Liton.hosts_section(model)),
 								shown("usage", || Liton.usage_section(model)),
@@ -1038,12 +1064,14 @@ Liton := [].{
 			],
 		)
 
-	## The versions of what this UI speaks, and its API docs.
-	about : Elem(Ctx)
-	about =
+	## The version of liton this page runs, the versions of what it speaks,
+	## and its API docs.
+	about : State(Ctx, Model.State) -> Elem(Ctx)
+	about = |model|
 		Liton.settings_card(
 			"liton",
 			[
+				Html.div("settings-row", [Html.p("Version", ""), Html.p_s(model.signal().map(|state| if (state.version.running.is_empty()) "Not told by the daemon" else state.version.running), [Engine.class("help")])]),
 				Html.div("settings-row", [Html.p("Protocol", ""), Html.p("liton/v1, version ${Manifest.protocol.to_str()}", "help")]),
 				Html.div("settings-row", [Html.p("Snapshots", ""), Html.p("version ${Setup.snapshot_version.to_str()}", "help")]),
 				Html.div("settings-row", [Html.p("Docs", ""), Engine.element("a", [Engine.attr("href", "/docs/index.html"), Engine.attr("target", "_blank"), Engine.attr("rel", "noopener noreferrer"), Engine.class("help")], [Engine.text("The API, from the code's comments")])]),
@@ -1353,6 +1381,78 @@ Liton := [].{
 	host_badge : Signal(ctx, Model.State), Signal(ctx, Str) -> Elem(ctx)
 	host_badge = |state, host|
 		Html.span_s(host, [Engine.class_s(host.map2(state, |named, shown| if (named.is_empty()) "host-badge empty" else "host-badge host-hue-${HostDesk.hue(shown.hosts.listed, named).to_str()}")), Engine.test_id("host-badge")])
+
+	## The dialog reporting a problem with liton (ui/ReportDesk.roc): what
+	## went wrong, in a title and a description, and the context attached,
+	## each item of which can be removed; once sent, the ticket it filed.
+	report_dialog : State(Ctx, Model.State) -> Elem(Ctx)
+	report_dialog = |model| {
+		report = model.signal().map(|state| state.report)
+		set = |change| model.set_value(|state, text| Model.with_report(state, |shown| change(shown, text)))
+		close = model.update(|state| { ..state, report: ReportDesk.closed })
+		filed_key = report.map(|shown| shown.filed.map_ok(|filed| filed.key) ?? "")
+		Engine.when(
+			report.map(|shown| shown.open),
+			||
+				Html.div(
+					"palette-layer",
+					[
+						Html.div_attrs([Engine.class("palette-backdrop"), Engine.on_click(close)], []),
+						Html.section_attrs(
+							"Report a problem",
+							[Engine.class("palette host-dialog report-dialog"), Engine.attr("role", "dialog")],
+							[
+								Engine.when(
+									report.map(|shown| shown.filed.is_ok()),
+									||
+										Html.div(
+											"report-filed",
+											[
+												Html.h2_s(filed_key.map(|key| "Filed as ${key}"), []),
+												Html.p("Thank you. Its status shows on the Feedback deck as it is worked on.", "help"),
+												Html.div("host-actions", [Html.button("Close", [], close), Html.button_s(filed_key.map(|key| "Open ${key}"), [Engine.class("primary")], model.update(Model.open_filed))]),
+											],
+										),
+									||
+										Html.form(
+											"Report a problem",
+											[Engine.on("submit", model.update(Model.send_report))],
+											[
+												Html.h2_s(Engine.const("Report a problem with liton"), []),
+												Html.text_input(Engine.const("What went wrong"), "text", report.map(|shown| shown.title), [Engine.attr("placeholder", "In a few words, such as: Search never finishes")], set(|shown, title| { ..shown, title })),
+												Html.textarea(Engine.const("Details"), report.map(|shown| shown.body), [Engine.attr("rows", "4"), Engine.attr("placeholder", "What you did, what you expected, and what happened")], set(|shown, body| { ..shown, body })),
+												Html.p_s(report.map(|shown| if (shown.context.is_empty()) "Nothing else is sent." else "Sent with it, to help find the cause; remove what you'd rather not send:"), [Engine.class("help")]),
+												Engine.each(
+													report.map(|shown| shown.context.map_with_index(|item, index| { item, index })),
+													|entry| entry.index.to_str(),
+													|row|
+														Html.div(
+															"report-context",
+															[
+																Html.span_s(row.field(|entry| entry.item.label), [Engine.class("settings-row-title")]),
+																Html.span_s(row.field(|entry| entry.item.value), [Engine.class("help")]),
+																Liton.icon_button(row.field(|entry| "Remove ${entry.item.label}"), "icon dismiss", model.lift_row().update_by(row.field(|entry| entry.index), |state, index| Model.with_report(state, |shown| ReportDesk.without(shown, index)))),
+															],
+														),
+												),
+												Html.p_s(report.map(|shown| shown.failed), [Engine.class("pair-failed"), Engine.attr("role", "alert"), Engine.test_id("report-failed")]),
+												Html.div(
+													"host-actions",
+													[
+														Html.button("Cancel", [], close),
+														Html.button_s(report.map(|shown| if (shown.sending) "Sending…" else "Send report"), [Engine.attr("type", "submit"), Engine.class("primary"), Html.boolean("disabled", report.map(|shown| shown.sending))], model.update(Model.send_report)),
+													],
+												),
+											],
+										),
+								),
+							],
+						),
+					],
+				),
+			|| Engine.text(""),
+		)
+	}
 
 	## The dialog adding a host, or changing one: its kind and name only
 	## while adding, its target, label and password or token, which is sent
