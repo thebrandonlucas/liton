@@ -224,6 +224,7 @@ init! = || {
 	Sqlite.execute!({ db, query: "INSERT INTO remotes (name) SELECT name FROM hosts WHERE kind = 'Liton';", params: {} }) ? |_| Exit(3)
 	remotes_cycle!(context) ? |_| Exit(3)
 	setup_rooms_kept!(context, setup.rooms) ? |_| Exit(3)
+	setup_projects_kept!(context, setup.projects) ? |_| Exit(3)
 	Ok({ config, context })
 }
 
@@ -258,6 +259,22 @@ setup_rooms_kept! = |context, declared| {
 		transaction = Sqlite.begin!(context.db, Immediate)?
 		member_added!(transaction, context, RoomStore.id_of_name(room.name), context.owner, Bool.True)?
 		transaction.commit!()?
+	}
+	Ok({})
+}
+
+## Keeps the setup's ticket projects: makes those the box has none of the
+## name of, as on a box rebuilt from its setup, and logs why one can't be,
+## such as its prefix being another project's.
+setup_projects_kept! : Context, List(Setup.Project) => Try({}, _)
+setup_projects_kept! = |context, declared| {
+	for project in declared {
+		if !ticket_projects!(context.db)?.any(|kept| kept.name == project.name.trim()) {
+			match tickets_call!(context, Err(Missing), CreateProject(project))? {
+				Ok(_) => {}
+				Err({ message, .. }) => logged!("liton: can't make the setup's project ${project.name}: ${message}")
+			}
+		}
 	}
 	Ok({})
 }
