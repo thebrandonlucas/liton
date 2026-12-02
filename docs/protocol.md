@@ -689,12 +689,15 @@ An agent the daemon answers as is added, not invited: an operator's
 `AddAgent` makes a person holding the role `agent`, a member of its rooms
 at once, with no device or link, and answers `{"Added": {"person"}}`. The
 topic `people` lists each such agent under `agents`, `{"person",
-"answers", "paused", "approver"}`: what it answers with, `{"workspace",
+"answers", "paused", "approver", "threads", "can"}`: what it answers with, `{"workspace",
 "agent", "model", "instructions"}`, the workspace (workspaces.v1) whose
 provider runs its sessions, the kind of agent (chat.v1's `agents`), its
 model, "" for the agent's default, and what each session starts with;
-whether it is paused; and the role whose people approve its replies, ""
-for none. An operator changes these with `SetAgent` and `Pause`, and
+whether it is paused; the role whose people approve its replies, ""
+for none; and `can`, what its role lets its sessions do in liton (Agents):
+the titles of their tools, such as `"Create tickets"`, and, when the role
+limits its tickets to `projects`, `"In the projects Feedback"`. An
+operator changes these with `SetAgent` and `Pause`, and
 `Remove` takes the agent out of its rooms, as it does a person.
 
 Such an agent is chat routed by mentions. A message that mentions it in a

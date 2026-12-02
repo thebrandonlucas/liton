@@ -28,8 +28,10 @@ People := [].{
 	## An agent the daemon answers as (`AddAgent`): its person, what it
 	## answers with, whether it is paused, the role whose people approve each
 	## of its replies before its room sees it ("" for none), and the threads
-	## it was mentioned in, the latest first.
-	Agent : { person : Str, answers : Answers, paused : Bool, approver : Str, threads : List(Thread) }
+	## it was mentioned in, the latest first; and what its sessions can do in
+	## liton, from its role: the titles of their tools, and the projects
+	## their tickets are limited to, if any, as `In the projects Feedback`.
+	Agent : { person : Str, answers : Answers, paused : Bool, approver : Str, threads : List(Thread), can : List(Str) }
 
 	## A thread an agent was mentioned in, of the top-level message `root`
 	## of a room, and the session (chat.v1) that answers there.

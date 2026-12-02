@@ -545,16 +545,34 @@ people! = |{ db, roles, access, .. }| {
 	listed = Sqlite.query_many!({ db, query: "SELECT id, name, role, agent, owner, (SELECT count(*) FROM passkeys WHERE passkeys.person_id = persons.id) AS passkeys, (SELECT count(*) FROM devices WHERE devices.person_id = persons.id) AS devices FROM persons WHERE role != '' ORDER BY owner DESC, name, id;", params: {}, limits: Sqlite.default_query_limits })?
 	invites : List({ id : Str, name : Str, role : Str, rooms : Str, expires_at : I64, agent : I64, person_id : Str })
 	invites = Sqlite.query_many!({ db, query: "SELECT id, name, role, rooms, expires_at, agent, person_id FROM invites WHERE expires_at > :now ORDER BY expires_at;", params: { now: now_ms!() }, limits: Sqlite.default_query_limits })?
-	agents : List({ person_id : Str, workspace : Str, agent : Str, model : Str, instructions : Str, approver : Str, paused : I64 })
-	agents = Sqlite.query_many!({ db, query: "SELECT person_id, workspace, room_agents.agent AS agent, model, instructions, approver, paused FROM room_agents JOIN persons ON persons.id = room_agents.person_id WHERE persons.role != '' ORDER BY room_agents.created_at;", params: {}, limits: Sqlite.default_query_limits })?
+	agents : List({ person_id : Str, workspace : Str, agent : Str, model : Str, instructions : Str, approver : Str, paused : I64, role : Str })
+	agents = Sqlite.query_many!({ db, query: "SELECT person_id, workspace, room_agents.agent AS agent, model, instructions, approver, paused, persons.role AS role FROM room_agents JOIN persons ON persons.id = room_agents.person_id WHERE persons.role != '' ORDER BY room_agents.created_at;", params: {}, limits: Sqlite.default_query_limits })?
 	threads : List({ person_id : Str, room_id : Str, root : Str, session_id : Str })
 	threads = Sqlite.query_many!({ db, query: "SELECT person_id, room_id, root, session_id FROM agent_threads ORDER BY created_at DESC;", params: {}, limits: Sqlite.default_query_limits })?
 	Ok({
 		people: listed.map(|person| { id: person.id, name: person.name, role: person.role, agent: person.agent == 1, owner: person.owner == 1, passkeys: person.passkeys.to_u32_wrap(), devices: person.devices.to_u32_wrap() }),
 		invites: invites.map(|invite| { id: invite.id, name: invite.name, role: invite.role, rooms: Json.parse(invite.rooms) ?? [], expires: Chat.timestamp(invite.expires_at), agent: invite.agent == 1, person: invite.person_id }),
 		roles: (if (access == Operator) ["operator"] else []).concat(roles.map(|role| role.name)),
-		agents: agents.map(|row| { person: row.person_id, answers: { workspace: row.workspace, agent: row.agent, model: row.model, instructions: row.instructions }, paused: row.paused == 1, approver: row.approver, threads: threads.keep_if(|thread| thread.person_id == row.person_id).map(|thread| { room_id: thread.room_id, root: thread.root, session_id: thread.session_id }) }),
+		agents: agents.map(|row| { person: row.person_id, answers: { workspace: row.workspace, agent: row.agent, model: row.model, instructions: row.instructions }, paused: row.paused == 1, approver: row.approver, threads: threads.keep_if(|thread| thread.person_id == row.person_id).map(|thread| { room_id: thread.room_id, root: thread.root, session_id: thread.session_id }), can: agent_can(access_of(roles, row.role), row.approver != "") }),
 	})
+}
+
+## What an agent of `access` can do in liton, as its page in Settings →
+## People lists it: its tools' titles, and the projects its tickets are
+## limited to, if any. `held`: its replies are approved first.
+agent_can : Access, Bool -> List(Str)
+agent_can = |access, held| {
+	tools = McpFace.offered(|capability| allows(access, capability), held)
+	projects = scoped_projects(access)
+	limited = if (projects.is_empty() or !tools.any(|tool| tool.capability == "tickets.v1")) [] else ["In the projects ${Str.join_with(projects, ", ")}"]
+	tools.map(|tool| tool.title).concat(limited)
+}
+
+expect {
+	agent = { name: "agent", capabilities: ["rooms.v1", "tickets.v1"], presets: [], locked: Bool.True, projects: ["Feedback"] }
+	agent_can(Holding(agent), Bool.True) == ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "In the projects Feedback"]
+		and agent_can(Holding({ ..agent, capabilities: ["rooms.v1"] }), Bool.False) == ["List rooms", "Post in rooms"]
+		and agent_can(Holding({ ..agent, capabilities: [] }), Bool.False) == []
 }
 
 ## Answers a people.v1 request. An invite is into a role the setup declares,

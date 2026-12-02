@@ -93,14 +93,14 @@ try {
     const [members] = await polled(staff, ["rooms.v1", "members/front-desk"]);
     assert.deepEqual(members.at(-1).Members.find((member) => member.id === scout)?.kind, { Agent: {} });
     const [listed] = await polled(owner, ["people.v1", "people"]);
-    assert.deepEqual(listed.at(-1).People.agents, [{ person: scout, answers, paused: false, approver: "", threads: [] }]);
+    assert.deepEqual(listed.at(-1).People.agents, [{ person: scout, answers, paused: false, approver: "", threads: [], can: [] }]);
     assert.equal(listed.at(-1).People.people.find((person) => person.id === scout).role, "agent");
   });
   await step("an operator sets what it answers with and who approves it, and pauses it", async () => {
     assert.deepEqual(await people(owner, { SetAgent: { person: scout, answers: { ...answers, agent: "codex" }, approver: "staff" } }), { Ok: "Accepted" });
     assert.deepEqual(await people(owner, { Pause: { person: scout, paused: true } }), { Ok: "Accepted" });
     const [listed] = await polled(owner, ["people.v1", "people"]);
-    assert.deepEqual(listed.at(-1).People.agents, [{ person: scout, answers: { ...answers, agent: "codex" }, paused: true, approver: "staff", threads: [] }]);
+    assert.deepEqual(listed.at(-1).People.agents, [{ person: scout, answers: { ...answers, agent: "codex" }, paused: true, approver: "staff", threads: [], can: [] }]);
     assert.deepEqual(await people(owner, { Pause: { person: scout, paused: false } }), { Ok: "Accepted" });
     assert.deepEqual(await people(owner, { SetAgent: { person: scout, answers, approver: "" } }), { Ok: "Accepted" });
   });

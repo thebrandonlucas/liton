@@ -101,6 +101,8 @@ try {
     staff = (await ask("invite", { secret: new URL(invited.stdout.split("\n")[0]).hash.slice("#invite=".length), token: true })).token;
     assert.ok((await call(owner, "tickets.v1", { CreateProject: { name: "Front desk", prefix: "FD" } })).Ok.Created);
     scout = (await people(owner, { AddAgent: { name: "Scout", rooms: ["front-desk"], answers, approver: "" } })).Ok.Added.person;
+    const [listed] = await polled(owner, ["people.v1", "people"]);
+    assert.deepEqual(listed.at(-1).People.agents[0].can, ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Post in rooms"]);
   });
   await step("the MCP face answers a token device alone, each with the tools of its role, and refuses the rest", async () => {
     assert.equal((await mcp("", 1, "tools/list")).status, 401);
@@ -142,6 +144,8 @@ try {
   await step("once its role no longer has tickets.v1, the agent asked again is refused, and files nothing", async () => {
     await stopped();
     await started(["rooms.v1"]);
+    const [listed] = await polled(owner, ["people.v1", "people"]);
+    assert.deepEqual(listed.at(-1).People.agents[0].can, ["List rooms", "Post in rooms"]);
     const root = await mention("@Scout the door sticks, file that as a ticket");
     assert.match(await answered(root), /^I couldn't file it: list_tickets isn't yours to use: your role, agent, doesn't allow tickets\.v1/);
     assert.deepEqual((await tickets(owner)).map((ticket) => ticket.key), ["FD-1"]);

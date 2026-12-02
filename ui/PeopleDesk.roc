@@ -54,6 +54,14 @@ PeopleDesk := [].{
 		}
 	}
 
+	## What the page of the agent `person` says it can do in liton.
+	can : People.Listing, Str -> Str
+	can = |listed, person|
+		match listed.agents.find_first(|kept| kept.person == person).map_ok(|kept| kept.can) {
+			Ok([]) | Err(_) => "Only reply in its rooms: its role allows no tools."
+			Ok(things) => "${Str.join_with(things, " · ")}, as its role allows."
+		}
+
 	## The request the agent form sends, or why it can't be sent.
 	agent_request : AgentForm -> Try(People.Request, Str)
 	agent_request = |form|
@@ -82,7 +90,7 @@ PeopleDesk := [].{
 					Cancel({ id }) => { ..so_far, invites: so_far.invites.drop_if(|invite| invite.id == id) }
 					AddAgent({ name, answers, approver, .. }) => {
 						person = "asking:${serial.to_str()}"
-						{ ..so_far, people: so_far.people.append({ id: person, name, role: "agent", agent: Bool.True, owner: Bool.False, passkeys: 0, devices: 0 }), agents: so_far.agents.append({ person, answers, paused: Bool.False, approver, threads: [] }) }
+						{ ..so_far, people: so_far.people.append({ id: person, name, role: "agent", agent: Bool.True, owner: Bool.False, passkeys: 0, devices: 0 }), agents: so_far.agents.append({ person, answers, paused: Bool.False, approver, threads: [], can: [] }) }
 					}
 					SetAgent({ person, answers, approver }) => { ..so_far, agents: so_far.agents.map(|listed| if (listed.person == person) { ..listed, answers, approver } else listed) }
 					Pause({ person, paused }) => { ..so_far, agents: so_far.agents.map(|listed| if (listed.person == person) { ..listed, paused } else listed) }
@@ -136,7 +144,7 @@ PeopleDesk := [].{
 
 expect {
 	answers = { workspace: "w1", agent: "claude", model: "", instructions: "" }
-	listed = { people: [{ id: "bot", name: "Scout", role: "agent", agent: Bool.True, owner: Bool.False, passkeys: 0, devices: 0 }], invites: [], roles: ["staff", "agent"], agents: [{ person: "bot", answers, paused: Bool.False, approver: "", threads: [] }] }
+	listed = { people: [{ id: "bot", name: "Scout", role: "agent", agent: Bool.True, owner: Bool.False, passkeys: 0, devices: 0 }], invites: [], roles: ["staff", "agent"], agents: [{ person: "bot", answers, paused: Bool.False, approver: "", threads: [], can: [] }] }
 	desk = PeopleDesk.asking(PeopleDesk.asking({ ..PeopleDesk.initial, listed }, 1, AddAgent({ name: "Desk", rooms: [], answers, approver: "staff" })), 2, Pause({ person: "bot", paused: Bool.True }))
 	shown = PeopleDesk.shown(desk)
 	shown.people.map(|person| person.name) == ["Scout", "Desk"]
