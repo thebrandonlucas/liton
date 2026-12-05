@@ -12,16 +12,21 @@ Speech := [].{
 	## each utterance and speaks the agent's replies.
 	Mode : [Dictation, Conversation]
 
+	## Whose Send a composer has: a chat's, to its session, or a room's or
+	## thread's (`Model.send_to_room`).
+	Composer : [Chat, Room]
+
 	## `engine` is the daemon's speech engine. The microphone records for the
-	## pane `pane`, whose session a conversation talks with (`session`),
+	## composer whose draft key is `pane` (a pane's id, or a room pane's
+	## thread's), whose session a conversation talks with (`session`),
 	## `serial` counting recordings. `held` follows a press of the mic
 	## button, held once the page reports levels for a moment, which records
 	## until released; `swallow_click` eats the click that ends such a
 	## press. `stopping` asks the page to end the recording numbered so, and
 	## `transcribing` counts the utterances it is transcribing; `sending`
-	## sends the dictation's transcript once it comes. A
-	## conversation speaks the agent's messages after the entry `spoken`,
-	## and `hush` counts the taps that stopped them being spoken.
+	## sends the dictation's transcript once it comes, with that composer's
+	## Send. A conversation speaks the agent's messages after the entry
+	## `spoken`, and `hush` counts the taps that stopped them being spoken.
 	## `voices` and `picked` are settings' speech choices, which the page
 	## keeps.
 	State : {
@@ -37,7 +42,7 @@ Speech := [].{
 		speaking : Bool,
 		stopping : U64,
 		transcribing : U64,
-		sending : Bool,
+		sending : [Unsent, Sending(Composer)],
 		spoken : U64,
 		hush : U64,
 		voices : List({ name : Str, local : Bool }),
@@ -63,7 +68,7 @@ Speech := [].{
 		speaking: Bool.False,
 		stopping: 0,
 		transcribing: 0,
-		sending: Bool.False,
+		sending: Unsent,
 		spoken: 0,
 		hush: 0,
 		voices: [],

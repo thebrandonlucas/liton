@@ -3698,7 +3698,7 @@ Liton := [].{
 						Conversation.composer(
 							model0,
 							id,
-							{ form: "Send a message", name: "Message", placeholder: shown.map(|{ pane, state }| if (Model.busy(Model.session(state, Model.session_of(state, pane)).status)) "Steer: add to the turn it is working on" else "Message the agent"), send: Microphone.send, completions: |_, _| [], shift_tab: Runs(Model.cycle_mode) },
+							{ form: "Send a message", name: "Message", placeholder: shown.map(|{ pane, state }| if (Model.busy(Model.session(state, Model.session_of(state, pane)).status)) "Steer: add to the turn it is working on" else "Message the agent"), send: Microphone.send(Chat), completions: |_, _| [], shift_tab: Runs(Model.cycle_mode) },
 							[
 								Liton.attachments(model0, id),
 								Html.div(
@@ -3711,7 +3711,7 @@ Liton := [].{
 								),
 								Liton.attach_button(id),
 								Liton.context_meter(model0, id),
-								Microphone.controls(model0, id),
+								Microphone.controls(model0, id, Chat),
 								# One round button: Send, or Stop while the agent works and
 								# nothing is typed, then a ring until it stops.
 								Engine.switch(
@@ -5211,7 +5211,8 @@ Liton := [].{
 	## The composer of a Rooms pane's room, or of the thread it opened, as
 	## the chat's: Send shows the message at once as sending. A mention being
 	## typed offers the room's members it may name. Files of any kind attach
-	## to it as to the chat's, as `room:<draft key>`.
+	## to it as to the chat's, as `room:<draft key>`, and its mic dictates
+	## as the chat's does.
 	room_composer : State(PaneCtx, Model.State), Signal(PaneCtx, Str), [Room, Thread], Signal(PaneCtx, Str) -> Elem(PaneCtx)
 	room_composer = |model, id, place, placeholder| {
 		key = id.map(|pane_id| if (place == Thread) "${pane_id}/thread" else pane_id)
@@ -5219,8 +5220,8 @@ Liton := [].{
 		Conversation.composer(
 			model,
 			key,
-			{ form: if (place == Thread) "Reply in the thread" else "Send to the room", name: if (place == Thread) "Your reply" else "Your message", placeholder, send: Model.send_to_room, completions: Model.mention_choices, shift_tab: Ignored },
-			[Liton.attachments(model, attaching), Liton.attach_button_titled(attaching, "Attach files"), Conversation.send_button(if (place == Thread) "Send the reply" else "Send to the room")],
+			{ form: if (place == Thread) "Reply in the thread" else "Send to the room", name: if (place == Thread) "Your reply" else "Your message", placeholder, send: Microphone.send(Room), completions: Model.mention_choices, shift_tab: Ignored },
+			[Liton.attachments(model, attaching), Liton.attach_button_titled(attaching, "Attach files"), Microphone.controls(model, key, Room), Conversation.send_button(if (place == Thread) "Send the reply" else "Send to the room")],
 		)
 	}
 
