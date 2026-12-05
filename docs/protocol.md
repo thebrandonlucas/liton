@@ -1424,6 +1424,7 @@ Each call, and each refusal, is in the audit (`tool.called`,
 | `move_ticket` `{"ticket_id", "status_id"}` | tickets.v1 | `SetStatus` |
 | `list_rooms` `{}` | rooms.v1 | `ListRooms` |
 | `read_file` `{"file_id"}` | rooms.v1 | none: a file a message carries, as `GET /liton/v1/room-files/<id>` serves it |
+| `attach_file` `{"name", "content"?, "sheets"?}` | rooms.v1 | none: a file for the reply of the session's thread |
 | `send_message` `{"room_id", "text"}` | rooms.v1 | `Send`, at the top level |
 
 `read_file` reads a file of a room the person asking may see, by the id a
@@ -1436,6 +1437,21 @@ PDF as a `resource` of its bytes, for the agent's model to read itself.
 Text is cut at 80,000 bytes, saying so, and any other file is an error
 saying what it reads. An agent's thread names each file its messages
 carry, as `[Dana attached prices.xlsx, file_id 3fa…]` after the message.
+
+`attach_file` makes a file and keeps it for the agent's reply in the
+thread its session answers in, which carries it once posted, or once
+approved where its replies are; a reply dropped drops it. The daemon
+makes it by its `name`'s extension, as a room agent runs no commands:
+`.md`, `.txt` and `.csv` as `content` writes them, or a `.csv` of the
+first of `sheets`; a Word document (`.docx`) or a PDF (`.pdf`, in
+Helvetica on US Letter pages) from `content` in Markdown, its headings,
+paragraphs, bold, italics, bulleted and numbered lists, rules and tables,
+a table's first row bold; and a spreadsheet (`.xlsx`) from `sheets`,
+each `{"name", "rows"}`, its rows lists of cells, each a string: one that
+reads as a number, as `-12.5` but not `007`, is one, one starting with
+`=` a formula Excel works out on opening, and the first row is bold. A
+file holds at most 10 MB. Its token's device names the thread, so
+`attach_file` is an error outside a room agent's session.
 
 A room agent's session (people.v1, `AddAgent`) is given the face: the
 daemon makes a token device of the agent's for each session it starts,

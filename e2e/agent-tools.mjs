@@ -5,7 +5,8 @@
 // something as a ticket, an agent whose role has tickets.v1 files it, and
 // one whose role hasn't is refused. The face itself answers token devices
 // alone, each with the tools of its role. A spreadsheet attached to a
-// mention is named to the agent, which reads it as CSV with read_file.
+// mention is named to the agent, which reads it as CSV with read_file, and
+// an agent asked for a quote attaches a PDF it makes to its reply.
 import { execFile, spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -124,7 +125,7 @@ try {
     scout = (await people(owner, { AddAgent: { name: "Scout", rooms: ["front-desk"], answers, approver: "", role: "triage" } })).Ok.Added.person;
     desk = (await people(owner, { AddAgent: { name: "Desk", rooms: ["front-desk"], answers, approver: "staff", role: "agent" } })).Ok.Added.person;
     const [listed] = await polled(owner, ["people.v1", "people"]);
-    assert.deepEqual(listed.at(-1).People.agents.map((agent) => agent.can), [["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Read files in rooms", "Post in rooms"], ["List rooms", "Read files in rooms"]]);
+    assert.deepEqual(listed.at(-1).People.agents.map((agent) => agent.can), [["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Read files in rooms", "Attach files to replies", "Post in rooms"], ["List rooms", "Read files in rooms", "Attach files to replies"]]);
     assert.equal(listed.at(-1).People.people.find((person) => person.id === scout).role, "triage");
   });
   await step("the MCP face answers a token device alone, each with the tools of its role, and refuses the rest", async () => {
@@ -133,7 +134,7 @@ try {
     const hello = await mcp(staff, 1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });
     assert.deepEqual([hello.result.protocolVersion, hello.result.capabilities], ["2025-06-18", { tools: { listChanged: false } }]);
     assert.equal((await fetch(`${daemon}/liton/v1/mcp`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${staff}` }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) })).status, 202);
-    assert.deepEqual((await mcp(staff, 2, "tools/list")).result.tools.map((tool) => tool.name), ["list_rooms", "read_file", "send_message"]);
+    assert.deepEqual((await mcp(staff, 2, "tools/list")).result.tools.map((tool) => tool.name), ["list_rooms", "read_file", "attach_file", "send_message"]);
     assert.ok((await mcp(owner, 2, "tools/list")).result.tools.some((tool) => tool.name === "create_ticket"));
     const refused = await mcp(staff, 3, "tools/call", { name: "create_ticket", arguments: { project: "tickets/x", title: "Sneaky" } });
     assert.equal(refused.error.code, -32602);
@@ -171,7 +172,7 @@ try {
     const session = (await call(owner, "chat.v1", "ListSessions")).Ok.Sessions.find((shown) => shown.title === "Scout in #Front desk");
     const [timeline] = await polled(owner, ["chat.v1", `timeline/${session.id}`]);
     assert.deepEqual(timeline.flatMap((e) => (e.Entry?.event.ToolCall ? [e.Entry.event.ToolCall.tool] : [])), ["mcp__liton__list_tickets", "mcp__liton__create_ticket"]);
-    assert.match(timeline.find((e) => e.Entry?.event.UserMessage).Entry.event.UserMessage.text, /Your liton tools act as you, as far as your role allows: list tickets, read a ticket, create tickets, comment on tickets, move tickets, list rooms, read files in rooms, post in rooms\./);
+    assert.match(timeline.find((e) => e.Entry?.event.UserMessage).Entry.event.UserMessage.text, /Your liton tools act as you, as far as your role allows: list tickets, read a ticket, create tickets, comment on tickets, move tickets, list rooms, read files in rooms, attach files to replies, post in rooms\./);
   });
   await step("an agent whose role hasn't tickets.v1, asked the same, is refused, and files nothing", async () => {
     await mention("@Desk the door sticks, file that as a ticket", desk);
@@ -182,7 +183,7 @@ try {
   await step("an operator changes an agent's role, and with it what it can do", async () => {
     assert.deepEqual(await people(owner, { SetAgent: { person: desk, answers, approver: "staff", role: "triage" } }), { Ok: "Accepted" });
     const [listed] = await polled(owner, ["people.v1", "people"]);
-    assert.deepEqual(listed.at(-1).People.agents.find((agent) => agent.person === desk).can, ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Read files in rooms"]);
+    assert.deepEqual(listed.at(-1).People.agents.find((agent) => agent.person === desk).can, ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Read files in rooms", "Attach files to replies"]);
   });
   await step("a spreadsheet attached to a mention is named to the agent by its id, which reads it as CSV, and downloads by its name", async () => {
     const sent = await call(staff, "rooms.v1", { Send: { room_id: "front-desk", text: "@Scout update the prices", place: "TopLevel", mentions: [scout], files: [{ File: { name: "prices.xlsx", mime_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data: spreadsheet.toString("base64") } }] } });
@@ -201,6 +202,18 @@ try {
     assert.equal((await mcp(staff, 7, "tools/call", { name: "read_file", arguments: { file_id: "nothing" } })).result.isError, true);
     const download = await fetch(`${daemon}/liton/v1/room-files/${file.id}`, { headers: { Authorization: `Bearer ${staff}` } });
     assert.deepEqual([download.status, download.headers.get("content-disposition"), Buffer.from(await download.arrayBuffer()).equals(spreadsheet)], [200, 'attachment; filename="prices.xlsx"', true]);
+  });
+  await step("an agent asked for a quote makes a PDF and attaches it to its reply, which downloads from the thread; outside a session's thread attach_file says why", async () => {
+    const root = await mention("@Scout send me a quote for 4 bolts");
+    assert.equal(await answered(root), "Here is the quote.");
+    const reply = (await thread(root)).map((event) => event?.Posted).find((posted) => posted?.author === scout);
+    assert.deepEqual(reply.files.map((file) => [file.name, file.mime_type]), [["quote.pdf", "application/pdf"]]);
+    const download = await fetch(`${daemon}/liton/v1/room-files/${reply.files[0].id}`, { headers: { Authorization: `Bearer ${staff}` } });
+    const pdf = Buffer.from(await download.arrayBuffer());
+    assert.deepEqual([download.status, download.headers.get("content-disposition"), pdf.subarray(0, 8).toString(), pdf.length], [200, 'attachment; filename="quote.pdf"', "%PDF-1.4", reply.files[0].size]);
+    assert.ok(pdf.toString("latin1").includes("(Quote) Tj"));
+    const outside = await mcp(staff, 8, "tools/call", { name: "attach_file", arguments: { name: "notes.md", content: "# Notes" } });
+    assert.deepEqual([outside.result.isError, outside.result.content[0].text], [true, "attach_file attaches a file to your reply in a room's thread, so it works in a room agent's session alone"]);
   });
 } catch (error) {
   fail(error);

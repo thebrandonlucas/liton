@@ -3,6 +3,7 @@ import cap.Rooms
 import cap.Tickets
 import Base64
 import Documents
+import Office
 
 ## The daemon's MCP face (docs/protocol.md, Agents): capabilities' calls as
 ## tools an agent's session uses over MCP's Streamable HTTP, JSON-RPC
@@ -29,6 +30,7 @@ McpFace := [].{
 			{ name: "move_ticket", title: "Move tickets", capability: "tickets.v1", posts: Bool.False, description: "Moves a ticket to another of its project's statuses, as `in_progress` or `done`.", schema: Json.to_str({ type: "object", properties: { ticket_id, status_id: text("The status's id, of the project's statuses list_tickets gives") }, required: ["ticket_id", "status_id"] }) },
 			{ name: "list_rooms", title: "List rooms", capability: "rooms.v1", posts: Bool.False, description: "Lists the rooms there are, with their ids.", schema: Json.to_str({ type: "object", properties: {} }) },
 			{ name: "read_file", title: "Read files in rooms", capability: "rooms.v1", posts: Bool.False, description: "Reads a file someone attached to a message in a room, by the file id the thread names: a text file's text, a Word document's (.docx) or a presentation's (.pptx) text in Markdown, a spreadsheet's (.xlsx) sheets as CSV with the formulas its cells hold, and a PDF or an image as itself.", schema: Json.to_str({ type: "object", properties: { file_id: text("The file's id, as the thread names it") }, required: ["file_id"] }) },
+			{ name: "attach_file", title: "Attach files to replies", capability: "rooms.v1", posts: Bool.False, description: "Makes a file and attaches it to your reply in this thread, for people to download: Markdown (.md), text (.txt) or CSV (.csv) as you write it in `content`; a Word document (.docx) or a PDF (.pdf) from Markdown in `content`, its headings, paragraphs, **bold**, *italic*, lists and tables; or a spreadsheet (.xlsx) from `sheets`, each a name and rows of cells, a cell that is a number kept as one and one starting with = a formula, the first row bold. Up to 10 MB. Say in your reply what you attached.", schema: Json.to_str({ type: "object", properties: { name: text("The file's name with its extension, as quote.pdf or estimate.xlsx"), content: text("The file's text, in Markdown for .md, .docx and .pdf"), sheets: { type: "array", description: "A spreadsheet's sheets, for .xlsx, or one sheet's rows for .csv", items: { type: "object", properties: { name: text("The sheet's name"), rows: { type: "array", items: { type: "array", items: { type: "string" } } } }, required: ["rows"] } } }, required: ["name"] }) },
 			{ name: "send_message", title: "Post in rooms", capability: "rooms.v1", posts: Bool.True, description: "Posts a message, in Markdown, at the top of a room you are a member of.", schema: Json.to_str({ type: "object", properties: { room_id: text("The room's id, which list_rooms gives"), text: text("The message, in Markdown") }, required: ["room_id", "text"] }) },
 		]
 	}
@@ -183,6 +185,18 @@ McpFace := [].{
 		given.map_ok(|asked| asked.params.arguments.file_id).map_err(|_| "read_file takes {\"file_id\"}")
 	}
 
+	## The file an `attach_file` call asks to make, or why its arguments
+	## don't ask for one.
+	file_made : Str -> Try(Office.Asked, Str)
+	file_made = |body| {
+		given : Try({ params : { arguments : { name : Str, content : Try(Str, [Missing]), sheets : Try(List({ name : Try(Str, [Missing]), rows : List(List(Str)) }), [Missing]) } } }, _)
+		given = Json.parse(body)
+		match given {
+			Ok({ params: { arguments } }) => Ok({ name: arguments.name, content: arguments.content ?? "", sheets: (arguments.sheets ?? []).map(|sheet| { name: sheet.name ?? "", rows: sheet.rows }) })
+			Err(_) => Err("attach_file takes {\"name\", \"content\"?, \"sheets\"?: [{\"name\", \"rows\": [[\"cell\", …], …]}]}, each cell a string")
+		}
+	}
+
 	## What a `read_file` call of the file `name` answers: its text, or an
 	## image or a PDF as itself, for the model to read, beside its name; an
 	## error if it can't be read.
@@ -234,7 +248,7 @@ McpFace := [].{
 expect {
 	rooms_only = McpFace.offered(|capability| capability == "rooms.v1", Bool.False).map(|tool| tool.name)
 	held = McpFace.offered(|_| Bool.True, Bool.True).map(|tool| tool.name)
-	rooms_only == ["list_rooms", "read_file", "send_message"] and !held.contains("send_message") and held.contains("create_ticket") and McpFace.offered(|_| Bool.False, Bool.False) == []
+	rooms_only == ["list_rooms", "read_file", "attach_file", "send_message"] and !held.contains("send_message") and held.contains("create_ticket") and McpFace.offered(|_| Bool.False, Bool.False) == []
 }
 
 expect McpFace.message("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}") == Ok(Request({ id: Number(3), method: "tools/list" }))
@@ -282,3 +296,6 @@ expect {
 		and McpFace.file_read({ name: "shot.png", mime_type: "image/png", bytes: "hi".to_utf8() }).contains("{\"data\":\"aGk=\",\"mimeType\":\"image/png\",\"type\":\"image\"}")
 		and McpFace.file_read({ name: "quote.pdf", mime_type: "application/pdf", bytes: "hi".to_utf8() }).contains("\"resource\":{\"blob\":\"aGk=\",\"mimeType\":\"application/pdf\"")
 }
+
+expect McpFace.file_made(McpFace.request(1, "attach_file", "{\"name\":\"e.xlsx\",\"sheets\":[{\"rows\":[[\"Item\",\"Price\"]]}]}")) == Ok({ name: "e.xlsx", content: "", sheets: [{ name: "", rows: [["Item", "Price"]] }] })
+	and McpFace.file_made(McpFace.request(1, "attach_file", "{\"name\":\"e.xlsx\",\"sheets\":[{\"rows\":[[1]]}]}")).is_err()

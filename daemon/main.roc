@@ -131,6 +131,7 @@ import transformers.Transformer
 import Auth
 import Base64
 import McpFace
+import Office
 import RoomAgents
 import RoomStore
 import TicketFlow
@@ -591,8 +592,8 @@ agent_can = |access, held| {
 
 expect {
 	agent = { name: "agent", capabilities: ["rooms.v1", "tickets.v1"], presets: [], locked: Bool.True, projects: ["Feedback"] }
-	agent_can(Holding(agent), Bool.True) == ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Read files in rooms", "In the projects Feedback"]
-		and agent_can(Holding({ ..agent, capabilities: ["rooms.v1"] }), Bool.False) == ["List rooms", "Read files in rooms", "Post in rooms"]
+	agent_can(Holding(agent), Bool.True) == ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Read files in rooms", "Attach files to replies", "In the projects Feedback"]
+		and agent_can(Holding({ ..agent, capabilities: ["rooms.v1"] }), Bool.False) == ["List rooms", "Read files in rooms", "Attach files to replies", "Post in rooms"]
 		and agent_can(Holding({ ..agent, capabilities: [] }), Bool.False) == []
 		and agent_can(Holding({ ..agent, capabilities: ["web"] }), Bool.False) == ["Search and fetch the web"]
 }
@@ -1712,6 +1713,18 @@ mcp_answered! = |context, body| {
 		Ok(Request({ id, method: "tools/call" })) => {
 			name = McpFace.tool_named(body)
 			match (face_tools!(context)?.find_first(|tool| tool.name == name), McpFace.tools.find_first(|tool| tool.name == name)) {
+				(Ok(tool), _) if tool.name == "attach_file" => {
+					answer =
+						match McpFace.file_made(body) {
+							Err(why) => Err(why)
+							Ok(asked) => file_attached!(context, asked)?
+						}
+					audited_tool!("tool.called", tool.name, Json.to_str({ capability: tool.capability, failed: answer.is_err() }))?
+					match answer {
+						Ok(said) => Ok(McpFace.result(id, McpFace.called(said)))
+						Err(why) => Ok(McpFace.result(id, McpFace.called_failed(why)))
+					}
+				}
 				(Ok(tool), _) if tool.name == "read_file" => {
 					answer =
 						match McpFace.file_asked(body) {
@@ -1741,6 +1754,39 @@ mcp_answered! = |context, body| {
 			}
 		}
 		Ok(Request({ id, method })) => Ok(McpFace.error(id, -32601, "the MCP face has no method ${method}"))
+	}
+}
+
+## Makes the file `asked` (`Office.made`) and keeps it for the reply of
+## the agent whose session asks, in its thread (`session_granted!`), which
+## carries it once posted (`message_posted!`); answers what it attached,
+## or why it didn't.
+file_attached! : Context, Office.Asked => Try(Try(Str, Str), _)
+file_attached! = |context, asked| {
+	threads : List({ room_id : Str, root : Str })
+	threads =
+		match context.asking {
+			Device(device_id) => Sqlite.query_many!({ db: context.db, query: "SELECT room_id, root FROM session_threads WHERE device_id = :device_id;", params: { device_id }, limits: Sqlite.default_query_limits })?
+			Open => []
+		}
+	match (threads, Office.made(asked)) {
+		([], _) => Ok(Err("attach_file attaches a file to your reply in a room's thread, so it works in a room agent's session alone"))
+		(_, Err(why)) => Ok(Err(why))
+		(_, Ok({ bytes, .. })) if bytes.len() > RoomStore.file_limit_bytes => Ok(Err("${asked.name} would hold more than 10 MB"))
+		([{ room_id, root }, ..], Ok({ mime_type, bytes })) => {
+			name = RoomStore.file_name(asked.name)
+			transaction = Sqlite.begin!(context.db, Immediate)?
+			match room_files_kept!(transaction, room_id, { author: context.person, root }, [File({ name, mime_type, data: Base64.encoded(bytes) })])? {
+				Ok({}) => {
+					transaction.commit!()?
+					Ok(Ok("Attached ${name}, ${bytes.len().to_str()} bytes: it goes with your reply in the thread."))
+				}
+				Err(why) => {
+					_ = transaction.rollback!()
+					Ok(Err(why))
+				}
+			}
+		}
 	}
 }
 
@@ -2295,6 +2341,7 @@ started! = |context, provider, { place, agent, model, mode, thinking, prompt }, 
 					scheduled =
 						match granted {
 							Ok({ token, .. }) if Mock.files_ticket(prompt) => Mock.ended(Err(Missing), now_ms!(), Mock.on_tools(prompt, mock_tools_used!(context, token, prompt)?))
+							Ok({ token, .. }) if Mock.attaches_quote(prompt) => Mock.ended(Err(Missing), now_ms!(), Mock.on_attached(prompt, mock_tool_used!(context, token, "attach_file", Mock.quote_asked(prompt))?))
 							_ => Mock.on_create(prompt)
 						}
 					insert_events!(db, session_id, 1, scheduled, now_ms!())?
@@ -2337,6 +2384,18 @@ mock_tools_used! = |served, token, prompt| {
 		_ => Ok([listed])
 	}
 }
+
+## The tool `tool` the mock's agent calls with `input`, through the MCP
+## face as an MCP client would, with the session's `token`.
+mock_tool_used! : Context, Str, Str, Str => Try(List(Mock.Used), _)
+mock_tool_used! = |served, token, tool, input|
+	match signed_in!(served, [{ name: "Authorization", value: "Bearer ${token}" }])? {
+		Ok(Device(id)) => {
+			{ text: output, failed } = McpFace.outcome(mcp_answered!(asked_by!(served, Device(id))?, McpFace.request(1, tool, input))?)
+			Ok([{ tool, input, output, failed }])
+		}
+		_ => Ok([{ tool, input, output: "the session's token was refused", failed: Bool.True }])
+	}
 
 ## Starts a Paseo agent, as an id the daemon picks (see `Paseo.create_request`),
 ## over a connection of its own, and lets the next poll list it at once.
@@ -3634,6 +3693,9 @@ create_tables! = |db| {
 	# (`message_id` '') its author's next message's in the thread of `root`.
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS room_files (id TEXT PRIMARY KEY, room_id TEXT NOT NULL, root TEXT NOT NULL, author TEXT NOT NULL, message_id TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL, name TEXT NOT NULL, mime_type TEXT NOT NULL, size INTEGER NOT NULL, bytes BLOB NOT NULL, created_at INTEGER NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE INDEX IF NOT EXISTS room_files_by_message ON room_files (room_id, author, root, message_id);", params: {} })?
+	# The thread a room agent's session answers in, by the device its token
+	# is of (`session_granted!`), which its files go to (`file_attached!`).
+	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS session_threads (device_id TEXT PRIMARY KEY, room_id TEXT NOT NULL, root TEXT NOT NULL);", params: {} })?
 	# Who changed the people, their devices, the invites, the rooms and their
 	# members, and how, the latest last.
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, person_id TEXT NOT NULL, device_id TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL, detail TEXT NOT NULL);", params: {} })?
@@ -5384,12 +5446,15 @@ agent_told! = |context, room, root, agent| {
 	answer =
 		match threads {
 			[] => {
-				granted = session_granted!(context, agent, room)?
+				granted = session_granted!(context, agent, room, root)?
 				tools = granted.map_ok(|given| given.granted.tools.map(|tool| tool.title)) ?? []
 				started = started!(context, Err(Missing), { place: Workspace(agent.workspace), agent: agent.agent, model: if (agent.model == "") Err(Missing) else Ok(agent.model), mode: Err(Missing), thinking: Err(Missing), prompt: prompt(Bool.True, tools) }, granted.map_ok(|given| given.granted))?
 				match (started, granted) {
 					(Ok(Started(_)), _) | (_, Err(_)) => {}
-					(_, Ok({ device_id, .. })) => Sqlite.execute!({ db, query: "DELETE FROM devices WHERE id = :id;", params: { id: device_id } })?
+					(_, Ok({ device_id, .. })) => {
+						Sqlite.execute!({ db, query: "DELETE FROM devices WHERE id = :id;", params: { id: device_id } })?
+						Sqlite.execute!({ db, query: "DELETE FROM session_threads WHERE device_id = :id;", params: { id: device_id } })?
+					}
 				}
 				started
 			}
@@ -5417,12 +5482,13 @@ agent_told! = |context, room, root, agent| {
 	transaction.commit!()
 }
 
-## What a new session of `agent` in `room` is given to act as the agent
-## (`Granted`): the tools its role allows, and the token of a device of
-## its own, made for it alone, which removing the agent revokes; none when
-## its role allows no tool. A paused agent's token gets no tools.
-session_granted! : Context, RoomAgent, RoomStore.Kept => Try(Try({ device_id : Str, granted : Granted }, [Missing]), _)
-session_granted! = |context, agent, room| {
+## What a new session of `agent` in the thread of `root` of `room` is
+## given to act as the agent (`Granted`): the tools its role allows, and
+## the token of a device of its own, made for it alone and that thread,
+## which removing the agent revokes; none when its role allows no tool. A
+## paused agent's token gets no tools.
+session_granted! : Context, RoomAgent, RoomStore.Kept, Str => Try(Try({ device_id : Str, granted : Granted }, [Missing]), _)
+session_granted! = |context, agent, room, root| {
 	as_agent = { ..context, person: agent.person_id, access: access_of(context.roles, agent.role) }
 	tools = face_tools!(as_agent)?
 	if tools.is_empty() {
@@ -5430,6 +5496,7 @@ session_granted! = |context, agent, room| {
 	}
 	transaction = Sqlite.begin!(context.db, Immediate)?
 	{ device, token } = device_made!(transaction, "Session in #${room.name}", agent.person_id)?
+	transaction.execute!({ query: "INSERT INTO session_threads (device_id, room_id, root) VALUES (:device_id, :room_id, :root);", params: { device_id: device.id, room_id: room.id, root } })?
 	audited!(transaction, { ..as_agent, asking: Device(device.id) }, "device.paired", device.id, Json.to_str({ name: device.name }))?
 	transaction.commit!()?
 	Ok(Ok({ device_id: device.id, granted: { token, tools } }))
@@ -5482,7 +5549,7 @@ held_decided! = |context, held_id, decision| {
 			transaction.execute!({ query: "DELETE FROM held_replies WHERE id = :held_id;", params: { held_id } })?
 			match decision {
 				Approved(reply) => message_posted!(transaction, held.room_id, { author: held.person_id, text: reply.trim(), root: held.root, parent: held.root, mentioned: [] }).map_ok(|_| {})?
-				Dropped => {}
+				Dropped => transaction.execute!({ query: "DELETE FROM room_files WHERE room_id = :room_id AND author = :person AND root = :root AND message_id = '';", params: { room_id: held.room_id, person: held.person_id, root: held.root } })?
 			}
 			audited!(transaction, context, if (decision == Dropped) "reply.dropped" else "reply.approved", held_id, Json.to_str({ agent: held.person_id, room: held.room_id }))?
 			transaction.commit!()?
