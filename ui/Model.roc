@@ -503,7 +503,7 @@ Model := [].{
 	## long ago last (`threaded`), and the agents `working` in it. A message sent and not yet posted says
 	## so (`status`), or why the daemon refused it (`failed`), by the
 	## `serial` of its request.
-	RoomLine : { id : Str, author : Str, initial : Str, agent : Bool, continued : Bool, ago : Str, time : Str, text : Str, edited : Bool, deleted : Bool, reactions : List({ emoji : Str, count : U64, mine : Bool, pending : Bool }), threaded : Bool, replies : U32, repliers : Str, participants : List({ name : Str, initial : Str, agent : Bool }), working : Str, last_reply : Str, status : Str, failed : Bool, serial : U64 }
+	RoomLine : { id : Str, author : Str, initial : Str, agent : Bool, continued : Bool, ago : Str, time : Str, text : Str, edited : Bool, deleted : Bool, reactions : List({ emoji : Str, count : U64, mine : Bool, pending : Bool }), threaded : Bool, replies : U32, repliers : Str, participants : List({ name : Str, initial : Str, agent : Bool }), working : Str, last_reply : Str, status : Str, failed : Bool, serial : U64, files : List({ key : Str, name : Str, href : Str, image : Bool }) }
 
 	## A row of a Rooms pane: a room, or with `heading`, the title of a kind
 	## of rooms.
@@ -2956,7 +2956,7 @@ Model := [].{
 	attachment_size : Chat.Attachment -> U64
 	attachment_size = |attachment|
 		match attachment {
-			Image({ data, .. }) => data.to_utf8().len()
+			Image({ data, .. }) | File({ data, .. }) => data.to_utf8().len()
 			Text({ text, .. }) => text.to_utf8().len()
 		}
 
@@ -2964,7 +2964,7 @@ Model := [].{
 	attachment_name : Chat.Attachment -> Str
 	attachment_name = |attachment|
 		match attachment {
-			Image({ name, .. }) | Text({ name, .. }) => name
+			Image({ name, .. }) | Text({ name, .. }) | File({ name, .. }) => name
 		}
 
 	## An image attachment as a `data:` URL, to show it.
@@ -2972,13 +2972,15 @@ Model := [].{
 	image_source = |attachment|
 		match attachment {
 			Image({ mime_type, data, .. }) => Ok("data:${mime_type};base64,${data}")
-			Text(_) => Err(NotImage)
+			Text(_) | File(_) => Err(NotImage)
 		}
 
 	## Takes the files the page read for a composer (`Ports.attach`): each
 	## that fits under `attachments_limit` with those there joins them at
 	## once; those the page refused, or that don't fit, say why. A ticket's
 	## editor's, as `ticket:<pane>`, go to its description (`attach_to_ticket`).
+	## A chat's composer takes images and text files alone, and a room's, as
+	## `room:<draft key>`, any file.
 	attached : State, Str -> State
 	attached = |state, text| {
 		given : Try({ pane : Str, attachments : List(Chat.Attachment), refused : List(Str) }, _)
@@ -2986,7 +2988,10 @@ Model := [].{
 		match given {
 			Err(_) => state
 			Ok({ pane: ticket_pane, attachments, refused: not_taken }) if ticket_pane.starts_with("ticket:") => Model.attach_to_ticket(state, ticket_pane.drop_prefix("ticket:"), attachments, not_taken)
-			Ok({ pane: pane_id, attachments, refused: not_taken }) => {
+			Ok({ pane: pane_id, attachments: given_files, refused: page_refused }) => {
+				any_file = pane_id.starts_with("room:")
+				attachments = given_files.drop_if(|attachment| !any_file and Model.is_other_file(attachment))
+				not_taken = page_refused.concat(given_files.keep_if(|attachment| !any_file and Model.is_other_file(attachment)).map(Model.attachment_name))
 				held = Model.attachments_of(state, pane_id).fold(0, |total, kept| total + Model.attachment_size(kept.attachment))
 				added = attachments.fold(
 					{ kept: state.attachments, serial: state.attachment_serial, size: held, left_out: [] },
@@ -3001,7 +3006,7 @@ Model := [].{
 				)
 				why = Str.join_with(
 					[
-						if (not_taken.is_empty()) "" else "Only images and text files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}.",
+						if (not_taken.is_empty()) "" else if (any_file) "Only files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}." else "Only images and text files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}.",
 						if (added.left_out.is_empty()) "" else "A message's attachments hold 10 MB together: ${Str.join_with(added.left_out, ", ")} didn't fit.",
 					].drop_if(Str.is_empty),
 					" ",
@@ -3010,6 +3015,15 @@ Model := [].{
 			}
 		}
 	}
+
+	## Whether an attachment is a file other than an image or a text file,
+	## which a chat message doesn't take.
+	is_other_file : Chat.Attachment -> Bool
+	is_other_file = |attachment|
+		match attachment {
+			File(_) => Bool.True
+			_ => Bool.False
+		}
 
 	## Takes an attachment off its composer.
 	detach : State, U64 -> State
@@ -4901,7 +4915,7 @@ Model := [].{
 		images = attachments.keep_oks(
 			|attachment| match attachment {
 				Image(image) => Ok(image)
-				Text(_) => Err(NotImage)
+				Text(_) | File(_) => Err(NotImage)
 			},
 		)
 		not_taken = page_refused.concat(attachments.drop_if(|attachment| Model.image_source(attachment).is_ok()).map(Model.attachment_name))
@@ -5921,7 +5935,7 @@ Model := [].{
 				match asked.request {
 					Send(sent) if sent.room_id == room_id and (if (root.is_empty()) sent.place == TopLevel else sent.place != TopLevel and Rooms.root_of(Rooms.message({ id: "", room_id, author: me, text: "", time: "", place: sent.place, mentions: [] })) == root) => {
 						line = Model.room_line(state, Rooms.message({ id: "sending:${asked.serial.to_str()}", room_id, author: me, text: sent.text, time: "", place: sent.place, mentions: sent.mentions }), [])
-						Ok({ ..line, author: if (Model.room_members_of(state, room_id).any(|member| member.id == me)) line.author else "You", status: if (asked.failed.is_empty()) "Sending…" else "Not sent: ${asked.failed}", failed: !asked.failed.is_empty(), serial: asked.serial })
+						Ok({ ..line, author: if (Model.room_members_of(state, room_id).any(|member| member.id == me)) line.author else "You", status: if (asked.failed.is_empty()) "Sending…" else "Not sent: ${asked.failed}", failed: !asked.failed.is_empty(), serial: asked.serial, files: (sent.files ?? []).map_with_index(|file, index| { key: index.to_str(), name: Model.attachment_name(file), href: "", image: Bool.False }) })
 					}
 					_ => Err(NotSent)
 				},
@@ -5955,6 +5969,7 @@ Model := [].{
 			status: "",
 			failed: Bool.False,
 			serial: 0,
+			files: (posted.files ?? []).map(|file| { key: file.id, name: file.name, href: "/liton/v1/room-files/${file.id}", image: file.mime_type.starts_with("image/") and !file.mime_type.starts_with("image/svg") }),
 		}
 	}
 
@@ -6037,16 +6052,19 @@ Model := [].{
 	}
 
 	## Sends the draft of a Rooms pane's room, or of the thread it opened
-	## (key "<pane>/thread"), shown at once as sending, with the members it
-	## mentions, and clears it. An empty draft says it needs text.
+	## (key "<pane>/thread"), with the files attached to its composer (as
+	## `room:<key>`), shown at once as sending, with the members it
+	## mentions, and clears it. An empty draft with no files says it needs
+	## text.
 	send_to_room : State, Str -> State
 	send_to_room = |state, key| {
 		pane_id = key.drop_suffix("/thread")
 		{ room_id, root, .. } = Model.room_pane(state, pane_id)
 		text = Model.draft(state, key).trim()
 		sent_to = if (key == pane_id) TopLevel else Reply({ root, parent: root })
-		cleared = { ..Model.set_draft(state, key, ""), drafts_rewritten: { pane: key, count: state.drafts_rewritten.count + 1 } }
-		if (text.is_empty()) { ..state, notice: "A message needs text." } else Model.ask_rooms(cleared, Send({ room_id, text, place: sent_to, mentions: Model.mentioned(state, room_id, text) }))
+		attaching = Model.attachments_of(state, "room:${key}").map(|kept| kept.attachment)
+		cleared = { ..Model.set_draft(state, key, ""), attachments: state.attachments.drop_if(|kept| kept.pane == "room:${key}"), drafts_rewritten: { pane: key, count: state.drafts_rewritten.count + 1 } }
+		if (text.is_empty() and attaching.is_empty()) { ..state, notice: "A message needs text." } else Model.ask_rooms(cleared, Send({ room_id, text, place: sent_to, mentions: Model.mentioned(state, room_id, text), files: if (attaching.is_empty()) Err(Missing) else Ok(attaching) }))
 	}
 
 	## Sends a message the daemon refused again, or with `again` false gives
@@ -6556,7 +6574,7 @@ expect {
 	scout = { id: "scout", provider: "mock", name: "Scout", picture: Err(Missing), kind: Agent({ owner: Err(Missing) }), role: Member, presence: Online }
 	state = { ..Model.initial(""), grid: Grid.single({ id: "c", left: 0, top: 0, right: 1, bottom: 1, active: "p", panes: [{ id: "p", widget: "room", pinned: "", options: [] }] }), focus: [Room("general")], room_members: [{ room_id: "general", members: [scout] }], drafts: [{ pane: "p", text: "thanks\n@sc" }] }
 	chosen = Model.mention(state, { key: "p", name: "Scout" })
-	Model.mention_choices(state, "p") == ["Scout"] and Model.draft(chosen, "p") == "thanks\n@Scout " and Model.send_to_room(chosen, "p").room_asks.map(|asked| asked.request) == [Send({ room_id: "general", text: "thanks\n@Scout", place: TopLevel, mentions: ["scout"] })]
+	Model.mention_choices(state, "p") == ["Scout"] and Model.draft(chosen, "p") == "thanks\n@Scout " and Model.send_to_room(chosen, "p").room_asks.map(|asked| asked.request) == [Send({ room_id: "general", text: "thanks\n@Scout", place: TopLevel, mentions: ["scout"], files: Err(Missing) })]
 }
 
 ## Messages in the order of their times, those alike as posted.

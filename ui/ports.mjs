@@ -171,8 +171,10 @@ const swipe = (_, { emit }) => {
 // Files attached to a chat's composer (ui/Ports.roc): dropped on it, pasted
 // into it, or picked with its Attach button, a file input whose
 // `data-attach` names the composer's pane. Images are read as base64, text
-// files (text/*, JSON and the like, or a name such files have) as text,
-// each of up to 10 MB; the rest are refused by name. A box marked
+// files (text/*, JSON and the like, or a name such files have) as text, and
+// any other file as base64, a `File`, which a room's composer takes and a
+// chat's refuses (ui/Model.roc, `attached`); each of up to 10 MB, larger
+// ones refused by name. A box marked
 // `data-attach-to`, such as a ticket's description, takes them as well,
 // named by that.
 const text_types = /^(text\/|application\/(json|xml|javascript|toml|yaml|x-sh))/;
@@ -192,7 +194,7 @@ const attach = (_, { emit }) => {
       if (file.size > 10 * 1024 * 1024) refused.push(file.name);
       else if (file.type.startsWith("image/")) attachments.push({ Image: { name: file.name || "image", mime_type: file.type, data: await base64(file) } });
       else if (text_types.test(file.type) || text_names.test(file.name)) attachments.push({ Text: { name: file.name, text: await file.text() } });
-      else refused.push(file.name);
+      else attachments.push({ File: { name: file.name || "file", mime_type: file.type, data: await base64(file) } });
     }
     if (attachments.length || refused.length) emit(JSON.stringify({ pane, attachments, refused }));
   };

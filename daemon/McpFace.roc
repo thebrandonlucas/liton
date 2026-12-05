@@ -163,7 +163,7 @@ McpFace := [].{
 				given : Try({ params : { arguments : { room_id : Str, text : Str } } }, _)
 				given = Json.parse(body)
 				match given {
-					Ok({ params: { arguments } }) => rooms(Send({ room_id: arguments.room_id, text: arguments.text, place: TopLevel, mentions: [] }))
+					Ok({ params: { arguments } }) => rooms(Send({ room_id: arguments.room_id, text: arguments.text, place: TopLevel, mentions: [], files: Err(Missing) }))
 					Err(_) => wrong
 				}
 			}

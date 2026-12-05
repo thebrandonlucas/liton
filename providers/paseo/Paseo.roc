@@ -158,14 +158,14 @@ Paseo := [].{
 			|attachment|
 				match attachment {
 					Image({ mime_type, data, .. }) => Ok({ data, mimeType: mime_type })
-					Text(_) => Err(NotImage)
+					Text(_) | File(_) => Err(NotImage)
 				},
 		)
 		texts = attachments.keep_oks(
 			|attachment|
 				match attachment {
 					Text({ name, text: content }) => Ok({ type: "text", mimeType: "text/plain", title: name, text: content })
-					Image(_) => Err(NotText)
+					Image(_) | File(_) => Err(NotText)
 				},
 		)
 		sent_images : Try(List({ data : Str, mimeType : Str }), [Missing])

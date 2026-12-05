@@ -5210,15 +5210,17 @@ Liton := [].{
 
 	## The composer of a Rooms pane's room, or of the thread it opened, as
 	## the chat's: Send shows the message at once as sending. A mention being
-	## typed offers the room's members it may name.
+	## typed offers the room's members it may name. Files of any kind attach
+	## to it as to the chat's, as `room:<draft key>`.
 	room_composer : State(PaneCtx, Model.State), Signal(PaneCtx, Str), [Room, Thread], Signal(PaneCtx, Str) -> Elem(PaneCtx)
 	room_composer = |model, id, place, placeholder| {
 		key = id.map(|pane_id| if (place == Thread) "${pane_id}/thread" else pane_id)
+		attaching = key.map(|draft_key| "room:${draft_key}")
 		Conversation.composer(
 			model,
 			key,
 			{ form: if (place == Thread) "Reply in the thread" else "Send to the room", name: if (place == Thread) "Your reply" else "Your message", placeholder, send: Model.send_to_room, completions: Model.mention_choices, shift_tab: Ignored },
-			[Conversation.send_button(if (place == Thread) "Send the reply" else "Send to the room")],
+			[Liton.attachments(model, attaching), Liton.attach_button_titled(attaching, "Attach files"), Conversation.send_button(if (place == Thread) "Send the reply" else "Send to the room")],
 		)
 	}
 
@@ -5248,6 +5250,7 @@ Liton := [].{
 					|| Html.p("This message was deleted.", "room-deleted"),
 					|| Liton.markdown(model, row.key().map2(id.lift_row(), |message_id, pane_id| "${pane_id}/${message_id}"), row.field(|line| line.text).map2(id.lift_row().map2(model.signal(), Model.mention_classes), |text, names| Markdown.mentions(Markdown.blocks(text), names))),
 				),
+				Liton.files_shown(row.field(|line| if (line.deleted) [] else line.files)),
 				Html.div(
 					"room-reactions",
 					[
@@ -5657,7 +5660,13 @@ Liton := [].{
 	## The files a message was sent with, each an image's thumbnail or a text
 	## file's name, which opens the file, full size, in a new tab.
 	sent_files : Signal(ctx, List(Chat.Attached)) -> Elem(ctx)
-	sent_files = |files|
+	sent_files = |files| Liton.files_shown(files.map(|shown| shown.map(Liton.file_facts).map(|file| { key: file.id, name: file.name, href: "/liton/v1/attachments/${file.id}", image: file.image })))
+
+	## Files a message carries, each an image's thumbnail or another file's
+	## name, which opens or downloads it at `href` in a new tab; one with
+	## no `href`, on its way, shows its name alone.
+	files_shown : Signal(ctx, List({ key : Str, name : Str, href : Str, image : Bool })) -> Elem(ctx)
+	files_shown = |files|
 		Engine.when(
 			files.map(|shown| !shown.is_empty()),
 			||
@@ -5665,19 +5674,31 @@ Liton := [].{
 					"sent-files",
 					[
 						Engine.each(
-							files.map(|shown| shown.map(Liton.file_facts)),
-							|file| file.id,
+							files,
+							|file| file.key,
 							|row| {
-								href = row.field(|file| "/liton/v1/attachments/${file.id}")
+								href = row.field(|file| file.href)
 								name = row.field(|file| file.name)
+								# One element a row, as Engine.each needs.
 								Engine.element(
-									"a",
-									[Engine.attr_s("href", href), Engine.attr("target", "_blank"), Engine.attr("rel", "noopener"), Engine.class_s(row.field(|file| if (file.image) "sent-file image" else "sent-file")), Engine.attr_s("title", name), Html.aria_label_s(name.map(|shown| "Open ${shown}"))],
+									"span",
+									[Engine.class("sent-file-slot")],
 									[
 										Engine.when(
-											row.field(|file| file.image),
-											|| Engine.element("img", [Engine.attr_s("src", href), Engine.attr_s("alt", name), Engine.attr("loading", "lazy"), Engine.class("sent-thumb"), Engine.test_id("sent-thumb")], []),
-											|| Html.span_s(name.map(|shown| "📄 ${shown}"), [Engine.class("sent-file-name")]),
+											row.field(|file| file.href.is_empty()),
+											|| Html.span_s(name.map(|shown| "📄 ${shown}"), [Engine.class("sent-file sent-file-name")]),
+											||
+												Engine.element(
+													"a",
+													[Engine.attr_s("href", href), Engine.attr("target", "_blank"), Engine.attr("rel", "noopener"), Engine.class_s(row.field(|file| if (file.image) "sent-file image" else "sent-file")), Engine.attr_s("title", name), Html.aria_label_s(name.map(|shown| "Open ${shown}"))],
+													[
+														Engine.when(
+															row.field(|file| file.image),
+															|| Engine.element("img", [Engine.attr_s("src", href), Engine.attr_s("alt", name), Engine.attr("loading", "lazy"), Engine.class("sent-thumb"), Engine.test_id("sent-thumb")], []),
+															|| Html.span_s(name.map(|shown| "📄 ${shown}"), [Engine.class("sent-file-name")]),
+														),
+													],
+												),
 										),
 									],
 								)
@@ -5720,10 +5741,14 @@ Liton := [].{
 	## (`Ports.attach`) as it does files dropped on or pasted into the
 	## composer.
 	attach_button : Signal(PaneCtx, Str) -> Elem(PaneCtx)
-	attach_button = |id|
+	attach_button = |id| Liton.attach_button_titled(id, "Attach images or text files")
+
+	## An Attach button, titled `title` for what it takes.
+	attach_button_titled : Signal(PaneCtx, Str), Str -> Elem(PaneCtx)
+	attach_button_titled = |id, title|
 		Engine.element(
 			"label",
-			[Engine.class("attach"), Engine.attr("title", "Attach images or text files")],
+			[Engine.class("attach"), Engine.attr("title", title)],
 			[
 				Engine.element("input", [Engine.attr("type", "file"), Engine.attr("multiple", ""), Engine.attr_s("data-attach", id), Engine.class("attach-input")], []),
 				Html.span_s(Engine.const("Attach"), [Engine.class("attach-label")]),

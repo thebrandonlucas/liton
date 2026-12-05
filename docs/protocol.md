@@ -659,8 +659,10 @@ append-only, each entry a `sequence` and an `event`: `{"Posted": Message}`,
 "emoji", "by", "added"}}`, `{"Threaded": {"root", "replies", "last_reply",
 "participants"}}`, a thread's summary, or `{"Typing": {"member", "place"}}`.
 A message is `{"id", "room_id", "author", "text", "time", "place",
-"mentions", "reactions", "edited", "deleted"}`, its `place` `"TopLevel"` or
-`{"Reply": {"root", "parent"}}`, its reactions `[{"emoji", "by"}]`. A
+"mentions", "reactions", "edited", "deleted", "files"}`, its `place` `"TopLevel"` or
+`{"Reply": {"root", "parent"}}`, its reactions `[{"emoji", "by"}]`, and
+its `files`, left out for none, `[{"id", "name", "mime_type", "size"}]`,
+`size` in bytes. A
 room's topic holds its top-level messages, what happens to them, and each
 thread's summary; a thread's, its replies and what happens to them. The
 sequence is the provider's, in the order events arrived, so a client resumes
@@ -675,7 +677,10 @@ after it, and orders messages by their `time`.
 
 `Send` posts a message in a room or replies in a thread, the first reply
 starting it, and answers `Sent` with its id once the provider took it; a
-client shows it sending until its `Posted` arrives. `React` and `Unreact`
+client shows it sending until its `Posted` arrives. Its `files`, if any,
+are files of any kind the message carries, each as chat.v1's attachments
+are, or `{"File": {"name", "mime_type", "data"}}`, its bytes in base64; a
+message with files needs no text. `React` and `Unreact`
 add and take back your reaction, `Join` and `Leave` make you a member of a
 room or no longer one. Each answers `Accepted`, or `Rejected` with why, such
 as for a room you haven't joined; `ListRooms` answers `{"Rooms": [Room]}`.
@@ -691,6 +696,10 @@ announcements room only its admins post; a room is joined freely when it is
 open, else by its admins and operators, who add its members with people.v1's
 `AddMember`. A request the daemon refuses answers `Rejected` with why,
 such as "you aren't a member of this room: ask one of its admins to add you".
+It keeps a message's files, each of up to 10 MB, and `GET
+/liton/v1/room-files/<id>` answers one to whoever may see its room, as its
+type, which never changes: an image to show, anything else as a download by
+its name (`Content-Disposition: attachment`).
 The box's people are people.v1's: its topic `people` lists them, each
 `{"id", "name", "role", "agent", "owner", "passkeys", "devices"}`, with the
 invites not used, the roles whoever asks may invite into and the agents

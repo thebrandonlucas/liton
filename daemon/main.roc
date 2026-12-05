@@ -420,6 +420,7 @@ routed! = |started, request, headers| {
 		(Ok(Device(id)), POST, "/liton/v1/logout") => logged_out!(context, id)
 		(_, POST, _) if path.starts_with(audio_route) => audio_chunk!(context, request, path.drop_prefix(audio_route))
 		(_, GET, _) if path.starts_with(attachments_route) => attachment!(context, path.drop_prefix(attachments_route))
+		(_, GET, _) if path.starts_with(room_files_route) => room_file!(context, path.drop_prefix(room_files_route))
 		(_, GET, _) if path.starts_with(TicketStore.image_route) => ticket_image!(context.db, path.drop_prefix(TicketStore.image_route))
 		_ => Ok(text(404, "Not found"))
 	}
@@ -1431,6 +1432,8 @@ route_allowed = |access, path|
 		allows(access, "voice.v1")
 	} else if path.starts_with(attachments_route) {
 		allows(access, "chat.v1")
+	} else if path.starts_with(room_files_route) {
+		allows(access, "rooms.v1")
 	} else if path.starts_with(TicketStore.image_route) {
 		allows(access, "tickets.v1")
 	} else {
@@ -2035,7 +2038,7 @@ chat_call! = |context, provider, asked| {
 					_ => attachments_kept!(db, session_id, request_id, attachments ?? [])?
 				}
 			match (routed, kept) {
-				(_, Err(Invalid)) => Ok(Err({ code: BadRequest, message: "an image's data is its bytes in base64" }))
+				(_, Err(Invalid)) => Ok(Err({ code: BadRequest, message: "a chat message takes images, their data their bytes in base64, and text files alone" }))
 				(MockSession, Ok(attached)) => {
 					timeline = visible!(db, session_id, 0)?
 					with_files = |event|
@@ -3599,6 +3602,10 @@ create_tables! = |db| {
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS reactions (message_id TEXT NOT NULL, person_id TEXT NOT NULL, emoji TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (message_id, person_id, emoji));", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS room_entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, room_id TEXT NOT NULL, thread TEXT NOT NULL, event TEXT NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE INDEX IF NOT EXISTS room_entries_by_thread ON room_entries (room_id, thread, seq);", params: {} })?
+	# The files messages carry, each a message's once posted, and until then
+	# (`message_id` '') its author's next message's in the thread of `root`.
+	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS room_files (id TEXT PRIMARY KEY, room_id TEXT NOT NULL, root TEXT NOT NULL, author TEXT NOT NULL, message_id TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL, name TEXT NOT NULL, mime_type TEXT NOT NULL, size INTEGER NOT NULL, bytes BLOB NOT NULL, created_at INTEGER NOT NULL);", params: {} })?
+	Sqlite.execute!({ db, query: "CREATE INDEX IF NOT EXISTS room_files_by_message ON room_files (room_id, author, root, message_id);", params: {} })?
 	# Who changed the people, their devices, the invites, the rooms and their
 	# members, and how, the latest last.
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, person_id TEXT NOT NULL, device_id TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL, detail TEXT NOT NULL);", params: {} })?
@@ -3685,6 +3692,7 @@ attachments_kept! = |db, session_id, message_id, attachments| {
 			match attachment {
 				Image({ name, mime_type, data }) => Base64.decoded(data).map_ok(|bytes| { name, mime_type, bytes, image: Bool.True })
 				Text({ name, text: content }) => Ok({ name, mime_type: "text/plain; charset=utf-8", bytes: content.to_utf8(), image: Bool.False })
+				File(_) => Err(Invalid)
 			},
 	)
 	if files.any(|file| file.is_err()) {
@@ -4952,6 +4960,10 @@ audio_route = "/liton/v1/audio/voice.v1/"
 attachments_route : Str
 attachments_route = "/liton/v1/attachments/"
 
+## Where the daemon serves the files messages of its rooms carry, by id.
+room_files_route : Str
+room_files_route = "/liton/v1/room-files/"
+
 ## The most a chunk of audio may hold: a 1 s chunk is 32,000 bytes.
 chunk_limit_bytes : U64
 chunk_limit_bytes = 64 * 1024
@@ -5226,6 +5238,44 @@ asker! = |context, room_id| {
 	Ok({ operator: context.access == Operator, member: !membership.is_empty(), admin: membership.any(|row| row.admin == 1) })
 }
 
+## Keeps the files `files` for the next message `author` posts in the
+## room `room_id`, in the thread of `root` ("" for the top level), which
+## carries them (`message_posted!`); or answers why one isn't taken.
+room_files_kept! : Sqlite.Transaction, Str, { author : Str, root : Str }, List(Chat.Attachment) => Try(Try({}, Str), _)
+room_files_kept! = |transaction, room_id, { author, root }, files| {
+	now = now_ms!()
+	for (file, position) in files.map_with_index(|file, position| (file, position)) {
+		match RoomStore.upload(file) {
+			Err(why) => return Ok(Err(why))
+			Ok({ name, mime_type, bytes }) => transaction.execute!({ query: "INSERT INTO room_files (id, room_id, root, author, position, name, mime_type, size, bytes, created_at) VALUES (lower(hex(randomblob(16))), :room_id, :root, :author, :position, :name, :mime_type, :size, :bytes, :now);", params: { room_id, root, author, position: position.to_i64_wrap(), name, mime_type, size: bytes.len().to_i64_wrap(), bytes: Sqlite.Blob.from_bytes(bytes), now } })?
+		}
+	}
+	Ok(Ok({}))
+}
+
+## Answers GET /liton/v1/room-files/<id>: a file a message of a room
+## carries, to whoever sees the room, as its type, which never changes:
+## an image to show, anything else to download by its name. Its own
+## scripts, as an SVG's, don't run.
+room_file! : Context, Str => Try(Response, _)
+room_file! = |context, id| {
+	rows : List({ room_id : Str, name : Str, mime_type : Str, bytes : Sqlite.Blob })
+	rows = Sqlite.query_many!({ db: context.db, query: "SELECT room_id, name, mime_type, bytes FROM room_files WHERE id = :id AND message_id != '';", params: { id }, limits: { ..Sqlite.default_query_limits, max_bytes: call_limit_bytes } })?
+	missing = text(404, "no file ${id}")
+	match rows {
+		[file] =>
+			match RoomStore.refusal(kept_room!(context.db, file.room_id)?, file.room_id, asker!(context, file.room_id)?, ListRooms) {
+				Err(_) => Ok(missing)
+				Ok({}) => {
+					shown = file.mime_type.starts_with("image/") and !file.mime_type.starts_with("image/svg")
+					disposition = if (shown) "inline" else "attachment; filename=\"${file.name}\""
+					Ok(Response.from_status(200).with_headers([{ name: "Content-Type", value: file.mime_type }, { name: "Content-Disposition", value: disposition }, { name: "Cache-Control", value: "private, max-age=31536000, immutable" }, { name: "X-Content-Type-Options", value: "nosniff" }, { name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; sandbox" }]).with_body(file.bytes.to_bytes()))
+				}
+			}
+		_ => Ok(missing)
+	}
+}
+
 ## Adds to a room's messages topic the entry of `event`, in the thread
 ## `RoomStore.thread_of` says, of a message in the thread of `root`.
 room_entry_added! : Sqlite.Transaction, Str, Rooms.Event, Str => Try({}, _)
@@ -5234,7 +5284,8 @@ room_entry_added! = |transaction, room_id, event, root|
 
 ## Posts a message in the room `room_id`, a reply in the thread of `root`
 ## unless that is "", noting whom it mentions, with its entry and its
-## thread's summary, and answers its id.
+## thread's summary, and answers its id. It carries the files its author
+## kept for their next message there (`room_files_kept!`).
 message_posted! : Sqlite.Transaction, Str, { author : Str, text : Str, root : Str, parent : Str, mentioned : List(Str) } => Try(Str, _)
 message_posted! = |transaction, room_id, { author, text: said, root, parent, mentioned }| {
 	now = now_ms!()
@@ -5243,7 +5294,11 @@ message_posted! = |transaction, room_id, { author, text: said, root, parent, men
 	for mention in mentioned {
 		transaction.execute!({ query: "INSERT INTO mentions (message_id, person_id) VALUES (:message_id, :person_id);", params: { message_id: made.id, person_id: mention } })?
 	}
-	room_entry_added!(transaction, room_id, Posted(RoomStore.message({ id: made.id, room_id, author, text: said, root, parent, created_at: now }, mentioned)), root)?
+	transaction.execute!({ query: "UPDATE room_files SET message_id = :message_id WHERE room_id = :room_id AND author = :author AND root = :root AND message_id = '';", params: { message_id: made.id, room_id, author, root } })?
+	files : List({ id : Str, name : Str, mime_type : Str, size : I64 })
+	files = transaction.query_many!({ query: "SELECT id, name, mime_type, size FROM room_files WHERE message_id = :message_id ORDER BY created_at, position;", params: { message_id: made.id }, limits: Sqlite.default_query_limits })?
+	posted = RoomStore.message({ id: made.id, room_id, author, text: said, root, parent, created_at: now }, mentioned)
+	room_entry_added!(transaction, room_id, Posted({ ..posted, files: if (files.is_empty()) Err(Missing) else Ok(files.map(|file| { id: file.id, name: file.name, mime_type: file.mime_type, size: file.size.to_u64_wrap() })) }), root)?
 	if root != "" {
 		replies : List(MessageRow)
 		replies = transaction.query_many!({ query: "SELECT id, room_id, author, text, root, parent, created_at FROM messages WHERE room_id = :room_id AND root = :root ORDER BY created_at, rowid;", params: { room_id, root }, limits: Sqlite.default_query_limits })?
@@ -5470,7 +5525,7 @@ kept_call! = |context, room, asked| {
 		Ok({}) => {}
 	}
 	match asked {
-		Send({ text: said, place, mentions, .. }) => {
+		Send({ text: said, place, mentions, files, .. }) => {
 			{ root, parent } =
 				match place {
 					TopLevel => { root: "", parent: "" }
@@ -5481,12 +5536,19 @@ kept_call! = |context, room, asked| {
 			known : List({ id : Str })
 			known = Sqlite.query_many!({ db, query: "SELECT id FROM persons WHERE id IN (SELECT value FROM json_each(:mentions));", params: { mentions: Json.to_str(mentions) }, limits: Sqlite.default_query_limits })?
 			mentioned = mentions.fold([], |so_far, id| if (so_far.contains(id) or !known.any(|row| row.id == id)) so_far else so_far.append(id))
-			if said.trim() == "" {
+			if said.trim() == "" and (files ?? []).is_empty() {
 				refused("a message says something")
 			} else if root != "" and roots.len() != (if (root == parent) 1 else 2) {
 				refused("there is no thread ${root} to reply to ${parent} in")
 			} else {
 				transaction = Sqlite.begin!(db, Immediate)?
+				match room_files_kept!(transaction, room.id, { author: person, root }, files ?? [])? {
+					Ok({}) => {}
+					Err(why) => {
+						_ = transaction.rollback!()
+						return refused(why)
+					}
+				}
 				made_id = message_posted!(transaction, room.id, { author: person, text: said, root, parent, mentioned })?
 				transaction.commit!()?
 				mentions_routed!(context, room, if (root == "") made_id else root, mentioned)?
