@@ -81,6 +81,15 @@ in
       example = "sherpa=ws://127.0.0.1:6006";
       description = "The speech engine voice.v1 dictates with, LITON_STT; null offers no voice.v1.";
     };
+    tickSeconds = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = 2;
+      description = ''
+        How often liton-tick asks the daemon to do the work a client's poll
+        does (POST /liton/v1/tick), so a room agent's permissions are answered
+        and its reply posted while no one has liton open; null for never.
+      '';
+    };
     extraEnvironment = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
@@ -133,6 +142,34 @@ in
           "AF_INET"
           "AF_INET6"
           "AF_UNIX"
+        ];
+      };
+    };
+
+    # The daemon has no timer of its own: this asks it, on its own machine,
+    # to its loopback name, which it answers alone, wherever it listens.
+    systemd.services.liton-tick = lib.mkIf (cfg.tickSeconds != null) {
+      description = "Ticks liton's daemon while no one polls it";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "liton.service" ];
+      bindsTo = [ "liton.service" ];
+      script = ''
+        while true; do
+          ${pkgs.curl}/bin/curl -sS -o /dev/null -m 60 -X POST -H 'Host: 127.0.0.1' -H 'Content-Type: application/json' \
+            http://${if lib.hasInfix ":" cfg.host then "[${cfg.host}]" else cfg.host}:${toString cfg.port}/liton/v1/tick || true
+          sleep ${toString cfg.tickSeconds}
+        done
+      '';
+      serviceConfig = {
+        DynamicUser = true;
+        Restart = "always";
+        RestartSec = 5;
+        NoNewPrivileges = true;
+        PrivateDevices = true;
+        ProtectHome = true;
+        RestrictAddressFamilies = [
+          "AF_INET"
+          "AF_INET6"
         ];
       };
     };
