@@ -584,7 +584,8 @@ agent_can = |access, held| {
 	tools = McpFace.offered(|capability| allows(access, capability), held)
 	projects = scoped_projects(access)
 	limited = if (projects.is_empty() or !tools.any(|tool| tool.capability == "tickets.v1")) [] else ["In the projects ${Str.join_with(projects, ", ")}"]
-	tools.map(|tool| tool.title).concat(limited)
+	web = if (allows(access, "web")) ["Search and fetch the web"] else []
+	tools.map(|tool| tool.title).concat(limited).concat(web)
 }
 
 expect {
@@ -592,6 +593,7 @@ expect {
 	agent_can(Holding(agent), Bool.True) == ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "In the projects Feedback"]
 		and agent_can(Holding({ ..agent, capabilities: ["rooms.v1"] }), Bool.False) == ["List rooms", "Post in rooms"]
 		and agent_can(Holding({ ..agent, capabilities: [] }), Bool.False) == []
+		and agent_can(Holding({ ..agent, capabilities: ["web"] }), Bool.False) == ["Search and fetch the web"]
 }
 
 ## Answers a people.v1 request. An invite is into a role the setup declares,
@@ -5252,7 +5254,13 @@ message_posted! = |transaction, room_id, { author, text: said, root, parent, men
 
 ## An agent added (people.v1's `AddAgent`), as its row and its person's
 ## keep it.
-RoomAgent : { person_id : Str, name : Str, workspace : Str, agent : Str, model : Str, instructions : Str, approver : Str }
+RoomAgent : { person_id : Str, name : Str, role : Str, workspace : Str, agent : Str, model : Str, instructions : Str, approver : Str }
+
+## Whether the role `role` lets its room agents search and fetch the web
+## (`RoomAgents.web_tools`): it grants `web`, as a role's capabilities
+## grant calls.
+searches_web : List(Setup.Role), Str -> Bool
+searches_web = |roles, role| role != "" and allows(access_of(roles, role), "web")
 
 ## How often, at most, polls look at the turns room agents' sessions work
 ## on (`room_agents_cycle!`). It reads the timelines the daemon keeps, which
@@ -5264,7 +5272,7 @@ room_agents_interval_ms = 1_000
 ## added, neither paused nor removed, and members there.
 room_agents_in! : Sqlite.Db, Str, List(Str) => Try(List(RoomAgent), _)
 room_agents_in! = |db, room_id, people|
-	Sqlite.query_many!({ db, query: "SELECT room_agents.person_id AS person_id, persons.name AS name, workspace, room_agents.agent AS agent, model, instructions, approver FROM room_agents JOIN persons ON persons.id = room_agents.person_id JOIN members ON members.person_id = room_agents.person_id AND members.room_id = :room_id WHERE persons.role != '' AND paused = 0 AND room_agents.person_id IN (SELECT value FROM json_each(:people));", params: { room_id, people: Json.to_str(people) }, limits: Sqlite.default_query_limits })
+	Sqlite.query_many!({ db, query: "SELECT room_agents.person_id AS person_id, persons.name AS name, persons.role AS role, workspace, room_agents.agent AS agent, model, instructions, approver FROM room_agents JOIN persons ON persons.id = room_agents.person_id JOIN members ON members.person_id = room_agents.person_id AND members.room_id = :room_id WHERE persons.role != '' AND paused = 0 AND room_agents.person_id IN (SELECT value FROM json_each(:people));", params: { room_id, people: Json.to_str(people) }, limits: Sqlite.default_query_limits })
 
 ## Tells each agent among `mentioned` what was said in the thread of `root`
 ## of the room `room` since it was last told (`agent_told!`). An agent that
@@ -5294,7 +5302,7 @@ agent_told! = |context, room, root, agent| {
 	told_at = threads.first().map_ok(|thread| thread.told_at) ?? 0
 	said : List({ name : Str, text : Str, created_at : I64 })
 	said = Sqlite.query_many!({ db, query: "SELECT coalesce(persons.name, messages.author) AS name, text, messages.created_at AS created_at FROM messages LEFT JOIN persons ON persons.id = messages.author WHERE room_id = :room_id AND (messages.id = :root OR root = :root) AND deleted_at = 0 AND messages.created_at > :told_at AND author != :person ORDER BY messages.created_at, messages.rowid;", params: { room_id: room.id, root, told_at, person: agent.person_id }, limits: Sqlite.default_query_limits })?
-	prompt = |first, tools| RoomAgents.prompt({ name: agent.name, room: room.name, instructions: agent.instructions, said: said.map(|row| { name: row.name, text: row.text }), first, tools })
+	prompt = |first, tools| RoomAgents.prompt({ name: agent.name, room: room.name, instructions: agent.instructions, said: said.map(|row| { name: row.name, text: row.text }), first, tools, web: searches_web(context.roles, agent.role) })
 	told = said.last().map_ok(|row| row.created_at) ?? told_at
 	answer =
 		match threads {
@@ -5338,9 +5346,7 @@ agent_told! = |context, room, root, agent| {
 ## its role allows no tool. A paused agent's token gets no tools.
 session_granted! : Context, RoomAgent, RoomStore.Kept => Try(Try({ device_id : Str, granted : Granted }, [Missing]), _)
 session_granted! = |context, agent, room| {
-	held : List({ role : Str })
-	held = Sqlite.query_many!({ db: context.db, query: "SELECT role FROM persons WHERE id = :person;", params: { person: agent.person_id }, limits: Sqlite.default_query_limits })?
-	as_agent = { ..context, person: agent.person_id, access: access_of(context.roles, held.first().map_ok(|row| row.role) ?? "") }
+	as_agent = { ..context, person: agent.person_id, access: access_of(context.roles, agent.role) }
 	tools = face_tools!(as_agent)?
 	if tools.is_empty() {
 		return Ok(Err(Missing))
@@ -5411,14 +5417,15 @@ held_decided! = |context, held_id, decision| {
 
 ## Posts, as each room agent, in its thread, the answer of each turn of its
 ## sessions that ended, unless the agent was paused or removed meanwhile,
-## and denies what they ask permission for: a room agent runs no commands,
-## and acts in liton only through the MCP face (`session_granted!`).
+## and denies what they ask permission for but searching and fetching the
+## web, where its role grants `web` (`searches_web`): a room agent runs no
+## commands, and acts in liton only through the MCP face (`session_granted!`).
 ## At most every `room_agents_interval_ms`, while one answers.
 room_agents_cycle! : Context => Try({}, _)
 room_agents_cycle! = |context| {
 	db = context.db
-	answering : List({ person_id : Str, room_id : Str, root : Str, session_id : Str, read_through : I64 })
-	answering = Sqlite.query_many!({ db, query: "SELECT person_id, room_id, root, session_id, read_through FROM agent_threads WHERE answering = 1;", params: {}, limits: Sqlite.default_query_limits })?
+	answering : List({ person_id : Str, role : Str, room_id : Str, root : Str, session_id : Str, read_through : I64 })
+	answering = Sqlite.query_many!({ db, query: "SELECT person_id, coalesce(persons.role, '') AS role, room_id, root, session_id, read_through FROM agent_threads LEFT JOIN persons ON persons.id = agent_threads.person_id WHERE answering = 1;", params: {}, limits: Sqlite.default_query_limits })?
 	if answering.is_empty() {
 		return Ok({})
 	}
@@ -5427,11 +5434,11 @@ room_agents_cycle! = |context| {
 	}
 	for thread in answering {
 		timeline = timelines!(context, [{ session_id: thread.session_id, after: thread.read_through.to_u64_wrap() }])?.first().map_ok(|shown| shown.entries) ?? []
-		match RoomAgents.turn(timeline) {
+		match RoomAgents.turn(timeline, |tool| searches_web(context.roles, thread.role) and RoomAgents.web_tools.contains(tool)) {
 			Working => {}
 			Asking(pending) =>
-				for { request_id, choice } in pending {
-					_ = chat_call!(context, Err(Missing), AnswerPermission({ session_id: thread.session_id, request_id, allowed: Bool.False, choice }))?
+				for { request_id, allowed, choice } in pending {
+					_ = chat_call!(context, Err(Missing), AnswerPermission({ session_id: thread.session_id, request_id, allowed, choice }))?
 				}
 			Ended({ through, answer, failed }) => {
 				transaction = Sqlite.begin!(db, Immediate)?

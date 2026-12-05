@@ -728,7 +728,12 @@ since, steering the turn it works on if one runs (`SendMessage` with
 the agent `Typing` meanwhile, and once the turn ends, the agent's last
 message of it is posted there as the agent. A room agent reads its
 project and runs no commands: the daemon denies whatever its session asks
-permission for, and acts in liton only through the tools its role allows (Agents). It reads those turns while clients poll, at most once a
+permission for, but searching and fetching the web (Claude Code's
+`WebSearch` and `WebFetch`) where the agent's role grants `web`, and
+acts in liton only through the tools its role allows (Agents). A role grants
+`web` as it does a capability, by naming it in its `capabilities`; the
+agent's first prompt then says it may search, and its `can` lists
+`"Search and fetch the web"`. It reads those turns while clients poll, at most once a
 second, from the timelines it keeps, so it asks a provider such as Paseo
 nothing a poll of them wouldn't. A paused or removed agent answers no
 more. Each agent's `threads` lists `{"room_id", "root", "session_id"}`,
