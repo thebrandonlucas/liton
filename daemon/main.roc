@@ -2566,7 +2566,7 @@ triage_cycle! = |asking| {
 					Err(Stays) => {}
 					Ok(next) => {
 						commented = forwarded_tickets!(db, endpoint, Err(Missing), Comment({ ticket_id: row.ticket_id, body: next.comment }))?
-						moved = forwarded_tickets!(db, endpoint, Err(Missing), SetStatus({ ticket_id: row.ticket_id, status_id: next.status }))?
+						moved = if (next.status == "") Ok(Accepted) else forwarded_tickets!(db, endpoint, Err(Missing), SetStatus({ ticket_id: row.ticket_id, status_id: next.status }))?
 						if (commented, moved) == (Ok(Accepted), Ok(Accepted)) {
 							Sqlite.execute!({ db, query: "UPDATE ticket_triage SET told = :told WHERE ticket_id = :ticket_id;", params: { ticket_id: row.ticket_id, told: next.told } })?
 						}

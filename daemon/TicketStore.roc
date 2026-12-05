@@ -205,8 +205,9 @@ TicketStore := [].{
 
 	## What a host's ticket triaged into one of the daemon's own is told next
 	## of its work, and the status it moves to there, from what it was told
-	## last (`told`, "" for nothing yet): being worked on once the daemon's
-	## ticket `linked_key` is started; fixed in its commit once Done with one, then
+	## last (`told`, "" for nothing yet): which of the daemon's tickets,
+	## `linked_key`, tracks it, at once, its status left as it is (`status`
+	## ""); being worked on once that ticket is started; fixed in its commit once Done with one, then
 	## Done, available now, once the host runs a liton that has that commit
 	## (`host_has_fix`); Done without a commit, or Canceled, as the daemon's.
 	progress : { told : Str, linked_key : Str, status : Str, fixed_in : Str, host_has_fix : Bool } -> Try({ told : Str, status : Str, comment : Str }, [Stays])
@@ -218,7 +219,8 @@ TicketStore := [].{
 				Done if fixed_in == "" => { told: "done", status: "done", comment: "Done, as ${linked_key}." }
 				Done if host_has_fix => { told: "available", status: "done", comment: "Available now: this box runs a liton with the fix (${fixed_in})." }
 				Done => { told: "fixed:${fixed_in}", status: "in_review", comment: "Fixed in ${fixed_in}, as ${linked_key}. It is done once this box runs a liton with that commit." }
-				Started if told == "" => { told: "started", status: "in_progress", comment: "Being worked on, as ${linked_key}." }
+				Started if told == "" or told == "tracked" => { told: "started", status: "in_progress", comment: "Being worked on, as ${linked_key}." }
+				Open if told == "" => { told: "tracked", status: "", comment: "Tracked as ${linked_key}. What becomes of it shows here." }
 				_ => { told, status: "", comment: "" }
 			}
 		if (next.told == told) Err(Stays) else Ok(next)
@@ -267,11 +269,12 @@ expect {
 		and TicketStore.scope_refusal([], listing, CreateProject({ name: "Mine", prefix: "" })) == Ok({})
 }
 
-# A host's ticket hears of the work once at each step, Done only once its
-# liton has the fix.
+# A host's ticket hears which ticket tracks it, then of the work once at
+# each step, Done only once its liton has the fix.
 expect {
 	told = |was, status, fixed_in, host_has_fix| TicketStore.progress({ told: was, linked_key: "LIT-30", status, fixed_in, host_has_fix }).map_ok(|next| (next.told, next.status))
-	told("", "todo", "", Bool.False) == Err(Stays) and told("", "in_progress", "", Bool.False) == Ok(("started", "in_progress")) and told("started", "in_review", "", Bool.False) == Err(Stays)
+	told("", "todo", "", Bool.False) == Ok(("tracked", "")) and told("tracked", "todo", "", Bool.False) == Err(Stays) and told("tracked", "in_progress", "", Bool.False) == Ok(("started", "in_progress"))
+		and told("tracked", "done", "", Bool.False) == Ok(("done", "done")) and told("", "in_progress", "", Bool.False) == Ok(("started", "in_progress")) and told("started", "in_review", "", Bool.False) == Err(Stays)
 		and told("started", "done", "4250da7", Bool.False) == Ok(("fixed:4250da7", "in_review")) and told("fixed:4250da7", "done", "4250da7", Bool.False) == Err(Stays)
 		and told("fixed:4250da7", "done", "4250da7", Bool.True) == Ok(("available", "done")) and told("available", "done", "4250da7", Bool.True) == Err(Stays)
 		and told("started", "done", "", Bool.False) == Ok(("done", "done")) and told("", "canceled", "", Bool.False) == Ok(("canceled", "canceled"))

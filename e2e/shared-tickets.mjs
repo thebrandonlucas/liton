@@ -191,6 +191,13 @@ try {
     const triage = (await home.topic("tickets.v1", "triage")).events[0].Triage;
     assert.deepEqual(triage.links, [{ ticket_id: `box/${slow.id}`, linked_id: triaged.id }, { ticket_id: fresh.id, linked_id: triaged.id }].sort((a, b) => a.ticket_id.localeCompare(b.ticket_id)));
   });
+  await step("the box's tickets say at once which ticket tracks them, their status as it was", async () => {
+    for (const id of [slow.id, fresh.id.replace(/^box\//, "")]) {
+      const was = (await onBox(id)).summary.status.id;
+      await until(`"Tracked as LIT-1." on the box`, async () => { await home.topic("tickets.v1", "triage"); return (await onBox(id)).comments.some((c) => c.body === "Tracked as LIT-1. What becomes of it shows here."); }, ticketsInterval * 4);
+      assert.equal((await onBox(id)).summary.status.id, was);
+    }
+  });
   await step("the box's ticket shows it being worked on, then fixed in its commit, then Done once the box runs a liton with it", async () => {
     await home.call("tickets.v1", { SetStatus: { ticket_id: triaged.id, status_id: "in_progress" } });
     await told(slow.id, "in_progress", "Being worked on, as LIT-1.");

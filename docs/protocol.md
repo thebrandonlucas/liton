@@ -923,7 +923,9 @@ reports of one bug point at one ticket, `linked_id` "" undoing it; and
 
 As its clients poll it, at most every `LITON_TICKETS_INTERVAL_MS`, the
 subscriber tells each host's ticket triaged into one of its own what
-became of it, with a comment and a status, once each: In progress, being
+became of it, with a comment and a status, once each: at once, which of its
+tickets tracks it (`Tracked as LIT-30.`), its status left as it is, so the
+host's people, and its agents, see that it is taken up; In progress, being
 worked on, once its ticket is started; In review, fixed in its commit, once
 its ticket is Done with one; and Done, available now, once the host's
 manifest gives a `version` whose commit has the fix, as `git merge-base
