@@ -1671,10 +1671,16 @@ called! = |context, body| {
 
 ## Answers /liton/v1/mcp, the daemon's MCP face (`McpFace`): a JSON-RPC
 ## message of an agent's session, as the person its token is of. A
-## notification answers 202 and nothing.
+## notification answers 202 and nothing. A message holds as much as a call
+## (`call_limit_bytes`), since attach_file carries a whole file's rows.
 mcp! : Context, Server.Request => Try(Response, _)
 mcp! = |context, request| {
-	answer = mcp_answered!(context, read_json!(request)?)?
+	body =
+		match request.body().with_limit(call_limit_bytes).read_all!() {
+			Err(RequestBodyErr(TooLarge(_))) => return Ok(text(413, "an MCP message holds at most 16 MB"))
+			read => Str.from_utf8(read?)?
+		}
+	answer = mcp_answered!(context, body)?
 	if (answer == "") Ok(Response.from_status(202)) else Ok(json(answer))
 }
 

@@ -214,6 +214,11 @@ try {
     assert.ok(pdf.toString("latin1").includes("(Quote) Tj"));
     const outside = await mcp(staff, 8, "tools/call", { name: "attach_file", arguments: { name: "notes.md", content: "# Notes" } });
     assert.deepEqual([outside.result.isError, outside.result.content[0].text], [true, "attach_file attaches a file to your reply in a room's thread, so it works in a room agent's session alone"]);
+    // A spreadsheet's rows run past 64 KB; the face reads the message whole.
+    const rows = Array.from({ length: 3000 }, (_, i) => [`Company ${i}`, "Flagler", String(1985 + (i % 40))]);
+    const big = await mcp(staff, 9, "tools/call", { name: "attach_file", arguments: { name: "leads.xlsx", sheets: [{ name: "Leads", rows }] } });
+    assert.ok(JSON.stringify(rows).length > 64 * 1024);
+    assert.equal(big.result.content[0].text, outside.result.content[0].text);
   });
 } catch (error) {
   fail(error);
