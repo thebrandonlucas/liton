@@ -13,7 +13,8 @@
 ## attention.v1 shows the replies held. Its role, `agent` unless picked
 ## otherwise, here uses the office's tickets as well as the rooms, as the
 ## agent itself, so "file that as a ticket" files it, and "is there a
-## ticket for that?" finds it, with what became of it.
+## ticket for that?" finds it, with what became of it. It searches and
+## fetches the web (`web`) when that helps it answer.
 ##
 ## Tickets is liton's Board: staff write tickets in the box's own
 ## projects, work on them, and Start an agent on one, in the repo its
@@ -67,7 +68,7 @@ setup = {
 	transformers: ["attention"],
 	roles: [
 		{ name: "staff", capabilities: ["rooms.v1", "voice.v1", "attention.v1", "tickets.v1", "chat.v1", "workspaces.v1"], presets: [Default.rooms.name, Default.inbox.name, tickets.name, feedback.name], locked: Bool.True, projects: [] },
-		{ name: "agent", capabilities: ["rooms.v1", "tickets.v1"], presets: [], locked: Bool.True, projects: [] },
+		{ name: "agent", capabilities: ["rooms.v1", "tickets.v1", "web"], presets: [], locked: Bool.True, projects: [] },
 		{ name: "vendor", capabilities: ["tickets.v1"], presets: [], locked: Bool.True, projects: ["Feedback"] },
 	],
 	projects: [{ name: "Feedback", prefix: "FB" }],
@@ -75,4 +76,4 @@ setup = {
 
 main! = |_arguments| Stdout.line!(Setup.to_json(setup))
 
-expect setup.presets.map(|preset| preset.name) == ["Rooms", "Inbox", "Tickets", "Feedback"] and setup.deck == ["Rooms", "Inbox", "Tickets", "Feedback"] and setup.transformers == ["attention"] and setup.roles.map(|role| (role.name, role.projects)) == [("staff", []), ("agent", []), ("vendor", ["Feedback"])] and setup.roles.keep_if(|role| role.name == "agent").map(|role| role.capabilities) == [["rooms.v1", "tickets.v1"]] and setup.projects == [{ name: "Feedback", prefix: "FB" }]
+expect setup.presets.map(|preset| preset.name) == ["Rooms", "Inbox", "Tickets", "Feedback"] and setup.deck == ["Rooms", "Inbox", "Tickets", "Feedback"] and setup.transformers == ["attention"] and setup.roles.map(|role| (role.name, role.projects)) == [("staff", []), ("agent", []), ("vendor", ["Feedback"])] and setup.roles.keep_if(|role| role.name == "agent").map(|role| role.capabilities) == [["rooms.v1", "tickets.v1", "web"]] and setup.projects == [{ name: "Feedback", prefix: "FB" }]

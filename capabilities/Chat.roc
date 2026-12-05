@@ -119,9 +119,11 @@ Chat := [].{
 		Unarchive({ session_id : Str }),
 	]
 
-	## A file sent with a message: an image, its bytes in base64, or a text
-	## file's text, each with its file's name.
-	Attachment : [Image({ name : Str, mime_type : Str, data : Str }), Text({ name : Str, text : Str })]
+	## A file sent with a message: an image, its bytes in base64, a text
+	## file's text, or another file, such as a PDF or a spreadsheet, its
+	## bytes in base64, each with its file's name. A chat message takes
+	## images and text files alone; a room's (rooms.v1) takes any.
+	Attachment : [Image({ name : Str, mime_type : Str, data : Str }), Text({ name : Str, text : Str }), File({ name : Str, mime_type : Str, data : Str })]
 
 	## A file a timeline's message was sent with: an image or a text file, by
 	## its name, and the `id` the daemon serves its bytes at, as

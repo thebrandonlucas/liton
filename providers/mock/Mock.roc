@@ -223,6 +223,31 @@ Mock := [].{
 		}
 	}
 
+	## Whether a prompt's last line asks the agent for a quote, which the
+	## mock makes as a PDF and attaches to its reply with its session's
+	## tools (`quote_asked`).
+	attaches_quote : Str -> Bool
+	attaches_quote = |prompt| (prompt.trim().split_on("\n").last() ?? "").with_ascii_lowercased().contains("a quote")
+
+	## The arguments of the PDF the mock attaches for a prompt: a quote,
+	## its line the prompt's last.
+	quote_asked : Str -> Str
+	quote_asked = |prompt| Json.to_str({ name: "quote.pdf", content: "# Quote\n\n${prompt.trim().split_on("\n").last() ?? ""}\n\n| Item | Price |\n|---|---|\n| Bolt | 0.25 |" })
+
+	## What follows a first prompt the agent answered by attaching a file
+	## with `used`: the call and its result, then its answer.
+	on_attached : Str, List(Used) -> List(Scheduled)
+	on_attached = |prompt, used|
+		Mock.on_used(
+			prompt,
+			used,
+			match used.last() {
+				Ok({ failed: Bool.False, .. }) => "Here is the quote."
+				Ok(last) => "I couldn't attach it: ${last.output}"
+				Err(_) => "I couldn't attach it: I have no tools for files."
+			},
+		)
+
 	## What follows a first prompt the agent answered with `used` tools: each
 	## call and its result, then its answer, the key of a ticket it made or
 	## why it couldn't.
@@ -236,6 +261,13 @@ Mock := [].{
 				(Ok(last), _) => "I couldn't file it: ${last.output}"
 				(Err(_), _) => "I couldn't file it: I have no tools for tickets."
 			}
+		Mock.on_used(prompt, used, reply)
+	}
+
+	## What follows a first prompt the agent answered with `used` tools and
+	## then `reply`: each call and its result, then the reply.
+	on_used : Str, List(Used), Str -> List(Scheduled)
+	on_used = |prompt, used, reply| {
 		calls = used.map_with_index(
 			|{ tool, input, output, failed }, index| {
 				call_id = "tool-${index.to_str()}"

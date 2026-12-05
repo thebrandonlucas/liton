@@ -659,8 +659,10 @@ append-only, each entry a `sequence` and an `event`: `{"Posted": Message}`,
 "emoji", "by", "added"}}`, `{"Threaded": {"root", "replies", "last_reply",
 "participants"}}`, a thread's summary, or `{"Typing": {"member", "place"}}`.
 A message is `{"id", "room_id", "author", "text", "time", "place",
-"mentions", "reactions", "edited", "deleted"}`, its `place` `"TopLevel"` or
-`{"Reply": {"root", "parent"}}`, its reactions `[{"emoji", "by"}]`. A
+"mentions", "reactions", "edited", "deleted", "files"}`, its `place` `"TopLevel"` or
+`{"Reply": {"root", "parent"}}`, its reactions `[{"emoji", "by"}]`, and
+its `files`, left out for none, `[{"id", "name", "mime_type", "size"}]`,
+`size` in bytes. A
 room's topic holds its top-level messages, what happens to them, and each
 thread's summary; a thread's, its replies and what happens to them. The
 sequence is the provider's, in the order events arrived, so a client resumes
@@ -675,7 +677,10 @@ after it, and orders messages by their `time`.
 
 `Send` posts a message in a room or replies in a thread, the first reply
 starting it, and answers `Sent` with its id once the provider took it; a
-client shows it sending until its `Posted` arrives. `React` and `Unreact`
+client shows it sending until its `Posted` arrives. Its `files`, if any,
+are files of any kind the message carries, each as chat.v1's attachments
+are, or `{"File": {"name", "mime_type", "data"}}`, its bytes in base64; a
+message with files needs no text. `React` and `Unreact`
 add and take back your reaction, `Join` and `Leave` make you a member of a
 room or no longer one. Each answers `Accepted`, or `Rejected` with why, such
 as for a room you haven't joined; `ListRooms` answers `{"Rooms": [Room]}`.
@@ -691,6 +696,10 @@ announcements room only its admins post; a room is joined freely when it is
 open, else by its admins and operators, who add its members with people.v1's
 `AddMember`. A request the daemon refuses answers `Rejected` with why,
 such as "you aren't a member of this room: ask one of its admins to add you".
+It keeps a message's files, each of up to 10 MB, and `GET
+/liton/v1/room-files/<id>` answers one to whoever may see its room, as its
+type, which never changes: an image to show, anything else as a download by
+its name (`Content-Disposition: attachment`).
 The box's people are people.v1's: its topic `people` lists them, each
 `{"id", "name", "role", "agent", "owner", "passkeys", "devices"}`, with the
 invites not used, the roles whoever asks may invite into and the agents
@@ -728,7 +737,12 @@ since, steering the turn it works on if one runs (`SendMessage` with
 the agent `Typing` meanwhile, and once the turn ends, the agent's last
 message of it is posted there as the agent. A room agent reads its
 project and runs no commands: the daemon denies whatever its session asks
-permission for, and acts in liton only through the tools its role allows (Agents). It reads those turns while clients poll, at most once a
+permission for, but searching and fetching the web (Claude Code's
+`WebSearch` and `WebFetch`) where the agent's role grants `web`, and
+acts in liton only through the tools its role allows (Agents). A role grants
+`web` as it does a capability, by naming it in its `capabilities`; the
+agent's first prompt then says it may search, and its `can` lists
+`"Search and fetch the web"`. It reads those turns while clients poll, at most once a
 second, from the timelines it keeps, so it asks a provider such as Paseo
 nothing a poll of them wouldn't. A paused or removed agent answers no
 more. Each agent's `threads` lists `{"room_id", "root", "session_id"}`,
@@ -1409,7 +1423,35 @@ Each call, and each refusal, is in the audit (`tool.called`,
 | `comment_on_ticket` `{"ticket_id", "body"}` | tickets.v1 | `Comment` |
 | `move_ticket` `{"ticket_id", "status_id"}` | tickets.v1 | `SetStatus` |
 | `list_rooms` `{}` | rooms.v1 | `ListRooms` |
+| `read_file` `{"file_id"}` | rooms.v1 | none: a file a message carries, as `GET /liton/v1/room-files/<id>` serves it |
+| `attach_file` `{"name", "content"?, "sheets"?}` | rooms.v1 | none: a file for the reply of the session's thread |
 | `send_message` `{"room_id", "text"}` | rooms.v1 | `Send`, at the top level |
+
+`read_file` reads a file of a room the person asking may see, by the id a
+message's `files` gives it: a text file as its text; a Word document
+(.docx) or a presentation (.pptx) as its text, in Markdown, headings,
+list items and table rows marked, a presentation slide by slide; a
+spreadsheet (.xlsx) as each sheet's values as CSV, then the formulas its
+cells hold, as `B4: =SUM(B2:B3)`; an image as MCP `image` content and a
+PDF as a `resource` of its bytes, for the agent's model to read itself.
+Text is cut at 80,000 bytes, saying so, and any other file is an error
+saying what it reads. An agent's thread names each file its messages
+carry, as `[Dana attached prices.xlsx, file_id 3fa…]` after the message.
+
+`attach_file` makes a file and keeps it for the agent's reply in the
+thread its session answers in, which carries it once posted, or once
+approved where its replies are; a reply dropped drops it. The daemon
+makes it by its `name`'s extension, as a room agent runs no commands:
+`.md`, `.txt` and `.csv` as `content` writes them, or a `.csv` of the
+first of `sheets`; a Word document (`.docx`) or a PDF (`.pdf`, in
+Helvetica on US Letter pages) from `content` in Markdown, its headings,
+paragraphs, bold, italics, bulleted and numbered lists, rules and tables,
+a table's first row bold; and a spreadsheet (`.xlsx`) from `sheets`,
+each `{"name", "rows"}`, its rows lists of cells, each a string: one that
+reads as a number, as `-12.5` but not `007`, is one, one starting with
+`=` a formula Excel works out on opening, and the first row is bold. A
+file holds at most 10 MB. Its token's device names the thread, so
+`attach_file` is an error outside a room agent's session.
 
 A room agent's session (people.v1, `AddAgent`) is given the face: the
 daemon makes a token device of the agent's for each session it starts,

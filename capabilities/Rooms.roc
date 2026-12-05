@@ -3,6 +3,7 @@
 ## top-level messages are posts, each with a thread of replies), a direct
 ## conversation or announcements. Ids are opaque: a relay's may be a group's
 ## UUID, an event id and a public key.
+import Chat
 import "tests/rooms.json" as golden_json : Str
 
 Rooms := [].{
@@ -47,8 +48,12 @@ Rooms := [].{
 	## An emoji on a message, and the members who reacted with it.
 	Reaction : { emoji : Str, by : List(Str) }
 
+	## A file a message carries: its name, type and size in bytes, by the
+	## `id` the daemon serves it at, as `GET /liton/v1/room-files/<id>`.
+	File : { id : Str, name : Str, mime_type : Str, size : U64 }
+
 	## `author` and `mentions` are members' ids; `time` such as
-	## 2026-01-01T09:00:00.000Z.
+	## 2026-01-01T09:00:00.000Z; `files` those it carries, if any.
 	Message : {
 		id : Str,
 		room_id : Str,
@@ -60,6 +65,7 @@ Rooms := [].{
 		reactions : List(Reaction),
 		edited : Bool,
 		deleted : Bool,
+		files : Try(List(File), [Missing]),
 	}
 
 	## A thread's summary, as a room's messages topic shows it beside its root.
@@ -86,13 +92,14 @@ Rooms := [].{
 	## that wrote it, and when it was held.
 	Held : { id : Str, room_id : Str, root : Str, asked : Str, agent : Str, session_id : Str, text : Str, time : Str }
 
-	## A thread starts with the first `Send` replying in it. `Send` answers
+	## A thread starts with the first `Send` replying in it, whose `files`, if
+	## any, the message carries, as the chat composer attaches them. `Send` answers
 	## `Sent` with the message's id, and the others `Accepted`, once the
 	## provider took it. `Approve` posts a held reply in its thread as its
 	## agent, as `text` says, edited or not; `Drop` throws it away.
 	Request : [
 		ListRooms,
-		Send({ room_id : Str, text : Str, place : Place, mentions : List(Str) }),
+		Send({ room_id : Str, text : Str, place : Place, mentions : List(Str), files : Try(List(Chat.Attachment), [Missing]) }),
 		React({ room_id : Str, message_id : Str, emoji : Str }),
 		Unreact({ room_id : Str, message_id : Str, emoji : Str }),
 		Join({ room_id : Str }),
@@ -111,7 +118,7 @@ Rooms := [].{
 
 	## A message as it is posted, unedited and with no reactions.
 	message : { id : Str, room_id : Str, author : Str, text : Str, time : Str, place : Place, mentions : List(Str) } -> Message
-	message = |{ id, room_id, author, text, time, place, mentions }| { id, room_id, author, text, time, place, mentions, reactions: [], edited: Bool.False, deleted: Bool.False }
+	message = |{ id, room_id, author, text, time, place, mentions }| { id, room_id, author, text, time, place, mentions, reactions: [], edited: Bool.False, deleted: Bool.False, files: Err(Missing) }
 
 	## The messages a log posts, as its edits, deletions and reactions leave
 	## them, in the order they were posted.
@@ -239,7 +246,7 @@ golden = {
 	entries: [
 		{ sequence: 1, event: Posted({ ..Rooms.message({ id: "m1", room_id: "general", author: "you", text: "@Scout can you look at the build?", time: "2026-01-01T09:00:00.000Z", place: TopLevel, mentions: ["scout"] }), reactions: [{ emoji: "eyes", by: ["scout"] }] }) },
 		{ sequence: 2, event: Typing({ member: "scout", place: Reply({ root: "m1", parent: "m1" }) }) },
-		{ sequence: 3, event: Posted(Rooms.message({ id: "m2", room_id: "general", author: "scout", text: "Found it: Auth.roc:41", time: "2026-01-01T09:00:05.000Z", place: Reply({ root: "m1", parent: "m1" }), mentions: [] })) },
+		{ sequence: 3, event: Posted({ ..Rooms.message({ id: "m2", room_id: "general", author: "scout", text: "Found it: Auth.roc:41", time: "2026-01-01T09:00:05.000Z", place: Reply({ root: "m1", parent: "m1" }), mentions: [] }), files: Ok([{ id: "f1", name: "estimate.xlsx", mime_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: 4096 }]) }) },
 		{ sequence: 4, event: Threaded({ root: "m1", replies: 1, last_reply: Ok("2026-01-01T09:00:05.000Z"), participants: ["scout"] }) },
 		{ sequence: 5, event: Reacted({ id: "m2", emoji: "+", by: "you", added: Bool.True }) },
 		{ sequence: 6, event: Edited({ id: "m2", text: "Found it: Auth.roc:42" }) },
@@ -248,8 +255,8 @@ golden = {
 	],
 	requests: [
 		ListRooms,
-		Send({ room_id: "general", text: "@Scout thanks", place: Reply({ root: "m1", parent: "m2" }), mentions: ["scout"] }),
-		Send({ room_id: "general", text: "Morning", place: TopLevel, mentions: [] }),
+		Send({ room_id: "general", text: "@Scout thanks", place: Reply({ root: "m1", parent: "m2" }), mentions: ["scout"], files: Err(Missing) }),
+		Send({ room_id: "general", text: "Morning", place: TopLevel, mentions: [], files: Ok([File({ name: "prices.pdf", mime_type: "application/pdf", data: "JVBERg==" })]) }),
 		React({ room_id: "general", message_id: "m1", emoji: "+" }),
 		Unreact({ room_id: "general", message_id: "m1", emoji: "+" }),
 		Join({ room_id: "ideas" }),
