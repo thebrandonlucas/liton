@@ -489,6 +489,7 @@ Liton := [].{
 						"rooms.v1" => Model.rooms_answered(state, outbox.serial, res ?? "")
 						"tickets.v1" => Model.tickets_answered(Model.image_answered(state, outbox.serial, res ?? ""), outbox.serial, res ?? "")
 						"start" => Model.start_answered(state, outbox.serial, res ?? "")
+						"open-folder" => Model.folder_answered(state, outbox.serial, res ?? "")
 						"schedules.v1" => Model.schedules_answered(state, outbox.serial, res ?? "")
 						"hosts.v1" => Model.hosts_answered(state, outbox.serial, res ?? "")
 						"limits.v1" => Model.limits_answered(state, outbox.serial, res ?? "")
@@ -1236,7 +1237,22 @@ Liton := [].{
 					"settings-card",
 					[
 						Engine.when(adding, || Html.div("settings-row", [Html.text_input(Engine.const("The agent's name"), "text", form.map(|shown| shown.name), [Engine.attr("placeholder", "Scout")], set(|shown, name| { ..shown, name }))]), || Engine.text("")),
-						Html.div("settings-row", [Engine.text("Workspace"), Dropdown.select(Engine.const("Workspace"), form.map(|shown| shown.answers.workspace), [], Liton.choices(model.signal().map(|state| state.workspaces.workspaces.map(|listed| { value: listed.id, label: listed.name }))), model.set_value(Model.pick_agent_workspace))]),
+						# With no workspace listed, the agent has nothing to answer
+						# from, its Agent and Model nothing to offer: a folder of
+						# the box is opened as one.
+						Engine.when(
+							model.signal().map(Model.no_workspaces),
+							||
+								Html.div(
+									"settings-row",
+									[
+										Html.p("No workspace to answer from yet: open a folder on the box as one.", "help"),
+										Html.text_input(Engine.const("Folder to open"), "text", form.map(|shown| shown.folder), [Engine.attr("placeholder", "/srv/office")], set(|shown, folder| { ..shown, folder })),
+										Html.button_s(form.map(|shown| if (shown.opening == 0) "Open folder" else "Opening…"), [], model.update(Model.open_folder)),
+									],
+								),
+							|| Html.div("settings-row", [Engine.text("Workspace"), Dropdown.select(Engine.const("Workspace"), form.map(|shown| shown.answers.workspace), [], Liton.choices(model.signal().map(|state| state.workspaces.workspaces.map(|listed| { value: listed.id, label: listed.name }))), model.set_value(Model.pick_agent_workspace))]),
+						),
 						Html.div("settings-row", [Engine.text("Agent"), Dropdown.select(Engine.const("Agent"), form.map(|shown| shown.answers.agent), [], Liton.choices(model.signal().map(|state| Model.agent_kinds(state, state.people.agent.answers.workspace).map(|agent| { value: agent, label: agent }))), set_answers(|answers, agent| { ..answers, agent, model: "" }))]),
 						Html.div("settings-row", [Engine.text("Model"), Dropdown.select(Engine.const("Model"), form.map(|shown| shown.answers.model), [], [Dropdown.option("", "Default")].concat(Liton.choices(models)), set_answers(|answers, chosen| { ..answers, model: chosen }))]),
 						Html.div("settings-row", [Html.textarea(Engine.const("Instructions"), form.map(|shown| shown.answers.instructions), [Engine.attr("rows", "3"), Engine.attr("placeholder", "What it is for, and how it answers")], set_answers(|answers, instructions| { ..answers, instructions }))]),

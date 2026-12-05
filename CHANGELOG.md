@@ -39,6 +39,7 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Fixed
 
+- Add agent, in Settings → People, works on a box whose Paseo has no project yet, as a fresh box's: its Workspace, Agent and Model dropdowns opened empty, as each offers what the one before picked, and nothing said why. With no workspace listed, the form now says so and opens a folder of the box as one, such as the box's office folder, after which it offers that workspace, its agents and their models. workspaces.v1's new `OpenProject` does the same, from Paseo with its `open_project_request`.
 - Joining from an invite's link, or pairing from a `#pair=` link, works: the browser sent the secret or code bare, as `"…"`, rather than as `{"secret": "…"}`, and the daemon refused it at once with "The daemon refused this passkey." The audit's `member.removed` and `tickets.refused` entries likewise named their person and reason without a field.
 - A chat message sent with images or text files shows them in the conversation once sent, and after a reload: each image as a thumbnail and each text file by its name, opening the file, full size, in a new tab. The daemon keeps the files, as Paseo keeps a message's text alone, so files sent from elsewhere, such as Paseo's own app, still don't show.
 - A message sent to a Paseo agent while it works, which joins its turn, shows as sent in its place in the conversation, and the turn it joined goes on, where it stayed greyed "Sending…" at the end of the conversation, after the replies to it.

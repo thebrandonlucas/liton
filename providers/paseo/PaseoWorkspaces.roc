@@ -65,13 +65,28 @@ PaseoWorkspaces := [].{
 
 	## The id of the workspace a `workspace.create.response` says Paseo made.
 	created : Str, Str -> Try(Str, [OtherMessage, Refused(Str), InvalidJson(Str), MissingRequiredField(Str)])
-	created = |text, request_id| {
+	created = |text, request_id| PaseoWorkspaces.workspace_made(text, "workspace.create.response", request_id, "Paseo did not create the workspace")
+
+	## Opens `directory` as a project of Paseo's, with a workspace of it:
+	## made, or found if it was opened before. Paseo answers with an
+	## `open_project_response` (see `opened`).
+	open_request : Str, Str -> Str
+	open_request = |directory, request_id| Json.to_str({ type: "session", message: { type: "open_project_request", cwd: directory, requestId: request_id } })
+
+	## The id of the workspace an `open_project_response` says Paseo opened.
+	opened : Str, Str -> Try(Str, [OtherMessage, Refused(Str), InvalidJson(Str), MissingRequiredField(Str)])
+	opened = |text, request_id| PaseoWorkspaces.workspace_made(text, "open_project_response", request_id, "Paseo did not open the folder")
+
+	## The id of the workspace an answer of `kind` to `request_id` names, or
+	## why it names none.
+	workspace_made : Str, Str, Str, Str -> Try(Str, [OtherMessage, Refused(Str), InvalidJson(Str), MissingRequiredField(Str)])
+	workspace_made = |text, kind, request_id, otherwise| {
 		answered : Try({ message : { payload : { workspace : Try({ id : Str }, [Null]), error : Try(Str, [Null]) } } }, _)
-		answered = Json.parser_camel()(Paseo.write_answer(text, "workspace.create.response", request_id)?)
+		answered = Json.parser_camel()(Paseo.write_answer(text, kind, request_id)?)
 		payload = answered?.message.payload
 		match payload.workspace {
 			Ok({ id }) => Ok(id)
-			Err(Null) => Err(Refused(payload.error ?? "Paseo did not create the workspace"))
+			Err(Null) => Err(Refused(payload.error ?? otherwise))
 		}
 	}
 
@@ -182,6 +197,14 @@ expect {
 }
 
 expect PaseoWorkspaces.created("{\"type\":\"session\",\"message\":{\"type\":\"workspace.create.response\",\"payload\":{\"requestId\":\"r1\",\"workspace\":{\"id\":\"wks_0123456789abcdef\"},\"setupTerminalId\":null,\"error\":null}}}", "r1") == Ok("wks_0123456789abcdef")
+
+expect {
+	answer = |payload| "{\"type\":\"session\",\"message\":{\"type\":\"open_project_response\",\"payload\":{\"requestId\":\"r1\",${payload}}}}"
+	written = PaseoWorkspaces.open_request("/srv/office", "r1") == "{\"message\":{\"cwd\":\"/srv/office\",\"requestId\":\"r1\",\"type\":\"open_project_request\"},\"type\":\"session\"}"
+	opened = PaseoWorkspaces.opened(answer("\"workspace\":{\"id\":\"wks_0123456789abcdef\",\"projectId\":\"office\"},\"error\":null"), "r1") == Ok("wks_0123456789abcdef")
+	missing = PaseoWorkspaces.opened(answer("\"workspace\":null,\"error\":\"Directory not found: /srv/nope\",\"errorCode\":\"directory_not_found\""), "r1") == Err(Refused("Directory not found: /srv/nope"))
+	written and opened and missing
+}
 
 expect {
 	writes = [PaseoWorkspaces.rename_request("w1", "Login", "r1"), PaseoWorkspaces.pin_request("w1", Bool.True, "r1"), PaseoWorkspaces.archive_request("w1", "r1"), PaseoWorkspaces.rename_project_request("p1", "", "r1")]

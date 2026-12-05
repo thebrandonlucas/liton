@@ -1,7 +1,7 @@
 ## `workspaces.v1`: the projects agents work in and their workspaces, each a
 ## directory: a checkout, a worktree or a plain directory. Each workspace
 ## lists its sessions, and is as urgent as the most urgent of them. Listed,
-## created, renamed, pinned and archived; projects renamed.
+## created, renamed, pinned and archived; projects opened and renamed.
 import Attention
 import Chat
 
@@ -36,7 +36,9 @@ Workspaces := [].{
 	## answers `Created` with the workspace's id. `Rename` gives a workspace,
 	## or `RenameProject` a project, a name, or with "" the one its provider
 	## derives; `Pin` pins or unpins a workspace, and `Archive` lists it no
-	## more. Each answers `Accepted`.
+	## more. Each answers `Accepted`. `OpenProject` makes a directory a
+	## project with a workspace of it, or finds the one it is, and answers
+	## `Created` with the workspace's id.
 	Request : [
 		ListWorkspaces,
 		Create(Create),
@@ -44,6 +46,7 @@ Workspaces := [].{
 		Pin({ workspace_id : Str, pinned : Bool }),
 		Archive({ workspace_id : Str }),
 		RenameProject({ project_id : Str, name : Str }),
+		OpenProject({ directory : Str }),
 	]
 
 	## A workspace to make of a project: a checkout, or a worktree on a new

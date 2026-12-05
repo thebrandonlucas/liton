@@ -226,8 +226,8 @@ The calls: `chat.v1`'s `ListSessions`, `WatchSession`, `SendMessage`,
 `AnswerPermission`, `Cancel`, `Create`, `Rename`, `Archive`, `Configure`,
 `ListHistory` and `Unarchive`;
 `attention.v1`'s `ListItems`, `Settle`, `Snooze`, `Unsettle` and `Seen`;
-`workspaces.v1`'s `ListWorkspaces`, `Create`, `Rename`, `Pin`, `Archive` and
-`RenameProject`; `review.v1`'s `AddComment`, `EditComment`, `DeleteComment`,
+`workspaces.v1`'s `ListWorkspaces`, `Create`, `Rename`, `Pin`, `Archive`,
+`RenameProject` and `OpenProject`; `review.v1`'s `AddComment`, `EditComment`, `DeleteComment`,
 `Resolve`, `Reopen` and `Send` (Review, below); `voice.v1`'s `Begin`,
 `Finish` and `Cancel` (Audio, below); `rooms.v1`'s `ListRooms`, `Send`,
 `React`, `Unreact`, `Join` and `Leave` (Rooms, below); `tickets.v1`'s
@@ -290,6 +290,16 @@ their provider keeps them:
 { "capability": "workspaces.v1", "request": { "Archive": { "workspace_id": "main" } } }
 { "capability": "workspaces.v1", "request": { "RenameProject": { "project_id": "liton", "name": "liton" } } }
 { "Ok": "Accepted" }
+```
+
+`OpenProject` makes a folder of the box a project with a workspace of it, or
+finds the one it already is, and answers the workspace's id; a box whose
+provider lists no workspace yet, such as a fresh Paseo, gets its first this
+way. From Paseo, it is `open_project_request`; the mock opens none.
+
+```json
+{ "capability": "workspaces.v1", "request": { "OpenProject": { "directory": "/srv/office" } } }
+{ "Ok": { "Created": { "workspace_id": "wks_0123456789abcdef" } } }
 ```
 
 A session's model, mode and thinking level switch with `Configure`, each

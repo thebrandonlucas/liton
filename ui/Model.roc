@@ -4423,6 +4423,47 @@ Model := [].{
 		{ ..state, people: { ..state.people, agent: { ..form, answers: { ..form.answers, workspace, agent: Model.agent_kinds(state, workspace).first() ?? "", model: "" } } } }
 	}
 
+	## Whether the workspaces are listed and there are none: an agent has
+	## nothing to answer from until a folder is opened as one.
+	no_workspaces : State -> Bool
+	no_workspaces = |state| state.cursors.any(|known| known.capability == "workspaces.v1") and state.workspaces.workspaces.is_empty()
+
+	## Asks the daemon to open the agent form's folder as a workspace, or
+	## says why it can't.
+	open_folder : State -> State
+	open_folder = |state| {
+		form = state.people.agent
+		folder = form.folder.trim()
+		if folder.is_empty() {
+			{ ..state, people: { ..state.people, agent: { ..form, failed: "Name the folder on the box to open." } } }
+		} else {
+			serial = state.call_outbox.serial + 1
+			call : { capability : Str, request : Workspaces.Request }
+			call = { capability: "workspaces.v1", request: OpenProject({ directory: folder }) }
+			{ ..state, call_outbox: { serial, key: "open-folder", text: Json.to_str(call) }, people: { ..state.people, agent: { ..form, opening: serial, failed: "" } } }
+		}
+	}
+
+	## Takes the answer to `open_folder`: opened, the next poll lists the
+	## workspace, which the form then picks; refused, why.
+	folder_answered : State, U64, Str -> State
+	folder_answered = |state, serial, text| {
+		answered : Try(Protocol.Answer(Workspaces.Response), _)
+		answered = Json.parse(text)
+		form = state.people.agent
+		done = |failed| { ..state, people: { ..state.people, agent: { ..form, opening: 0, failed } } }
+		if serial != form.opening {
+			state
+		} else {
+			match answered {
+				Ok(Ok(Created(_))) => Model.poll({ ..state, people: { ..state.people, agent: { ..form, opening: 0, failed: "", folder: "" } } })
+				Ok(Ok(Rejected(reason))) => done(reason)
+				Ok(Err({ message, .. })) => done(message)
+				_ => done("The daemon did not answer.")
+			}
+		}
+	}
+
 	## Sends the agent form, adding the agent or saving its page, or says why
 	## it can't. Sent, the form closes and the agent shows as asked at once.
 	submit_agent : State -> State
