@@ -1,0 +1,48 @@
+(test "Liton — a room's composer has the mic: it dictates into the room's draft, and Send while dictating sends what was typed with the transcript to the room"
+  (setup
+    (local-storage "liton.snapshot" "{\"version\":6,\"shell\":\"Tiling\",\"columns\":[{\"id\":\"column-1\",\"size\":1,\"tabbed\":false,\"active\":\"pane-1\",\"panes\":[{\"id\":\"pane-1\",\"widget\":\"rooms\",\"pinned\":\"\",\"options\":[]}]}],\"collapsed\":[],\"hidden\":[],\"theme\":\"\"}"))
+  (steps
+    (stub-http "manifest" :url "/liton/v1/manifest" :status 200 :body "{\"protocol\":1,\"daemon\":{\"id\":\"liton\",\"name\":\"liton\"},\"providers\":[{\"capabilities\":[{\"name\":\"rooms\",\"version\":1}],\"id\":\"mock\",\"name\":\"Mock\"},{\"capabilities\":[{\"name\":\"voice\",\"version\":1}],\"id\":\"local-speech\",\"name\":\"Local speech\"}],\"transformers\":[],\"topics\":[]}")
+    (run-effect 1)
+    ; The poll sent before the manifest arrived, for every capability.
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[]}")
+    (run-effect 2)
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"voice.v1\",\"topic\":\"status\",\"cursor\":\"v1\",\"events\":[{\"Status\":{\"stt\":\"Ready\"}}]},{\"capability\":\"rooms.v1\",\"topic\":\"rooms\",\"cursor\":\"r1\",\"events\":[{\"Rooms\":[{\"id\":\"general\",\"provider\":\"mock\",\"name\":\"general\",\"kind\":\"Channel\",\"private\":false,\"archived\":false,\"joined\":true,\"unread\":\"Unknown\",\"links\":[],\"me\":\"you\"},{\"id\":\"ideas\",\"provider\":\"mock\",\"name\":\"ideas\",\"kind\":\"Forum\",\"private\":false,\"archived\":false,\"joined\":true,\"unread\":\"Unknown\",\"links\":[],\"me\":\"you\"}]}]}]}")
+    (run-effect 3)
+    (click (role button :name "#general"))
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"voice.v1\",\"topic\":\"status\",\"cursor\":\"v1\",\"events\":[]},{\"capability\":\"rooms.v1\",\"topic\":\"rooms\",\"cursor\":\"r1\",\"events\":[]},{\"capability\":\"rooms.v1\",\"topic\":\"messages/general\",\"cursor\":\"2\",\"events\":[{\"RoomEntry\":{\"sequence\":1,\"event\":{\"Posted\":{\"id\":\"general-1\",\"room_id\":\"general\",\"author\":\"ada\",\"text\":\"Why does logging in loop?\",\"time\":\"2026-01-01T09:00:00.000Z\",\"place\":\"TopLevel\",\"mentions\":[\"scout\"],\"reactions\":[],\"edited\":false,\"deleted\":false}}}},{\"RoomEntry\":{\"sequence\":2,\"event\":{\"Threaded\":{\"root\":\"general-1\",\"replies\":1,\"last_reply\":\"2026-01-01T09:01:00.000Z\",\"participants\":[\"scout\"]}}}}]},{\"capability\":\"rooms.v1\",\"topic\":\"members/general\",\"cursor\":\"m1\",\"events\":[{\"Members\":[{\"id\":\"you\",\"provider\":\"mock\",\"name\":\"You\",\"kind\":\"Person\",\"role\":\"Owner\",\"presence\":\"Online\"},{\"id\":\"ada\",\"provider\":\"mock\",\"name\":\"Ada\",\"kind\":\"Person\",\"role\":\"Admin\",\"presence\":\"Away\"},{\"id\":\"scout\",\"provider\":\"mock\",\"name\":\"Scout\",\"kind\":{\"Agent\":{\"owner\":\"you\"}},\"role\":\"Member\",\"presence\":\"Online\"},{\"id\":\"patch\",\"provider\":\"mock\",\"name\":\"Patch\",\"kind\":{\"Agent\":{\"owner\":\"ada\"}},\"role\":\"Member\",\"presence\":\"Online\"}]}]}]}")
+    (run-effect 4)
+    ; The mic dictates, without the chat's conversation toggle.
+    (expect-absent (role button :name "Conversation") :never-drawn)
+    (fill (label "Your message") "Morning")
+    (click (role button :name "Dictate"))
+    (expect-text (test-id "voice-status") "Listening")
+    (expect-port-subscriptions "liton/voice/capture" 1)
+    (emit-port "liton/voice/capture" "{\"Level\":40}")
+    (expect-attr (role button :name "Stop dictating") "style" "--level: 40")
+    (click (role button :name "Stop dictating"))
+    (expect-text (test-id "voice-status") "Transcribing…")
+    (emit-port "liton/voice/capture" "{\"Transcript\":{\"text\":\" all\",\"from\":7,\"to\":7}}")
+    ; Into the room's draft, for editing: nothing is sent.
+    (expect-value (label "Your message") "Morning all")
+    (expect-pending-effects 0)
+    (expect-text (test-id "voice-status") "")
+    ; Send while dictating stops it, shown as transcribing at once, and
+    ; sends what was typed with the transcript after it to the room.
+    (click (role button :name "Dictate"))
+    (click (role button :name "Send to the room"))
+    (expect-text (test-id "voice-status") "Transcribing…")
+    (expect-value (label "Your message") "Morning all")
+    (expect-pending-effects 0)
+    (emit-port "liton/voice/capture" "{\"Transcript\":{\"text\":\" and welcome\",\"from\":0,\"to\":0}}")
+    (expect-pending-effects 1)
+    (expect-text (test-id "room-sent-status") "Sending…")
+    (expect-visible (text "Morning all and welcome"))
+    (expect-value (label "Your message") "")
+    (expect-text (test-id "voice-status") "")
+    (expect-port-subscriptions "liton/voice/capture" 0)
+    (stub-http "send" :url "/liton/v1/call" :status 200 :body "{\"Ok\":{\"Sent\":{\"message_id\":\"general-5\"}}}")
+    (run-effect 5)
+    (expect-text (test-id "room-sent-status") "Sending…")
+  )
+)

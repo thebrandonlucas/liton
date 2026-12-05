@@ -2583,8 +2583,9 @@ Model := [].{
 		# The kinds of agent, with their models and modes, for chat panes'
 		# composers, followed last.
 		agent_choices = if (offered(Capability.chat_v1) and laid_out.any(|shown| shown.widget == "chat")) [Agents] else []
-		# The speech engine's, for the mic in chat panes' composers, once offered.
-		voice = if (state.capabilities.contains(Capability.voice_v1) and laid_out.any(|shown| shown.widget == "chat")) [VoiceStatus] else []
+		# The speech engine's, for the mic in chat and room panes' composers,
+		# once offered.
+		voice = if (state.capabilities.contains(Capability.voice_v1) and laid_out.any(|shown| ["chat", "rooms", "room", "thread"].contains(shown.widget))) [VoiceStatus] else []
 		# The rooms, and the messages and members of the room each Room or
 		# Thread pane shows, and of the thread open in it.
 		room_topics = |shown| {

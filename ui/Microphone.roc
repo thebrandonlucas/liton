@@ -1,9 +1,9 @@
-## Voice in a chat pane's composer (docs/research/voice.md): a mic button
-## that dictates into the draft, tapped to start and stop or held to talk,
-## and a conversation toggle that sends each utterance and speaks the
-## agent's replies, not listening while it does (or it would hear the
-## speakers), a tap on the mic stopping one. Each shows its state at once,
-## before the page or the daemon answers.
+## Voice in a chat's or a room's composer (docs/research/voice.md): a mic
+## button that dictates into the draft, tapped to start and stop or held to
+## talk, and in a chat's a conversation toggle that sends each utterance
+## and speaks the agent's replies, not listening while it does (or it would
+## hear the speakers), a tap on the mic stopping one. Each shows its state
+## at once, before the page or the daemon answers.
 import pf.Engine exposing [Elem, Signal, State]
 import pf.Html
 import cap.Capability
@@ -42,7 +42,7 @@ Microphone := [].{
 			(_, Transcribing) if mine => { ..base, disabled: Bool.True, class: "mic transcribing", label: "Transcribing", title: "Transcribing what you said", status: "Transcribing…" }
 			(_, Failed(reason)) if mine and reason == "Denied" => { ..base, class: "mic denied", title: "The browser blocked the microphone: allow it in this site's settings, then tap to try again", status: "Microphone blocked" }
 			(Ready, Failed(reason)) if mine => { ..base, class: "mic failed", title: reason, status: "Not transcribed: ${reason}" }
-			_ if Speech.active(voice) => { ..base, disabled: Bool.True, title: "The microphone is in use in another chat", talk_disabled: Bool.True }
+			_ if Speech.active(voice) => { ..base, disabled: Bool.True, title: "The microphone is in use in another composer", talk_disabled: Bool.True }
 			(Ready, _) => base
 			(Loading, _) => unavailable("the speech engine is loading its model")
 			(Down(reason), _) => unavailable(reason)
@@ -63,7 +63,7 @@ Microphone := [].{
 		if (!Microphone.usable(state, pane_id) or (mode == Conversation and session_id.is_empty()))
 			state
 		else
-			{ ..state, voice: { ..voice, pane: pane_id, session: session_id, mode, phase: Listening, serial: voice.serial + 1, level: 0, held: Up, swallow_click: Bool.False, speaking: Bool.False, transcribing: 0, sending: Bool.False, spoken: Model.last_sequence(state, session_id) } }
+			{ ..state, voice: { ..voice, pane: pane_id, session: session_id, mode, phase: Listening, serial: voice.serial + 1, level: 0, held: Up, swallow_click: Bool.False, speaking: Bool.False, transcribing: 0, sending: Unsent, spoken: Model.last_sequence(state, session_id) } }
 	}
 
 	## Ends a dictation, shown as transcribing at once, or a conversation.
@@ -95,12 +95,21 @@ Microphone := [].{
 
 	## Send in a composer: while it dictates, stops the dictation, shown as
 	## transcribing at once, to send what was typed and the transcript
-	## after it once it comes; else sends what was typed.
-	send : Model.State, Str -> Model.State
-	send = |state, pane_id| {
+	## after it once it comes; else sends what was typed, with `composer`'s
+	## Send.
+	send : Speech.Composer -> (Model.State, Str -> Model.State)
+	send = |composer| |state, pane_id| {
 		voice = state.voice
-		if (voice.pane == pane_id and voice.mode == Dictation and Speech.active(voice)) Microphone.stop({ ..state, voice: { ..voice, sending: Bool.True } }) else Model.submit(state, pane_id)
+		if (voice.pane == pane_id and voice.mode == Dictation and Speech.active(voice)) Microphone.stop({ ..state, voice: { ..voice, sending: Sending(composer) } }) else Microphone.submit(state, pane_id, composer)
 	}
+
+	## Sends a composer's draft, with a chat's Send or a room's.
+	submit : Model.State, Str, Speech.Composer -> Model.State
+	submit = |state, pane_id, composer|
+		match composer {
+			Chat => Model.submit(state, pane_id)
+			Room => Model.send_to_room(state, pane_id)
+		}
 
 	## A press of the mic starts dictating at once; held while the page
 	## reports a few levels (`heard`), its release stops it. A press while it
@@ -154,7 +163,7 @@ Microphone := [].{
 	heard = |state, message| {
 		voice = state.voice
 		changed_to = |changed| { ..state, voice: changed }
-		done = { ..voice, transcribing: if (voice.transcribing > 0) voice.transcribing - 1 else 0, phase: if (voice.mode == Dictation) Idle else voice.phase, sending: Bool.False }
+		done = { ..voice, transcribing: if (voice.transcribing > 0) voice.transcribing - 1 else 0, phase: if (voice.mode == Dictation) Idle else voice.phase, sending: Unsent }
 		match message {
 			Ok(Level(level)) =>
 				match voice.held {
@@ -163,11 +172,15 @@ Microphone := [].{
 					_ => changed_to({ ..voice, level })
 				}
 			Ok(Transcribing) => changed_to({ ..voice, transcribing: voice.transcribing + 1, phase: if (voice.mode == Dictation) Transcribing else voice.phase })
-			Ok(Transcript({ text, .. })) if text.trim().is_empty() => changed_to(if (voice.sending) { ..done, phase: Failed("no speech was heard") } else done)
-			Ok(Transcript({ text, .. })) if voice.sending => {
+			Ok(Transcript({ text, .. })) if text.trim().is_empty() => changed_to(if (voice.sending != Unsent) { ..done, phase: Failed("no speech was heard") } else done)
+			Ok(Transcript({ text, .. })) if voice.sending != Unsent => {
 				draft = Model.draft(state, voice.pane)
 				end = draft.to_utf8().len()
-				Model.submit(Model.set_draft(changed_to(done), voice.pane, Speech.insert(draft, end, end, text)), voice.pane)
+				typed = Model.set_draft(changed_to(done), voice.pane, Speech.insert(draft, end, end, text))
+				match voice.sending {
+					Sending(composer) => Microphone.submit(typed, voice.pane, composer)
+					Unsent => typed
+				}
 			}
 			Ok(Transcript({ text, from, to })) if voice.mode == Dictation => {
 				typed = Model.set_draft(state, voice.pane, Speech.insert(Model.draft(state, voice.pane), from, to, text))
@@ -244,11 +257,12 @@ Microphone := [].{
 		),
 	]
 
-	## The mic button and the conversation toggle in a chat pane's composer,
-	## with a word saying what they are doing. A press holds the button
-	## (`press`), and the click ending it is a tap (`tap`).
-	controls : State(ctx, Model.State), Signal(ctx, Str) -> Elem(ctx)
-	controls = |model, id| {
+	## The mic button in the composer with draft key `id`, and in a chat's
+	## the conversation toggle, with a word saying what they are doing. A
+	## press holds the button (`press`), and the click ending it is a tap
+	## (`tap`).
+	controls : State(ctx, Model.State), Signal(ctx, Str), Speech.Composer -> Elem(ctx)
+	controls = |model, id, composer| {
 		looks = id.map2(model.signal(), |pane_id, state| Microphone.look(state, pane_id))
 		Html.div_attrs(
 			[Engine.class("voice"), Engine.test_id("voice"), Html.boolean("hidden", looks.map(|shown| shown.hidden))],
@@ -273,20 +287,26 @@ Microphone := [].{
 					],
 					[],
 				),
-				Engine.element(
-					"button",
+			].concat(
+				if (composer == Room)
+					[]
+				else
 					[
-						Engine.attr("type", "button"),
-						Engine.class("talk"),
-						Html.aria_label("Conversation"),
-						Engine.attr("title", "Conversation: talk with the agent, which speaks its replies"),
-						Html.flag("aria-pressed", looks.map(|shown| shown.talking)),
-						Html.flag_maybe("aria-disabled", looks.map(|shown| shown.talk_disabled)),
-						Engine.on_click(model.update_by(id, Microphone.converse)),
+						Engine.element(
+							"button",
+							[
+								Engine.attr("type", "button"),
+								Engine.class("talk"),
+								Html.aria_label("Conversation"),
+								Engine.attr("title", "Conversation: talk with the agent, which speaks its replies"),
+								Html.flag("aria-pressed", looks.map(|shown| shown.talking)),
+								Html.flag_maybe("aria-disabled", looks.map(|shown| shown.talk_disabled)),
+								Engine.on_click(model.update_by(id, Microphone.converse)),
+							],
+							[],
+						),
 					],
-					[],
-				),
-			],
+			),
 		)
 	}
 
