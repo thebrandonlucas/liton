@@ -393,6 +393,9 @@ routed! = |started, request, headers| {
 			Resource({ raw_path, .. }) => raw_path
 			_ => ""
 		}
+	if path == "/liton/v1/tick" {
+		return ticked!(served, request, headers)
+	}
 	seen = if (path.starts_with("/liton/v1/") and !["/liton/v1/pair", "/liton/v1/invite", "/liton/v1/login/begin", "/liton/v1/login/finish"].contains(path)) signed_in!(served, headers)? else Ok(Open)
 	context = asked_by!(served, seen ?? Open)?
 	match (seen, request.method(), path) {
@@ -1880,6 +1883,38 @@ refreshed! = |context| {
 	}
 	Ok(json("{}"))
 }
+
+## Answers a POST /liton/v1/tick, which a timer beside the daemon sends
+## (nix/module.nix), so the work a poll does goes on while no one polls: a
+## room agent's permissions answered and its reply posted, tickets moved
+## and hosts told of their triage. It answers this machine alone, a request
+## to the daemon's loopback name that no proxy forwarded, and tells nothing.
+ticked! : Context, Server.Request, List({ name : Str, value : Str }) => Try(Response, _)
+ticked! = |context, request, headers| {
+	host =
+		match request.authority() {
+			Present(named) => named.host()
+			Absent => ""
+		}
+	if !tick_allowed(host, headers) {
+		return Ok(text(403, "a tick comes from the daemon's own machine, to its loopback address"))
+	}
+	match request.method() {
+		POST => {
+			room_agents_cycle!(context)?
+			ticket_flow_cycle!(context)?
+			triage_cycle!(context)?
+			Ok(Response.from_status(204))
+		}
+		_ => Ok(text(405, "a tick is a POST").add_header("Allow", "POST"))
+	}
+}
+
+## Whether a tick is this machine's: to a loopback name, past no proxy.
+tick_allowed : Str, List({ name : Str, value : Str }) -> Bool
+tick_allowed = |host, headers| ["127.0.0.1", "localhost", "[::1]", "::1"].contains(host) and !Auth.required(Loopback, headers)
+
+expect tick_allowed("127.0.0.1", []) and !tick_allowed("liton.example", []) and !tick_allowed("127.0.0.1", [{ name: "X-Forwarded-For", value: "1.2.3.4" }])
 
 ## Whether a topic's provider hasn't been asked about it since a poll first
 ## watched it (`Refreshing`): a Paseo session's timeline, until a cycle
@@ -5572,9 +5607,10 @@ held_decided! = |context, held_id, decision| {
 
 ## Posts, as each room agent, in its thread, the answer of each turn of its
 ## sessions that ended, unless the agent was paused or removed meanwhile,
-## and denies what they ask permission for but searching and fetching the
-## web, where its role grants `web` (`searches_web`): a room agent runs no
-## commands, and acts in liton only through the MCP face (`session_granted!`).
+## and denies what they ask permission for but liton's own tools, whose
+## calls the MCP face checks against the agent's role (`session_granted!`),
+## and searching and fetching the web, where its role grants `web`
+## (`searches_web`): a room agent runs no commands.
 ## At most every `room_agents_interval_ms`, while one answers.
 room_agents_cycle! : Context => Try({}, _)
 room_agents_cycle! = |context| {
@@ -5589,7 +5625,7 @@ room_agents_cycle! = |context| {
 	}
 	for thread in answering {
 		timeline = timelines!(context, [{ session_id: thread.session_id, after: thread.read_through.to_u64_wrap() }])?.first().map_ok(|shown| shown.entries) ?? []
-		match RoomAgents.turn(timeline, |tool| searches_web(context.roles, thread.role) and RoomAgents.web_tools.contains(tool)) {
+		match RoomAgents.turn(timeline, |tool| RoomAgents.liton_tool(tool) or (searches_web(context.roles, thread.role) and RoomAgents.web_tools.contains(tool))) {
 			Working => {}
 			Asking(pending) =>
 				for { request_id, allowed, choice } in pending {

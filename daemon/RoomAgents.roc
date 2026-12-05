@@ -48,6 +48,14 @@ RoomAgents := [].{
 	web_tools : List(Str)
 	web_tools = ["WebSearch", "WebFetch"]
 
+	## Whether `tool` is one of liton's own, from its MCP face, as Claude Code
+	## names them (`mcp__liton__create_ticket`). A room agent is always
+	## allowed to ask: the face answers each call as far as the agent's role
+	## allows. Its session is told at its start that it may use the tools its
+	## role had then, so after the role changes it asks for the new ones.
+	liton_tool : Str -> Bool
+	liton_tool = |tool| tool.starts_with("mcp__liton__")
+
 	## The turn a timeline after it began tells, the permissions asked for
 	## allowed when `allows` the tool they are for.
 	turn : List(Chat.Entry), (Str -> Bool) -> Turn
@@ -132,6 +140,7 @@ expect {
 	RoomAgents.turn([{ sequence: 1, event: PermissionRequested(plan) }], |_| Bool.False) == Asking([{ request_id: "p2", allowed: Bool.False, choice: Ok("reject") }])
 		and RoomAgents.turn([{ sequence: 1, event: PermissionRequested(search) }], |tool| RoomAgents.web_tools.contains(tool)) == Asking([{ request_id: "p3", allowed: Bool.True, choice: Err(Missing) }])
 		and RoomAgents.turn([{ sequence: 1, event: PermissionRequested(search) }], |_| Bool.False) == Asking([{ request_id: "p3", allowed: Bool.False, choice: Err(Missing) }])
+		and RoomAgents.liton_tool("mcp__liton__list_tickets") and !RoomAgents.liton_tool("mcp__other__list_tickets") and !RoomAgents.liton_tool("Bash")
 }
 
 expect RoomAgents.reply({ answer: " Here. ", failed: "" }) == "Here." and RoomAgents.reply({ answer: "", failed: "no such model" }) == "I couldn't answer: no such model"

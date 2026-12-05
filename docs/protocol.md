@@ -545,7 +545,13 @@ notes what its topics want as any poll does, but asks no provider: its answer
 says `"refresh": true` when the daemon has providers to ask (Paseo, remotes),
 and `POST /liton/v1/refresh`, with no body, asks them what polls watch, when
 due, and answers `{}` once done. A client keeps one refresh on its way and polls
-again when it answers. In a cached poll's answer, a topic whose provider hasn't
+again when it answers. `POST /liton/v1/tick`, as `application/json` with no body and no device, does
+the rest of what a poll does, so it goes on while no client polls: room agents'
+permission requests answered and their replies posted, tickets moved on and
+hosts told of their triage. The daemon answers it `204` only when it is sent to
+its loopback name (`127.0.0.1`, `localhost`, `[::1]`) and no proxy forwarded
+it, and `403` otherwise; liton's NixOS module sends one every `tickSeconds`
+(default 2) from a service beside the daemon, `liton-tick`. In a cached poll's answer, a topic whose provider hasn't
 been asked about it since a poll first watched it, such as a Paseo session's
 timeline or workspace, or a remote's topic, is `"refreshing": true`, with the
 events the daemon kept: none if it kept nothing, which a client shows as
@@ -737,12 +743,16 @@ since, steering the turn it works on if one runs (`SendMessage` with
 the agent `Typing` meanwhile, and once the turn ends, the agent's last
 message of it is posted there as the agent. A room agent reads its
 project and runs no commands: the daemon denies whatever its session asks
-permission for, but searching and fetching the web (Claude Code's
+permission for, but liton's own tools (`mcp__liton__…`), each call of which
+the MCP face checks against the agent's role as it is then, so a session
+started before the role changed asks for the tools it gained and gets them,
+and searching and fetching the web (Claude Code's
 `WebSearch` and `WebFetch`) where the agent's role grants `web`, and
 acts in liton only through the tools its role allows (Agents). A role grants
 `web` as it does a capability, by naming it in its `capabilities`; the
 agent's first prompt then says it may search, and its `can` lists
-`"Search and fetch the web"`. It reads those turns while clients poll, at most once a
+`"Search and fetch the web"`. It reads those turns while clients poll, or a
+tick asks (Polling), at most once a
 second, from the timelines it keeps, so it asks a provider such as Paseo
 nothing a poll of them wouldn't. A paused or removed agent answers no
 more. Each agent's `threads` lists `{"room_id", "root", "session_id"}`,

@@ -107,6 +107,12 @@ try {
     assert.equal(await code("workspace.git.v1", "Anything"), "Unsupported");
     assert.equal((await post("call", { nothing: 1 })).Err.code, "BadRequest");
   });
+  await step("a tick is this machine's alone: to the loopback name, past no proxy", async () => {
+    const tick = (headers) => fetch(`${base}/tick`, { method: "POST", headers: { "Content-Type": "application/json", ...headers } });
+    assert.equal((await tick({})).status, 204);
+    assert.equal((await tick({ "X-Forwarded-For": "203.0.113.9" })).status, 403);
+    assert.equal((await fetch(`${base}/tick`)).status, 405);
+  });
   await step("a poll answers each topic, and again after its cursors with nothing new", async () => {
     const topics = [
       { capability: "chat.v1", topic: "sessions", after: "" },
