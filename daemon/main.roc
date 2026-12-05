@@ -5353,10 +5353,21 @@ room_file! = |context, id|
 		Err(why) => Ok(text(404, why))
 		Ok(file) => {
 			shown = file.mime_type.starts_with("image/") and !file.mime_type.starts_with("image/svg")
-			disposition = if (shown) "inline" else "attachment; filename=\"${file.name}\""
+			disposition = if (shown) "inline" else "attachment; filename=\"${header_file_name(file.name)}\""
 			Ok(Response.from_status(200).with_headers([{ name: "Content-Type", value: file.mime_type }, { name: "Content-Disposition", value: disposition }, { name: "Cache-Control", value: "private, max-age=31536000, immutable" }, { name: "X-Content-Type-Options", value: "nosniff" }, { name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; sandbox" }]).with_body(file.bytes))
 		}
 	}
+
+## A file's name as Content-Disposition quotes it: without quotes,
+## backslashes or control characters, which would end the header or the
+## name early, and "file" if nothing is left.
+header_file_name : Str -> Str
+header_file_name = |name| {
+	kept = Str.from_utf8_lossy(name.to_utf8().drop_if(|byte| byte < 32 or byte == 127 or byte == '"' or byte == '\\')).trim()
+	if (kept == "") "file" else kept
+}
+
+expect header_file_name("quote \"final\".pdf") == "quote final.pdf" and header_file_name("a\r\nSet-Cookie: x.txt") == "aSet-Cookie: x.txt" and header_file_name("\"") == "file" and header_file_name("Präsentation.pptx") == "Präsentation.pptx"
 
 ## Adds to a room's messages topic the entry of `event`, in the thread
 ## `RoomStore.thread_of` says, of a message in the thread of `root`.
