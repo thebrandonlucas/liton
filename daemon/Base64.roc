@@ -22,6 +22,24 @@ Base64 := [].{
 		}
 	}
 
+	## `bytes` in base64, padded.
+	encoded : List(U8) -> Str
+	encoded = |bytes| {
+		alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".to_utf8()
+		symbol = |six_bits| alphabet.get(six_bits.to_u64()) ?? '='
+		count = bytes.len()
+		var $text = List.with_capacity((count + 2) // 3 * 4)
+		var $start = 0
+		while $start < count {
+			left = count - $start
+			group = (bytes.get($start) ?? 0).to_u32() * 65536 + (bytes.get($start + 1) ?? 0).to_u32() * 256 + (bytes.get($start + 2) ?? 0).to_u32()
+			$text = $text.append(symbol(group // 262144)).append(symbol(group // 4096 % 64))
+			$text = $text.append(if (left > 1) symbol(group // 64 % 64) else '=').append(if (left > 2) symbol(group % 64) else '=')
+			$start = $start + 3
+		}
+		Str.from_utf8_lossy($text)
+	}
+
 	## A symbol's value, 64 for one that isn't base64.
 	value : U8 -> U32
 	value = |symbol|
@@ -44,3 +62,4 @@ expect Base64.decoded("iVBORw0KGgo=") == Ok([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A,
 expect Base64.decoded("aGk=") == Ok("hi".to_utf8()) and Base64.decoded("aGk") == Ok("hi".to_utf8()) and Base64.decoded("") == Ok([])
 expect Base64.decoded("+/8=") == Ok([0xfb, 0xff]) and Base64.decoded("-_8") == Ok([0xfb, 0xff])
 expect Base64.decoded("a") == Err(Invalid) and Base64.decoded("a*bc") == Err(Invalid)
+expect Base64.encoded("hi".to_utf8()) == "aGk=" and Base64.encoded([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) == "iVBORw0KGgo=" and Base64.encoded([]) == "" and Base64.encoded("abc".to_utf8()) == "YWJj"

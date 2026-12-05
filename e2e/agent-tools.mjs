@@ -4,7 +4,8 @@
 // requires pairing, the mock's agents answering. Asked in a room to file
 // something as a ticket, an agent whose role has tickets.v1 files it, and
 // one whose role hasn't is refused. The face itself answers token devices
-// alone, each with the tools of its role.
+// alone, each with the tools of its role. A spreadsheet attached to a
+// mention is named to the agent, which reads it as CSV with read_file.
 import { execFile, spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -12,6 +13,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const port = await new Promise((resolve) => {
@@ -78,6 +80,29 @@ const polled = async (token, ...topics) => (await ask("poll", { topics: topics.m
 // A JSON-RPC message to the MCP face, as an MCP client sends it.
 const mcp = (token, id, method, params) => ask("mcp", { jsonrpc: "2.0", id, method, ...(params ? { params } : {}) }, token);
 const answers = { workspace: "main", agent: "claude", model: "", instructions: "You answer the front desk." };
+// A ZIP archive of `files`, each compressed with DEFLATE, as Excel writes one.
+const zipped = (files) => {
+  const half = (n) => Buffer.from([n & 255, (n >> 8) & 255]);
+  const word = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n >>> 0); return b; };
+  const locals = [], central = [];
+  let offset = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const bytes = Buffer.from(text), packed = zlib.deflateRawSync(bytes), named = Buffer.from(name);
+    const common = Buffer.concat([half(20), half(0), half(8), half(0), half(0x21), word(zlib.crc32(bytes)), word(packed.length), word(bytes.length), half(named.length), half(0)]);
+    const local = Buffer.concat([word(0x04034b50), common, named, packed]);
+    central.push(Buffer.concat([word(0x02014b50), half(20), common, half(0), half(0), half(0), word(0), word(offset), named]));
+    locals.push(local);
+    offset += local.length;
+  }
+  const directory = Buffer.concat(central);
+  return Buffer.concat([...locals, directory, word(0x06054b50), half(0), half(0), half(central.length), half(central.length), word(directory.length), word(offset), half(0)]);
+};
+const spreadsheet = zipped({
+  "xl/workbook.xml": '<workbook><sheets><sheet name="Prices" sheetId="1" r:id="rId1"/></sheets></workbook>',
+  "xl/_rels/workbook.xml.rels": '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+  "xl/sharedStrings.xml": "<sst><si><t>Item</t></si><si><t>Price</t></si><si><t>Bolt</t></si></sst>",
+  "xl/worksheets/sheet1.xml": '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>0.25</v></c></row></sheetData></worksheet>',
+});
 const tickets = async (token) => (await call(token, "tickets.v1", { ListTickets: { sources: [], kinds: [], assignee: "Anyone", label: "", text: "" } })).Ok.Listed.tickets;
 
 try {
@@ -99,7 +124,7 @@ try {
     scout = (await people(owner, { AddAgent: { name: "Scout", rooms: ["front-desk"], answers, approver: "", role: "triage" } })).Ok.Added.person;
     desk = (await people(owner, { AddAgent: { name: "Desk", rooms: ["front-desk"], answers, approver: "staff", role: "agent" } })).Ok.Added.person;
     const [listed] = await polled(owner, ["people.v1", "people"]);
-    assert.deepEqual(listed.at(-1).People.agents.map((agent) => agent.can), [["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Post in rooms"], ["List rooms"]]);
+    assert.deepEqual(listed.at(-1).People.agents.map((agent) => agent.can), [["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Read files in rooms", "Post in rooms"], ["List rooms", "Read files in rooms"]]);
     assert.equal(listed.at(-1).People.people.find((person) => person.id === scout).role, "triage");
   });
   await step("the MCP face answers a token device alone, each with the tools of its role, and refuses the rest", async () => {
@@ -108,7 +133,7 @@ try {
     const hello = await mcp(staff, 1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });
     assert.deepEqual([hello.result.protocolVersion, hello.result.capabilities], ["2025-06-18", { tools: { listChanged: false } }]);
     assert.equal((await fetch(`${daemon}/liton/v1/mcp`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${staff}` }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) })).status, 202);
-    assert.deepEqual((await mcp(staff, 2, "tools/list")).result.tools.map((tool) => tool.name), ["list_rooms", "send_message"]);
+    assert.deepEqual((await mcp(staff, 2, "tools/list")).result.tools.map((tool) => tool.name), ["list_rooms", "read_file", "send_message"]);
     assert.ok((await mcp(owner, 2, "tools/list")).result.tools.some((tool) => tool.name === "create_ticket"));
     const refused = await mcp(staff, 3, "tools/call", { name: "create_ticket", arguments: { project: "tickets/x", title: "Sneaky" } });
     assert.equal(refused.error.code, -32602);
@@ -146,7 +171,7 @@ try {
     const session = (await call(owner, "chat.v1", "ListSessions")).Ok.Sessions.find((shown) => shown.title === "Scout in #Front desk");
     const [timeline] = await polled(owner, ["chat.v1", `timeline/${session.id}`]);
     assert.deepEqual(timeline.flatMap((e) => (e.Entry?.event.ToolCall ? [e.Entry.event.ToolCall.tool] : [])), ["mcp__liton__list_tickets", "mcp__liton__create_ticket"]);
-    assert.match(timeline.find((e) => e.Entry?.event.UserMessage).Entry.event.UserMessage.text, /Your liton tools act as you, as far as your role allows: list tickets, read a ticket, create tickets, comment on tickets, move tickets, list rooms, post in rooms\./);
+    assert.match(timeline.find((e) => e.Entry?.event.UserMessage).Entry.event.UserMessage.text, /Your liton tools act as you, as far as your role allows: list tickets, read a ticket, create tickets, comment on tickets, move tickets, list rooms, read files in rooms, post in rooms\./);
   });
   await step("an agent whose role hasn't tickets.v1, asked the same, is refused, and files nothing", async () => {
     await mention("@Desk the door sticks, file that as a ticket", desk);
@@ -157,7 +182,25 @@ try {
   await step("an operator changes an agent's role, and with it what it can do", async () => {
     assert.deepEqual(await people(owner, { SetAgent: { person: desk, answers, approver: "staff", role: "triage" } }), { Ok: "Accepted" });
     const [listed] = await polled(owner, ["people.v1", "people"]);
-    assert.deepEqual(listed.at(-1).People.agents.find((agent) => agent.person === desk).can, ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms"]);
+    assert.deepEqual(listed.at(-1).People.agents.find((agent) => agent.person === desk).can, ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Read files in rooms"]);
+  });
+  await step("a spreadsheet attached to a mention is named to the agent by its id, which reads it as CSV, and downloads by its name", async () => {
+    const sent = await call(staff, "rooms.v1", { Send: { room_id: "front-desk", text: "@Scout update the prices", place: "TopLevel", mentions: [scout], files: [{ File: { name: "prices.xlsx", mime_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data: spreadsheet.toString("base64") } }] } });
+    const root = sent.Ok.Sent.message_id;
+    const [messages] = await polled(staff, ["rooms.v1", "messages/front-desk"]);
+    const [file] = messages.map((e) => e.RoomEntry?.event.Posted).find((posted) => posted?.id === root).files;
+    assert.deepEqual([file.name, file.size], ["prices.xlsx", spreadsheet.length]);
+    const prompts = [];
+    for (const shown of (await call(owner, "chat.v1", "ListSessions")).Ok.Sessions.filter((shown) => shown.title === "Scout in #Front desk")) {
+      const [timeline] = await polled(owner, ["chat.v1", `timeline/${shown.id}`]);
+      prompts.push(...timeline.flatMap((e) => (e.Entry?.event.UserMessage ? [e.Entry.event.UserMessage.text] : [])));
+    }
+    assert.ok(prompts.some((prompt) => prompt.endsWith(`Dana: @Scout update the prices\n[Dana attached prices.xlsx, file_id ${file.id}]`)), prompts.join("\n---\n"));
+    const read = await mcp(staff, 6, "tools/call", { name: "read_file", arguments: { file_id: file.id } });
+    assert.deepEqual([read.result.isError, read.result.content[0].text], [false, `prices.xlsx, ${spreadsheet.length} bytes:\n\n## Sheet Prices\nItem,Price\nBolt,0.25`]);
+    assert.equal((await mcp(staff, 7, "tools/call", { name: "read_file", arguments: { file_id: "nothing" } })).result.isError, true);
+    const download = await fetch(`${daemon}/liton/v1/room-files/${file.id}`, { headers: { Authorization: `Bearer ${staff}` } });
+    assert.deepEqual([download.status, download.headers.get("content-disposition"), Buffer.from(await download.arrayBuffer()).equals(spreadsheet)], [200, 'attachment; filename="prices.xlsx"', true]);
   });
 } catch (error) {
   fail(error);

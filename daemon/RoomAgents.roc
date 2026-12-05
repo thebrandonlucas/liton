@@ -7,8 +7,10 @@ import cap.Chat
 ## replies, and runs no commands.
 RoomAgents := [].{
 
-	## A message of a thread, by the name of whom said it.
-	Said : { name : Str, text : Str }
+	## A message of a thread, by the name of whom said it, with the files
+	## it carries, each by its id, which the agent reads (`McpFace`'s
+	## `read_file`).
+	Said : { name : Str, text : Str, files : List({ id : Str, name : Str }) }
 
 	## What the agent `name` is told of a thread in the room `room`: at first
 	## (`first`), its instructions, where it is and what it may do, then what
@@ -19,7 +21,8 @@ RoomAgents := [].{
 	## and fetch the web (`web_tools`).
 	prompt : { name : Str, room : Str, instructions : Str, said : List(Said), first : Bool, tools : List(Str), web : Bool } -> Str
 	prompt = |{ name, room, instructions, said, first, tools, web }| {
-		lines = Str.join_with(said.map(|message| "${message.name}: ${message.text}"), "\n")
+		attached = |message| message.files.map(|file| "\n[${message.name} attached ${file.name}, file_id ${file.id}]")
+		lines = Str.join_with(said.map(|message| Str.join_with(["${message.name}: ${message.text}"].concat(attached(message)), "")), "\n")
 		if first {
 			header = "${name} in #${room}"
 			rules =
@@ -105,12 +108,13 @@ RoomAgents := [].{
 }
 
 expect {
-	said = [{ name: "Dana", text: "@Scout where is the invoice?" }]
+	said = [{ name: "Dana", text: "@Scout where is the invoice?", files: [] }]
 	first = RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "You answer the front desk. ", said, first: Bool.True, tools: [], web: Bool.False })
 	first.starts_with("Scout in #Front desk\n\nYou answer the front desk.\n\nYou are an agent") and first.ends_with("The thread so far:\nDana: @Scout where is the invoice?")
 		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said, first: Bool.False, tools: [], web: Bool.False }) == "More in the thread:\nDana: @Scout where is the invoice?"
 		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said, first: Bool.True, tools: ["List tickets", "Create tickets"], web: Bool.True }).contains("change no files.\n\nYou may search the web and fetch web pages when that helps you answer.\n\nYour liton tools act as you, as far as your role allows: list tickets, create tickets. Use them")
 		and !first.contains("search the web")
+		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said: [{ name: "Dana", text: "@Scout update the prices", files: [{ id: "f1", name: "prices.xlsx" }] }], first: Bool.False, tools: [], web: Bool.False }) == "More in the thread:\nDana: @Scout update the prices\n[Dana attached prices.xlsx, file_id f1]"
 }
 
 expect {

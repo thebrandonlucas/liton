@@ -591,8 +591,8 @@ agent_can = |access, held| {
 
 expect {
 	agent = { name: "agent", capabilities: ["rooms.v1", "tickets.v1"], presets: [], locked: Bool.True, projects: ["Feedback"] }
-	agent_can(Holding(agent), Bool.True) == ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "In the projects Feedback"]
-		and agent_can(Holding({ ..agent, capabilities: ["rooms.v1"] }), Bool.False) == ["List rooms", "Post in rooms"]
+	agent_can(Holding(agent), Bool.True) == ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Read files in rooms", "In the projects Feedback"]
+		and agent_can(Holding({ ..agent, capabilities: ["rooms.v1"] }), Bool.False) == ["List rooms", "Read files in rooms", "Post in rooms"]
 		and agent_can(Holding({ ..agent, capabilities: [] }), Bool.False) == []
 		and agent_can(Holding({ ..agent, capabilities: ["web"] }), Bool.False) == ["Search and fetch the web"]
 }
@@ -1712,6 +1712,18 @@ mcp_answered! = |context, body| {
 		Ok(Request({ id, method: "tools/call" })) => {
 			name = McpFace.tool_named(body)
 			match (face_tools!(context)?.find_first(|tool| tool.name == name), McpFace.tools.find_first(|tool| tool.name == name)) {
+				(Ok(tool), _) if tool.name == "read_file" => {
+					answer =
+						match McpFace.file_asked(body) {
+							Err(why) => Err(why)
+							Ok(file_id) => room_file_seen!(context, file_id)?
+						}
+					audited_tool!("tool.called", tool.name, Json.to_str({ capability: tool.capability, failed: answer.is_err() }))?
+					match answer {
+						Ok(file) => Ok(McpFace.result(id, McpFace.file_read(file)))
+						Err(why) => Ok(McpFace.result(id, McpFace.called_failed(why)))
+					}
+				}
 				(Ok(tool), _) =>
 					match McpFace.call(tool, body) {
 						Err(why) => Ok(McpFace.error(id, -32602, why))
@@ -1729,6 +1741,22 @@ mcp_answered! = |context, body| {
 			}
 		}
 		Ok(Request({ id, method })) => Ok(McpFace.error(id, -32601, "the MCP face has no method ${method}"))
+	}
+}
+
+## A file a message of a room carries, by its id, to the person asking
+## if they may see its room; or why not.
+room_file_seen! : Context, Str => Try(Try({ name : Str, mime_type : Str, bytes : List(U8) }, Str), _)
+room_file_seen! = |context, file_id| {
+	rows : List({ room_id : Str, name : Str, mime_type : Str, bytes : Sqlite.Blob })
+	rows = Sqlite.query_many!({ db: context.db, query: "SELECT room_id, name, mime_type, bytes FROM room_files WHERE id = :id AND message_id != '';", params: { id: file_id }, limits: { ..Sqlite.default_query_limits, max_bytes: call_limit_bytes } })?
+	match rows {
+		[file] =>
+			match RoomStore.refusal(kept_room!(context.db, file.room_id)?, file.room_id, asker!(context, file.room_id)?, ListRooms) {
+				Ok({}) => Ok(Ok({ name: file.name, mime_type: file.mime_type, bytes: file.bytes.to_bytes() }))
+				Err(_) => Ok(Err("there is no file ${file_id}"))
+			}
+		_ => Ok(Err("there is no file ${file_id}"))
 	}
 }
 
@@ -5258,23 +5286,15 @@ room_files_kept! = |transaction, room_id, { author, root }, files| {
 ## an image to show, anything else to download by its name. Its own
 ## scripts, as an SVG's, don't run.
 room_file! : Context, Str => Try(Response, _)
-room_file! = |context, id| {
-	rows : List({ room_id : Str, name : Str, mime_type : Str, bytes : Sqlite.Blob })
-	rows = Sqlite.query_many!({ db: context.db, query: "SELECT room_id, name, mime_type, bytes FROM room_files WHERE id = :id AND message_id != '';", params: { id }, limits: { ..Sqlite.default_query_limits, max_bytes: call_limit_bytes } })?
-	missing = text(404, "no file ${id}")
-	match rows {
-		[file] =>
-			match RoomStore.refusal(kept_room!(context.db, file.room_id)?, file.room_id, asker!(context, file.room_id)?, ListRooms) {
-				Err(_) => Ok(missing)
-				Ok({}) => {
-					shown = file.mime_type.starts_with("image/") and !file.mime_type.starts_with("image/svg")
-					disposition = if (shown) "inline" else "attachment; filename=\"${file.name}\""
-					Ok(Response.from_status(200).with_headers([{ name: "Content-Type", value: file.mime_type }, { name: "Content-Disposition", value: disposition }, { name: "Cache-Control", value: "private, max-age=31536000, immutable" }, { name: "X-Content-Type-Options", value: "nosniff" }, { name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; sandbox" }]).with_body(file.bytes.to_bytes()))
-				}
-			}
-		_ => Ok(missing)
+room_file! = |context, id|
+	match room_file_seen!(context, id)? {
+		Err(why) => Ok(text(404, why))
+		Ok(file) => {
+			shown = file.mime_type.starts_with("image/") and !file.mime_type.starts_with("image/svg")
+			disposition = if (shown) "inline" else "attachment; filename=\"${file.name}\""
+			Ok(Response.from_status(200).with_headers([{ name: "Content-Type", value: file.mime_type }, { name: "Content-Disposition", value: disposition }, { name: "Cache-Control", value: "private, max-age=31536000, immutable" }, { name: "X-Content-Type-Options", value: "nosniff" }, { name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; sandbox" }]).with_body(file.bytes))
+		}
 	}
-}
 
 ## Adds to a room's messages topic the entry of `event`, in the thread
 ## `RoomStore.thread_of` says, of a message in the thread of `root`.
@@ -5355,9 +5375,11 @@ agent_told! = |context, room, root, agent| {
 	threads : List({ session_id : Str, told_at : I64, answering : I64 })
 	threads = Sqlite.query_many!({ db, query: "SELECT session_id, told_at, answering FROM agent_threads WHERE person_id = :person AND room_id = :room_id AND root = :root;", params: { person: agent.person_id, room_id: room.id, root }, limits: Sqlite.default_query_limits })?
 	told_at = threads.first().map_ok(|thread| thread.told_at) ?? 0
-	said : List({ name : Str, text : Str, created_at : I64 })
-	said = Sqlite.query_many!({ db, query: "SELECT coalesce(persons.name, messages.author) AS name, text, messages.created_at AS created_at FROM messages LEFT JOIN persons ON persons.id = messages.author WHERE room_id = :room_id AND (messages.id = :root OR root = :root) AND deleted_at = 0 AND messages.created_at > :told_at AND author != :person ORDER BY messages.created_at, messages.rowid;", params: { room_id: room.id, root, told_at, person: agent.person_id }, limits: Sqlite.default_query_limits })?
-	prompt = |first, tools| RoomAgents.prompt({ name: agent.name, room: room.name, instructions: agent.instructions, said: said.map(|row| { name: row.name, text: row.text }), first, tools, web: searches_web(context.roles, agent.role) })
+	said : List({ id : Str, name : Str, text : Str, created_at : I64 })
+	said = Sqlite.query_many!({ db, query: "SELECT messages.id AS id, coalesce(persons.name, messages.author) AS name, text, messages.created_at AS created_at FROM messages LEFT JOIN persons ON persons.id = messages.author WHERE room_id = :room_id AND (messages.id = :root OR root = :root) AND deleted_at = 0 AND messages.created_at > :told_at AND author != :person ORDER BY messages.created_at, messages.rowid;", params: { room_id: room.id, root, told_at, person: agent.person_id }, limits: Sqlite.default_query_limits })?
+	files : List({ id : Str, message_id : Str, name : Str })
+	files = Sqlite.query_many!({ db, query: "SELECT id, message_id, name FROM room_files WHERE message_id IN (SELECT value FROM json_each(:ids)) ORDER BY created_at, position;", params: { ids: Json.to_str(said.map(|row| row.id)) }, limits: Sqlite.default_query_limits })?
+	prompt = |first, tools| RoomAgents.prompt({ name: agent.name, room: room.name, instructions: agent.instructions, said: said.map(|row| { name: row.name, text: row.text, files: files.keep_if(|file| file.message_id == row.id).map(|file| { id: file.id, name: file.name }) }), first, tools, web: searches_web(context.roles, agent.role) })
 	told = said.last().map_ok(|row| row.created_at) ?? told_at
 	answer =
 		match threads {

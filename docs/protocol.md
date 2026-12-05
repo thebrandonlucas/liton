@@ -1423,7 +1423,19 @@ Each call, and each refusal, is in the audit (`tool.called`,
 | `comment_on_ticket` `{"ticket_id", "body"}` | tickets.v1 | `Comment` |
 | `move_ticket` `{"ticket_id", "status_id"}` | tickets.v1 | `SetStatus` |
 | `list_rooms` `{}` | rooms.v1 | `ListRooms` |
+| `read_file` `{"file_id"}` | rooms.v1 | none: a file a message carries, as `GET /liton/v1/room-files/<id>` serves it |
 | `send_message` `{"room_id", "text"}` | rooms.v1 | `Send`, at the top level |
+
+`read_file` reads a file of a room the person asking may see, by the id a
+message's `files` gives it: a text file as its text; a Word document
+(.docx) or a presentation (.pptx) as its text, in Markdown, headings,
+list items and table rows marked, a presentation slide by slide; a
+spreadsheet (.xlsx) as each sheet's values as CSV, then the formulas its
+cells hold, as `B4: =SUM(B2:B3)`; an image as MCP `image` content and a
+PDF as a `resource` of its bytes, for the agent's model to read itself.
+Text is cut at 80,000 bytes, saying so, and any other file is an error
+saying what it reads. An agent's thread names each file its messages
+carry, as `[Dana attached prices.xlsx, file_id 3fa…]` after the message.
 
 A room agent's session (people.v1, `AddAgent`) is given the face: the
 daemon makes a token device of the agent's for each session it starts,
