@@ -2355,6 +2355,20 @@ workspaces_call! = |context, provider, asked| {
 				_ => Ok(Err({ code: NotFound, message: "no project ${project_id}" }))
 			}
 		}
+		OpenProject({ directory }) => {
+			match (context.paseo, Protocol.serves(provider, Paseo.provider.id)) {
+				(Ok(daemon), Bool.True) => {
+					request_id = "liton-project-${now_ms!().to_str()}"
+					outcome = written!(daemon, PaseoWorkspaces.open_request(directory, request_id), request_id, PaseoWorkspaces.opened)
+					forget_check!(db, "cycle")?
+					match outcome {
+						Ok(made_id) => Ok(Ok(Created({ workspace_id: made_id })))
+						Err(err) => Ok(Err(paseo_error(err)))
+					}
+				}
+				_ => Ok(Err({ code: NotFound, message: "name a provider that opens folders, such as paseo" }))
+			}
+		}
 		Create({ project_id, kind, branch }) => {
 			paseo_projects = if (context.paseo.is_ok() and Protocol.serves(provider, Paseo.provider.id)) paseo_listed!(db)?.projects else []
 			match (Mock.projects.find_first(|project| project.id == project_id), paseo_projects.find_first(|project| project.id == project_id), context.paseo) {

@@ -144,6 +144,7 @@ Remote := [].{
 			Pin({ workspace_id, .. }) => Remote.owner(endpoints, workspace_id)
 			Archive({ workspace_id }) => Remote.owner(endpoints, workspace_id)
 			RenameProject({ project_id, .. }) => Remote.owner(endpoints, project_id)
+			OpenProject(_) => Err(Local)
 		}
 
 	## A workspaces.v1 call to the remote `name`, its workspace or project
@@ -159,6 +160,7 @@ Remote := [].{
 				Pin(pinned) => Pin({ ..pinned, workspace_id: their_id(pinned.workspace_id) })
 				Archive({ workspace_id }) => Archive({ workspace_id: their_id(workspace_id) })
 				RenameProject(renamed) => RenameProject({ ..renamed, project_id: their_id(renamed.project_id) })
+				OpenProject(opened) => OpenProject(opened)
 			}
 		{ capability: "workspaces.v1", provider: provider.map_ok(their_id), request }
 	}

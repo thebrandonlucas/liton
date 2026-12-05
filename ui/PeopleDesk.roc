@@ -19,8 +19,9 @@ PeopleDesk := [].{
 	## An agent being added (`person` "") or the page of the agent `person`:
 	## whether it is open, its name and rooms, what it answers with, its
 	## role (`agent` at first), the role that approves its replies ("" for
-	## none), and why it can't be sent.
-	AgentForm : { person : Str, open : Bool, name : Str, rooms : List(Str), answers : People.Answers, approver : Str, role : Str, failed : Str }
+	## none), why it can't be sent, and, while no workspace is listed, the
+	## folder to open as one and the call opening it (0 for none).
+	AgentForm : { person : Str, open : Bool, name : Str, rooms : List(Str), answers : People.Answers, approver : Str, role : Str, failed : Str, folder : Str, opening : U64 }
 
 	## The listing as polls answered it, the requests on their way, the
 	## invite being written, the link that redeems the last one made, the
@@ -37,7 +38,7 @@ PeopleDesk := [].{
 	blank = { name: "", role: "", rooms: [], failed: "" }
 
 	no_agent : AgentForm
-	no_agent = { person: "", open: Bool.False, name: "", rooms: [], answers: { workspace: "", agent: "", model: "", instructions: "" }, approver: "", role: "agent", failed: "" }
+	no_agent = { person: "", open: Bool.False, name: "", rooms: [], answers: { workspace: "", agent: "", model: "", instructions: "" }, approver: "", role: "agent", failed: "", folder: "", opening: 0 }
 
 	## The roles an invite gives: people are invited, agents added.
 	invite_roles : State -> List(Str)
