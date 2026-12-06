@@ -14,7 +14,9 @@ Rooms := [].{
 
 	## `joined` is whether you are a member; `me` your member id there, when
 	## the provider knows it, which reactions name; `links` the repositories
-	## or projects it discusses, as clone URLs.
+	## or projects it discusses, as clone URLs. `unread` counts the messages
+	## at its top level you haven't seen and those for you anywhere in it,
+	## which `unread_threads` counts by thread, when the provider knows.
 	Room : {
 		id : Str,
 		provider : Str,
@@ -25,6 +27,7 @@ Rooms := [].{
 		archived : Bool,
 		joined : Bool,
 		unread : [Counted({ messages : U32, mentions : U32 }), Unknown],
+		unread_threads : Try(List({ root : Str, mentions : U32 }), [Missing]),
 		updated : Try(Str, [Missing]),
 		links : List(Str),
 		me : Try(Str, [Missing]),
@@ -136,7 +139,7 @@ Rooms := [].{
 
 	## A room its provider tells nothing more of.
 	room : { id : Str, provider : Str, name : Str, kind : Kind } -> Room
-	room = |{ id, provider, name, kind }| { id, provider, name, kind, topic: Err(Missing), private: Bool.False, archived: Bool.False, joined: Bool.True, unread: Unknown, updated: Err(Missing), links: [], me: Err(Missing) }
+	room = |{ id, provider, name, kind }| { id, provider, name, kind, topic: Err(Missing), private: Bool.False, archived: Bool.False, joined: Bool.True, unread: Unknown, unread_threads: Err(Missing), updated: Err(Missing), links: [], me: Err(Missing) }
 
 	## A message as it is posted, unedited and with no reactions.
 	message : { id : Str, room_id : Str, author : Str, text : Str, time : Str, place : Place, mentions : List(Str) } -> Message
@@ -289,7 +292,7 @@ golden = {
 	notes: [{ id: "n1", text: "Quotes are in euros.", by: "scout", time: "2026-01-01T09:00:06.000Z", root: "m1" }],
 	held: [{ id: "h1", room_id: "general", root: "m1", asked: "@Scout can you look at the build?", agent: "scout", session_id: "s1", text: "Found it: Auth.roc:41", time: "2026-01-01T09:00:05.000Z" }],
 	rooms: [
-		{ ..Rooms.room({ id: "general", provider: "mock", name: "general", kind: Channel }), topic: Ok("The team"), unread: Counted({ messages: 3, mentions: 1 }), updated: Ok("2026-01-01T09:00:00.000Z"), links: ["https://example.com/liton.git"], me: Ok("you") },
+		{ ..Rooms.room({ id: "general", provider: "mock", name: "general", kind: Channel }), topic: Ok("The team"), unread: Counted({ messages: 3, mentions: 1 }), unread_threads: Ok([{ root: "m1", mentions: 1 }]), updated: Ok("2026-01-01T09:00:00.000Z"), links: ["https://example.com/liton.git"], me: Ok("you") },
 		{ ..Rooms.room({ id: "ideas", provider: "mock", name: "ideas", kind: Forum }), private: Bool.True, joined: Bool.False },
 	],
 	members: [

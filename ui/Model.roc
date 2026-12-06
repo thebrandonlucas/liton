@@ -383,6 +383,15 @@ Model := [].{
 		copied : Str,
 		clipboard : { serial : U64, key : Str, text : Str },
 
+		## The file of a room's message shown in place under it, by its id,
+		## "" for none.
+		room_file_shown : Str,
+
+		## Whether the browser is to be asked to let liton notify you, once
+		## you mention an agent, and the notifications of the latest poll
+		## to show (`Model.inbox_notified`), by its `serial`.
+		notifications : { asked : Bool, serial : U64, shown : List(Notification) },
+
 		## How many times each chat pane jumped to its latest entry.
 		jumps : List({ pane : Str, count : U64 }),
 
@@ -521,6 +530,12 @@ Model := [].{
 	## worked on its turn, its latest steps, the latest first, each by its
 	## place, and whether you asked it to stop.
 	Progress : { member : Str, name : Str, working : Str, steps : List({ key : Str, text : Str }), stopping : Bool }
+
+	## A notification of a message for you in a room (rooms.v1's `inbox`),
+	## shown while the page is in the background: who said it where, its
+	## first line, and the thread a click opens, by its `room_id` and
+	## `root`, "" for the room's top level.
+	Notification : { tag : Str, title : Str, body : Str, room_id : Str, root : Str }
 
 	## A row of a Rooms pane: a room, or with `heading`, the title of a kind
 	## of rooms.
@@ -669,6 +684,8 @@ Model := [].{
 				now: 0,
 				copied: "",
 				clipboard: { serial: 0, key: "", text: "" },
+				room_file_shown: "",
+				notifications: { asked: Bool.False, serial: 0, shown: [] },
 				jumps: [],
 				windows: [],
 				opened_folds: [],
@@ -2630,7 +2647,10 @@ Model := [].{
 		accounts_shown = (state.show_settings and state.settings_page.section == "usage") or state.menu == "connection"
 		usage = if (state.capabilities.contains(Capability.usage_v1) and accounts_shown) [UsageReports] else []
 		limits = if (state.capabilities.contains(Capability.limits_v1)) [LimitStatus] else []
-		all = (if (offered(Capability.chat_v1)) [Sessions] else []).concat(hosts).concat(people).concat(usage).concat(limits).concat(schedules).concat(timelines).concat(items).concat(changes).concat(explored).concat(listing).concat(voice).concat(threads).concat(tickets).concat(rooms).concat(agent_choices)
+		# The messages for you in the rooms, to notify you of, while rooms
+		# are on screen, followed last.
+		room_inbox = if (rooms.is_empty()) [] else [RoomInbox]
+		all = (if (offered(Capability.chat_v1)) [Sessions] else []).concat(hosts).concat(people).concat(usage).concat(limits).concat(schedules).concat(timelines).concat(items).concat(changes).concat(explored).concat(listing).concat(voice).concat(threads).concat(tickets).concat(rooms).concat(agent_choices).concat(room_inbox)
 		all.fold([], |found, subject| if (found.contains(subject)) found else found.append(subject))
 	}
 
@@ -2759,6 +2779,8 @@ Model := [].{
 			Timeline(session_id) if !with_events.timelines.any(|timeline| timeline.session_id == session_id) and refreshing != Ok(Bool.True) => { ..with_events, timelines: with_events.timelines.append({ session_id, entries: [] }) }
 			RoomMessages(room_id) => Model.logged(with_events, room_id, "", [])
 			RoomThread({ room_id, root }) => Model.logged(with_events, room_id, root, [])
+			# What came before the first answer was there before the page.
+			RoomInbox if state.cursors.any(|known| known.capability == capability and known.topic == topic) => Model.inbox_notified(with_events, events)
 			# Unchanged items still settle what was set aside.
 			Items => Model.attention_fetched(with_events, serial, with_events.attention)
 			# The requests its review has held since the poll they waited for.
@@ -6153,6 +6175,46 @@ Model := [].{
 		reacting.fold(posted.reactions, Rooms.reacted).map(|reaction| { emoji: reaction.emoji, count: reaction.by.len(), mine: reaction.by.contains(me), pending: reacting.any(|asked| asked.emoji == reaction.emoji) })
 	}
 
+	## A message's files with one name but for its extension, as an agent
+	## attaches one result as .xlsx, .pdf and .docx: one item named without
+	## the extension, each file a format by its extension; a file alone
+	## keeps its whole name. `preview` is where a format shows in place
+	## (`Model.previewed`), "" for nowhere.
+	FileGroup : { key : Str, name : Str, formats : List({ key : Str, extension : Str, name : Str, href : Str, preview : Str, image : Bool }) }
+
+	## The files of a message as items (`FileGroup`), in their order.
+	file_groups : List({ key : Str, name : Str, href : Str, image : Bool }) -> List(FileGroup)
+	file_groups = |files| {
+		split = |name|
+			match name.split_last(".") {
+				Ok({ before, after }) if before != "" => (before, after)
+				_ => (name, "")
+			}
+		folded = files.fold(
+			[],
+			|groups, file| {
+				(base, extension) = split(file.name)
+				format = { key: file.key, extension, name: file.name, href: file.href, preview: if (file.href != "" and Model.previewed(file.name)) "${file.href}/preview" else "", image: file.image }
+				joins = |group| extension != "" and group.base == base and !group.formats.any(|known| known.extension == extension)
+				if (groups.any(joins)) groups.map(|group| if (joins(group)) { ..group, formats: group.formats.append(format) } else group) else groups.append({ key: file.key, base, formats: [format] })
+			},
+		)
+		folded.map(|group| { key: group.key, name: if (group.formats.len() > 1) group.base else group.formats.first().map_ok(|format| format.name) ?? group.base, formats: group.formats })
+	}
+
+	## Whether a file shows in place, by its name's extension: a PDF, a
+	## spreadsheet, a Word document, a presentation or text, as the daemon
+	## previews them.
+	previewed : Str -> Bool
+	previewed = |name| {
+		extension = name.split_last(".").map_ok(|parts| parts.after.with_ascii_lowercased()) ?? ""
+		["pdf", "xlsx", "xlsm", "docx", "pptx", "csv", "txt", "md", "json"].contains(extension)
+	}
+
+	## Shows a room's file in place under its message, or hides it if shown.
+	toggle_room_file : State, Str -> State
+	toggle_room_file = |state, file_id| { ..state, room_file_shown: if (state.room_file_shown == file_id) "" else file_id }
+
 	## Copies a link to a message of the room a Room or Thread pane shows,
 	## as its context and id name it: `room:<room>/<message>`.
 	copy_link : State, { pane_id : Str, message_id : Str } -> State
@@ -6230,7 +6292,58 @@ Model := [].{
 		sent_to = if (key == pane_id) TopLevel else Reply({ root, parent: root })
 		attaching = Model.attachments_of(state, "room:${key}").map(|kept| kept.attachment)
 		cleared = { ..Model.set_draft(state, key, ""), attachments: state.attachments.drop_if(|kept| kept.pane == "room:${key}"), drafts_rewritten: { pane: key, count: state.drafts_rewritten.count + 1 } }
-		if (text.is_empty() and attaching.is_empty()) { ..state, notice: "A message needs text." } else Model.ask_rooms(cleared, Send({ room_id, text, place: sent_to, mentions: Model.mentioned(state, room_id, text), files: if (attaching.is_empty()) Err(Missing) else Ok(attaching) }))
+		mentions = Model.mentioned(state, room_id, text)
+		# An agent mentioned answers in minutes: the browser is asked to let
+		# liton say when, if it wasn't.
+		asked = state.notifications.asked or mentions.any(|member_id| Model.room_member(state, room_id, member_id).kind != Person)
+		if (text.is_empty() and attaching.is_empty()) { ..state, notice: "A message needs text." } else Model.ask_rooms({ ..cleared, notifications: { ..cleared.notifications, asked } }, Send({ room_id, text, place: sent_to, mentions, files: if (attaching.is_empty()) Err(Missing) else Ok(attaching) }))
+	}
+
+	## Takes the messages for you a poll of rooms.v1's `inbox` brought
+	## (`events`) as notifications to show (`Notification`): who said each
+	## where, and its first line, or the files it carries.
+	inbox_notified : State, List(Protocol.Event) -> State
+	inbox_notified = |state, events| {
+		shown = events.keep_oks(
+			|event|
+				match event {
+					RoomEntry({ event: Posted(posted), .. }) => {
+						author = Model.room_members_of(state, posted.room_id).find_first(|known| known.id == posted.author).map_ok(|known| "${known.name} in ") ?? ""
+						first_line = posted.text.split_on("\n").map(Str.trim).drop_if(Str.is_empty).first() ?? ""
+						files = Str.join_with((posted.files ?? []).map(|file| file.name), ", ")
+						Ok({ tag: posted.id, title: "${author}#${Model.room_of(state, posted.room_id).name}", body: if (first_line.is_empty()) "📎 ${files}" else first_line, room_id: posted.room_id, root: if (posted.place == TopLevel) "" else Rooms.root_of(posted) })
+					}
+					_ => Err(NotPosted)
+				},
+		)
+		if (shown.is_empty()) state else { ..state, notifications: { ..state.notifications, serial: state.notifications.serial + 1, shown } }
+	}
+
+	## Opens the thread of `root` in the room `room_id`, as a notification
+	## of a message there clicked asks: the room, and the thread in a
+	## Thread pane, or beside it. A message at the room's top level ("")
+	## opens the room alone.
+	open_room_thread : State, { room_id : Str, root : Str } -> State
+	open_room_thread = |state, { room_id, root }| {
+		opened = { ..Model.open(state, Room(room_id)), sub_focus: if (root.is_empty()) None else Thread({ room_id, root }) }
+		inspector = Model.panes(opened).find_first(|shown| shown.widget == "thread")
+		match inspector {
+			Ok(shown) if !root.is_empty() => Model.reveal(opened, shown.id)
+			_ => opened
+		}
+	}
+
+	## How many replies for you in the thread of `root`, of the room a
+	## Room pane shows, you haven't seen (rooms.v1's `unread_threads`):
+	## none while the thread is open.
+	thread_mentions : State, { pane_id : Str, root : Str } -> U32
+	thread_mentions = |state, { pane_id, root }| {
+		room_id = Model.room_pane(state, pane_id).room_id
+		if state.sub_focus == Thread({ room_id, root }) {
+			0
+		} else {
+			(Model.room_of(state, room_id).unread_threads ?? []).find_first(|counted| counted.root == root).map_ok(|counted| counted.mentions) ?? 0
+		}
 	}
 
 	## Sends a message the daemon refused again, or with `again` false gives
@@ -6944,3 +7057,11 @@ expect {
 
 expect [0, 950, 1_000, 41_234, 200_000, 999_960, 1_250_000].map(Model.tokens_text) == ["0", "950", "1k", "41.2k", "200k", "1M", "1.3M"]
 expect [0.42, 0.004, 0, 12.5].map(Model.dollars_text) == ["$0.42", "<$0.01", "$0.00", "$12.50"]
+
+# One result in three formats is one item; a file alone, or of a format
+# another of its name has, keeps its own.
+expect {
+	file = |key, name| { key, name, href: "/liton/v1/room-files/${key}", image: Bool.False }
+	groups = Model.file_groups([file("f1", "leads.xlsx"), file("f2", "leads.pdf"), file("f3", "notes.txt"), file("f4", "leads.docx"), file("f5", "leads.pdf"), file("f6", "logo.zip")])
+	groups.map(|group| (group.name, group.formats.map(|format| (format.extension, format.preview)))) == [("leads", [("xlsx", "/liton/v1/room-files/f1/preview"), ("pdf", "/liton/v1/room-files/f2/preview"), ("docx", "/liton/v1/room-files/f4/preview")]), ("notes.txt", [("txt", "/liton/v1/room-files/f3/preview")]), ("leads.pdf", [("pdf", "/liton/v1/room-files/f5/preview")]), ("logo.zip", [("zip", "")])]
+}

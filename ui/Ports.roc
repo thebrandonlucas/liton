@@ -4,7 +4,8 @@
 ## (ui/Speech.roc), the pointer while a pane is dragged (ui/Drag.roc),
 ## a trackpad's swipe across the page, files attached to a chat's composer,
 ## passkeys, which the browser makes and uses (navigator.credentials), the
-## browser a report of a problem names, and reloading the page.
+## browser a report of a problem names, reloading the page, and the
+## browser's notifications of messages for you.
 import pf.Engine
 import pf.Port
 import Drag
@@ -44,7 +45,22 @@ Ports := [].{
 	reload : Port.Command({})
 	reload = Port.command({ name: "liton/reload" })
 
+	## Asks the browser to let liton notify you, unless it was asked once
+	## already, on this page or before.
+	notify_permission : Port.Command({})
+	notify_permission = Port.command({ name: "liton/notify/permission" })
+
+	## Shows a notification of a message for you (`Model.Notification`),
+	## while the page is in the background and the browser lets liton.
+	notify : Port.Command({ tag : Str, title : Str, body : Str, room_id : Str, root : Str })
+	notify = Port.command({ name: "liton/notify" })
+
+	## A notification clicked, as JSON: `{"room_id", "root"}` of the thread
+	## it is of.
+	notified : Port.Subscription({}, Str)
+	notified = Port.subscription({ name: "liton/notify/clicked", delivery: Every(8) })
+
 	## The ports the page's JavaScript answers.
 	registrations : List(Engine.PortRegistration)
-	registrations = Port.registrations({ copy: Ports.copy, capture: Speech.capture, drag: Drag.pointer, order: Speech.order, voices: Speech.voices, swipe: Ports.swipe, attach: Ports.attach, passkey: Ports.passkey, browser: Ports.browser, reload: Ports.reload })
+	registrations = Port.registrations({ copy: Ports.copy, capture: Speech.capture, drag: Drag.pointer, order: Speech.order, voices: Speech.voices, swipe: Ports.swipe, attach: Ports.attach, passkey: Ports.passkey, browser: Ports.browser, reload: Ports.reload, notify_permission: Ports.notify_permission, notify: Ports.notify, notified: Ports.notified })
 }

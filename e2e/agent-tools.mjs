@@ -204,6 +204,10 @@ try {
     assert.equal((await mcp(staff, 7, "tools/call", { name: "read_file", arguments: { file_id: "nothing" } })).result.isError, true);
     const download = await fetch(`${daemon}/liton/v1/room-files/${file.id}`, { headers: { Authorization: `Bearer ${staff}` } });
     assert.deepEqual([download.status, download.headers.get("content-disposition"), Buffer.from(await download.arrayBuffer()).equals(spreadsheet)], [200, 'attachment; filename="prices.xlsx"', true]);
+    const preview = await fetch(`${daemon}/liton/v1/room-files/${file.id}/preview`, { headers: { Authorization: `Bearer ${staff}` } });
+    const page = await preview.text();
+    assert.deepEqual([preview.status, preview.headers.get("content-type"), preview.headers.get("content-disposition"), preview.headers.get("content-security-policy")], [200, "text/html; charset=utf-8", "inline", "default-src 'none'; style-src 'unsafe-inline'; sandbox"]);
+    assert.ok(page.endsWith("<table><caption>Prices</caption><tr><th>Item</th><th>Price</th></tr><tr><td>Bolt</td><td>0.25</td></tr></table>"), page);
   });
   await step("an agent asked for a quote makes a PDF and attaches it to its reply, which downloads from the thread; outside a session's thread attach_file says why", async () => {
     const root = await mention("@Scout send me a quote for 4 bolts");
@@ -214,6 +218,9 @@ try {
     const pdf = Buffer.from(await download.arrayBuffer());
     assert.deepEqual([download.status, download.headers.get("content-disposition"), pdf.subarray(0, 8).toString(), pdf.length], [200, 'attachment; filename="quote.pdf"', "%PDF-1.4", reply.files[0].size]);
     assert.ok(pdf.toString("latin1").includes("(Quote) Tj"));
+    // Shown in place, in the browser's viewer, which a sandbox would block.
+    const preview = await fetch(`${daemon}/liton/v1/room-files/${reply.files[0].id}/preview`, { headers: { Authorization: `Bearer ${staff}` } });
+    assert.deepEqual([preview.status, preview.headers.get("content-type"), preview.headers.get("content-disposition"), preview.headers.get("content-security-policy"), Buffer.from(await preview.arrayBuffer()).equals(pdf)], [200, "application/pdf", "inline", "frame-ancestors 'self'", true]);
     const outside = await mcp(staff, 8, "tools/call", { name: "attach_file", arguments: { name: "notes.md", content: "# Notes" } });
     assert.deepEqual([outside.result.isError, outside.result.content[0].text], [true, "attach_file attaches a file to your reply in a room's thread, so it works in a room agent's session alone"]);
     // A spreadsheet's rows run past 64 KB; the face reads the message whole.
@@ -256,6 +263,23 @@ try {
     assert.deepEqual((await searched(12, { query: "nothing like this" , room_id: "front-desk" })).content[0].text, "Nothing in #Front desk says that.");
     assert.deepEqual([(await searched(13, { query: "bolts" })).isError, (await searched(14, { query: "bolts", room_id: "nowhere" })).content[0].text], [true, "there is no room nowhere"]);
     assert.equal((await mcp(staff, 15, "tools/call", { name: "read_notes", arguments: {} })).result.isError, true);
+  });
+  await step("an agent's reply in a thread you started reaches your inbox and counts for you in its room and its thread until you open the thread", async () => {
+    const root = await mention("@Scout send me a quote for 4 bolts");
+    // The owner watches for the reply, which leaves the staff member's unseen.
+    for (const begin = Date.now(); ; await new Promise((r) => setTimeout(r, 300))) {
+      const [entries] = await polled(owner, ["rooms.v1", `thread/front-desk/${root}`]);
+      if (entries.some((e) => e.RoomEntry?.event.Posted?.author === scout)) break;
+      if (Date.now() - begin > 20000) throw new Error("no answer from Scout after 20 s");
+    }
+    const front_desk = (events) => events.at(-1).Rooms.find((room) => room.id === "front-desk");
+    const [inbox, listed] = await polled(staff, ["rooms.v1", "inbox"], ["rooms.v1", "rooms"]);
+    assert.ok(inbox.some((e) => e.RoomEntry.event.Posted.author === scout && e.RoomEntry.event.Posted.place.Reply?.root === root));
+    assert.deepEqual(front_desk(listed).unread_threads.find((unread) => unread.root === root), { root, mentions: 1 });
+    assert.ok(front_desk(listed).unread.Counted.mentions >= 1);
+    assert.equal(front_desk((await polled(owner, ["rooms.v1", "rooms"]))[0]).unread_threads?.find((unread) => unread.root === root), undefined);
+    await thread(root);
+    assert.equal(front_desk((await polled(staff, ["rooms.v1", "rooms"]))[0]).unread_threads.find((unread) => unread.root === root), undefined);
   });
 } catch (error) {
   fail(error);

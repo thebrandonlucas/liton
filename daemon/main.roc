@@ -130,6 +130,7 @@ import transformers.NeedsYou
 import transformers.Transformer
 import Auth
 import Base64
+import Documents
 import McpFace
 import Office
 import RoomAgents
@@ -3836,6 +3837,17 @@ create_tables! = |db| {
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS reactions (message_id TEXT NOT NULL, person_id TEXT NOT NULL, emoji TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (message_id, person_id, emoji));", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS room_entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, room_id TEXT NOT NULL, thread TEXT NOT NULL, event TEXT NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE INDEX IF NOT EXISTS room_entries_by_thread ON room_entries (room_id, thread, seq);", params: {} })?
+	# What each person last saw of a room's top level ('') and of each
+	# thread, by its latest message's rowid then (`kept_update!`). A box
+	# that kept none yet has its people's rooms seen as they are now, so
+	# what they read before isn't unread.
+	marks_kept : List({ name : Str })
+	marks_kept = Sqlite.query_many!({ db, query: "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'room_reads';", params: {}, limits: Sqlite.default_query_limits })?
+	unmarked = marks_kept.is_empty()
+	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS room_reads (person_id TEXT NOT NULL, room_id TEXT NOT NULL, root TEXT NOT NULL, read_through INTEGER NOT NULL, PRIMARY KEY (person_id, room_id, root));", params: {} })?
+	if unmarked {
+		Sqlite.execute!({ db, query: "INSERT INTO room_reads (person_id, room_id, root, read_through) SELECT members.person_id, members.room_id, places.root, places.last FROM members JOIN (SELECT room_id, root, max(rowid) AS last FROM messages GROUP BY room_id, root) AS places ON places.room_id = members.room_id;", params: {} })?
+	}
 	# The files messages carry, each a message's once posted, and until then
 	# (`message_id` '') its author's next message's in the thread of `root`.
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS room_files (id TEXT PRIMARY KEY, room_id TEXT NOT NULL, root TEXT NOT NULL, author TEXT NOT NULL, message_id TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL, name TEXT NOT NULL, mime_type TEXT NOT NULL, size INTEGER NOT NULL, bytes BLOB NOT NULL, created_at INTEGER NOT NULL);", params: {} })?
@@ -5471,13 +5483,42 @@ kept_room! = |db, room_id| {
 
 ## The rooms the person asking sees, as they see them: those not archived,
 ## or if `archived` those archived, that are public or that they are a
-## member of, or every one to an operator.
+## member of, or every one to an operator. A room they are a member of
+## counts what they haven't seen (`unread_by_person`): its top level's
+## messages, and the messages for them (`for_person`) anywhere in it, by
+## thread too.
 kept_rooms! : Context, Bool => Try(List(Rooms.Room), _)
 kept_rooms! = |{ db, person, access, .. }, archived| {
-	rows : List({ id : Str, name : Str, about : Str, kind : Str, private : I64, open : I64, archived : I64, joined : I64, updated : I64 })
-	rows = Sqlite.query_many!({ db, query: "SELECT id, name, about, kind, private, open, archived, EXISTS (SELECT 1 FROM members WHERE members.room_id = rooms.id AND person_id = :person) AS joined, coalesce((SELECT max(created_at) FROM messages WHERE messages.room_id = rooms.id), 0) AS updated FROM rooms WHERE archived = :archived AND (private = 0 OR :operator = 1 OR EXISTS (SELECT 1 FROM members WHERE members.room_id = rooms.id AND person_id = :person)) ORDER BY created_at, id;", params: { person, operator: if (access == Operator) 1.I64 else 0, archived: if (archived) 1.I64 else 0 }, limits: Sqlite.default_query_limits })?
-	Ok(rows.map(|row| RoomStore.room(kept_of({ id: row.id, name: row.name, about: row.about, kind: row.kind, private: row.private, open: row.open, archived: row.archived }), { joined: row.joined == 1, updated: if (row.updated == 0) Err(Missing) else Ok(Chat.timestamp(row.updated)), me: person })))
+	rows : List({ id : Str, name : Str, about : Str, kind : Str, private : I64, open : I64, archived : I64, joined : I64, updated : I64, messages : I64, mentions : I64 })
+	rows = Sqlite.query_many!({ db, query: "SELECT id, name, about, kind, private, open, archived, EXISTS (SELECT 1 FROM members WHERE members.room_id = rooms.id AND person_id = :person) AS joined, coalesce((SELECT max(created_at) FROM messages WHERE messages.room_id = rooms.id), 0) AS updated, (SELECT count(*) FROM messages AS said WHERE said.room_id = rooms.id AND said.root = '' AND ${unread_by_person}) AS messages, (SELECT count(*) FROM messages AS said WHERE said.room_id = rooms.id AND ${unread_by_person} AND ${for_person}) AS mentions FROM rooms WHERE archived = :archived AND (private = 0 OR :operator = 1 OR EXISTS (SELECT 1 FROM members WHERE members.room_id = rooms.id AND person_id = :person)) ORDER BY created_at, id;", params: { person, archived: if (archived) 1.I64 else 0, operator: if (access == Operator) 1.I64 else 0 }, limits: Sqlite.default_query_limits })?
+	threads : List({ room_id : Str, root : Str, mentions : I64 })
+	threads = Sqlite.query_many!({ db, query: "SELECT said.room_id AS room_id, said.root AS root, count(*) AS mentions FROM messages AS said WHERE said.root != '' AND said.room_id IN (SELECT room_id FROM members WHERE person_id = :person) AND ${unread_by_person} AND ${for_person} GROUP BY said.room_id, said.root ORDER BY min(said.rowid);", params: { person }, limits: Sqlite.default_query_limits })?
+	Ok(
+		rows.map(
+			|row| {
+				room = RoomStore.room(kept_of({ id: row.id, name: row.name, about: row.about, kind: row.kind, private: row.private, open: row.open, archived: row.archived }), { joined: row.joined == 1, updated: if (row.updated == 0) Err(Missing) else Ok(Chat.timestamp(row.updated)), me: person })
+				if row.joined == 1 {
+					{ ..room, unread: Counted({ messages: row.messages.to_u32_wrap(), mentions: row.mentions.to_u32_wrap() }), unread_threads: Ok(threads.keep_if(|thread| thread.room_id == row.id).map(|thread| { root: thread.root, mentions: thread.mentions.to_u32_wrap() })) }
+				} else {
+					room
+				}
+			},
+		),
+	)
 }
+
+## Whether the message `said` is unread by the person `:person`: someone
+## else's, not deleted, posted since they joined its room and after what
+## they last saw where it is, its room's top level or its thread
+## (`room_reads`).
+unread_by_person : Str
+unread_by_person = "said.author != :person AND said.deleted_at = 0 AND said.created_at >= coalesce((SELECT added_at FROM members WHERE members.room_id = said.room_id AND members.person_id = :person), 0) AND said.rowid > coalesce((SELECT read_through FROM room_reads WHERE room_reads.person_id = :person AND room_reads.room_id = said.room_id AND room_reads.root = said.root), 0)"
+
+## Whether the message `said` is for the person `:person`: it mentions
+## them, or it is an agent's reply in a thread they started or mentioned
+## that agent in, as an agent's answer to them is.
+for_person : Str
+for_person = "(EXISTS (SELECT 1 FROM mentions WHERE mentions.message_id = said.id AND mentions.person_id = :person) OR (said.root != '' AND said.author IN (SELECT person_id FROM room_agents) AND EXISTS (SELECT 1 FROM messages AS asked WHERE asked.room_id = said.room_id AND asked.author = :person AND (asked.id = said.root OR (asked.root = said.root AND EXISTS (SELECT 1 FROM mentions WHERE mentions.message_id = asked.id AND mentions.person_id = said.author))))))"
 
 ## What the person asking is of the room `room_id`: an operator of the box,
 ## a member, an admin.
@@ -5506,17 +5547,30 @@ room_files_kept! = |transaction, room_id, { author, root }, files| {
 ## Answers GET /liton/v1/room-files/<id>: a file a message of a room
 ## carries, to whoever sees the room, as its type, which never changes:
 ## an image to show, anything else to download by its name. Its own
-## scripts, as an SVG's, don't run.
+## scripts, as an SVG's, don't run. GET /liton/v1/room-files/<id>/preview
+## shows it in place (`Documents.preview`): a PDF as itself, in the
+## browser's viewer, which a sandboxed page can't open, so only pages of
+## this site may frame it; anything else as a page of HTML, sandboxed.
 room_file! : Context, Str => Try(Response, _)
-room_file! = |context, id|
+room_file! = |context, asked| {
+	(id, previewed) = if (asked.ends_with("/preview")) (asked.drop_suffix("/preview"), Bool.True) else (asked, Bool.False)
+	strict = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+	served = |type, disposition, policy, bytes| Ok(Response.from_status(200).with_headers([{ name: "Content-Type", value: type }, { name: "Content-Disposition", value: disposition }, { name: "Cache-Control", value: "private, max-age=31536000, immutable" }, { name: "X-Content-Type-Options", value: "nosniff" }, { name: "Content-Security-Policy", value: policy }]).with_body(bytes))
 	match room_file_seen!(context, id)? {
 		Err(why) => Ok(text(404, why))
+		Ok(file) if previewed =>
+			match Documents.preview(file) {
+				Itself if Documents.kind_of(file.name, file.mime_type) == Pdf => served("application/pdf", "inline", "frame-ancestors 'self'", file.bytes)
+				Itself => served(file.mime_type, "inline", strict, file.bytes)
+				Page(html) => served("text/html; charset=utf-8", "inline", strict, html.to_utf8())
+				Unpreviewable(why) => Ok(text(415, why))
+			}
 		Ok(file) => {
 			shown = file.mime_type.starts_with("image/") and !file.mime_type.starts_with("image/svg")
-			disposition = if (shown) "inline" else "attachment; filename=\"${header_file_name(file.name)}\""
-			Ok(Response.from_status(200).with_headers([{ name: "Content-Type", value: file.mime_type }, { name: "Content-Disposition", value: disposition }, { name: "Cache-Control", value: "private, max-age=31536000, immutable" }, { name: "X-Content-Type-Options", value: "nosniff" }, { name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; sandbox" }]).with_body(file.bytes))
+			served(file.mime_type, if (shown) "inline" else "attachment; filename=\"${header_file_name(file.name)}\"", strict, file.bytes)
 		}
 	}
+}
 
 ## A file's name as Content-Disposition quotes it: without quotes,
 ## backslashes or control characters, which would end the header or the
@@ -6097,7 +6151,7 @@ note_saved! = |db, { room_id, author, root, note_id, text: written }| {
 
 ## A topic of the room `room`, one the daemon keeps, unless the person
 ## asking can't see it: its members, or the entries of its top level ("")
-## or of a thread after the cursor.
+## or of a thread after the cursor, which the person then saw.
 kept_update! : Context, Protocol.Wanted, RoomStore.Kept, Protocol.Subject => Try(Protocol.Update, _)
 kept_update! = |context, wanted, room, subject| {
 	db = context.db
@@ -6121,6 +6175,9 @@ kept_update! = |context, wanted, room, subject| {
 							RoomThread({ root, .. }) => root
 							_ => ""
 						}
+					# Seen through its latest message, before its entries are
+					# read, so none posted meanwhile is seen without being shown.
+					Sqlite.execute!({ db, query: "INSERT INTO room_reads (person_id, room_id, root, read_through) SELECT :person, :room_id, :root, coalesce(max(rowid), 0) FROM messages WHERE room_id = :room_id AND root = :root ON CONFLICT (person_id, room_id, root) DO UPDATE SET read_through = max(read_through, excluded.read_through);", params: { person: context.person, room_id: room.id, root: thread } })?
 					rows : List({ seq : I64, event : Str })
 					rows = Sqlite.query_many!({ db, query: "SELECT seq, event FROM room_entries WHERE room_id = :room_id AND thread = :thread AND seq > :after ORDER BY seq;", params: { room_id: room.id, thread, after: after.to_i64_wrap() }, limits: Sqlite.default_query_limits })?
 					Ok(Protocol.room_appended(wanted, room_entries_of(rows)))
@@ -6224,8 +6281,8 @@ rooms_call! = |context, asked| {
 ## A rooms.v1 topic: the rooms, those archived, a room's members, or the entries of a
 ## room's top level or of a thread after the cursor, of the rooms the daemon
 ## keeps (`kept_update!`) and the mock's; or the inbox, the messages posted
-## after the cursor that mention the person asking, by someone else, in the
-## rooms they are a member of.
+## after the cursor for the person asking (`for_person`), by someone else,
+## in the rooms they are a member of.
 rooms_update! : Context, Protocol.Wanted, Protocol.Subject => Try(Protocol.Update, _)
 rooms_update! = |context, wanted, subject| {
 	rooms = if (context.mock.rooms) mock_rooms!(context.db)? else []
@@ -6252,7 +6309,7 @@ rooms_update! = |context, wanted, subject| {
 				Err(error) => Ok(Protocol.failed(wanted, error))
 				Ok(after) => {
 					rows : List({ seq : I64, event : Str })
-					rows = Sqlite.query_many!({ db: context.db, query: "SELECT seq, event FROM room_entries JOIN mentions ON mentions.message_id = json_extract(event, '$.Posted.id') AND mentions.person_id = :person WHERE seq > :after AND json_extract(event, '$.Posted.author') != :person AND room_id IN (SELECT room_id FROM members WHERE person_id = :person) ORDER BY seq;", params: { person: context.person, after: after.to_i64_wrap() }, limits: Sqlite.default_query_limits })?
+					rows = Sqlite.query_many!({ db: context.db, query: "SELECT seq, event FROM room_entries JOIN messages AS said ON said.id = json_extract(event, '$.Posted.id') WHERE seq > :after AND said.author != :person AND room_entries.room_id IN (SELECT room_id FROM members WHERE person_id = :person) AND ${for_person} ORDER BY seq;", params: { person: context.person, after: after.to_i64_wrap() }, limits: Sqlite.default_query_limits })?
 					Ok(Protocol.room_appended(wanted, room_entries_of(rows)))
 				}
 			}

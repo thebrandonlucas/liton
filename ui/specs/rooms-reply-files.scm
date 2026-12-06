@@ -28,6 +28,7 @@
     (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"rooms.v1\",\"topic\":\"rooms\",\"cursor\":\"r1\",\"events\":[]},{\"capability\":\"rooms.v1\",\"topic\":\"messages/general\",\"cursor\":\"2\",\"events\":[]},{\"capability\":\"rooms.v1\",\"topic\":\"members/general\",\"cursor\":\"m1\",\"events\":[]},{\"capability\":\"rooms.v1\",\"topic\":\"thread/general/general-1\",\"cursor\":\"6\",\"events\":[{\"RoomEntry\":{\"sequence\":6,\"event\":{\"Posted\":{\"id\":\"general-6\",\"room_id\":\"general\",\"author\":\"you\",\"text\":\"Here it is\",\"time\":\"2026-01-01T09:06:00.000Z\",\"place\":{\"Reply\":{\"root\":\"general-1\",\"parent\":\"general-1\"}},\"mentions\":[],\"reactions\":[],\"edited\":false,\"deleted\":false,\"files\":[{\"id\":\"f1\",\"name\":\"prices.xlsx\",\"mime_type\":\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\",\"size\":4}]}}}}]}]}")
     (run-effect 7)
     (expect-absent (test-id "room-sent-status"))
-    (expect-attr (role link :name "Open prices.xlsx") "href" "/liton/v1/room-files/f1")
+    (expect-visible (role button :name "Show prices.xlsx"))
+    (expect-attr (role link :name "Download prices.xlsx") "href" "/liton/v1/room-files/f1")
   )
 )
