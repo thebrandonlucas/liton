@@ -100,6 +100,12 @@ Rooms := [].{
 	## that wrote it, and when it was held.
 	Held : { id : Str, room_id : Str, root : Str, asked : Str, agent : Str, session_id : Str, text : Str, time : Str }
 
+	## A note of a room (the topic `notes/<room_id>`): a decision, a
+	## parameter or a standing instruction its members and agents keep, by
+	## the member who last wrote it and when, and the root of the thread it
+	## was saved in, "" for none.
+	Note : { id : Str, text : Str, by : Str, time : Str, root : Str }
+
 	## A thread starts with the first `Send` replying in it, whose `files`, if
 	## any, the message carries, as the chat composer attaches them. `Send` answers
 	## `Sent` with the message's id, and the others `Accepted`, once the
@@ -108,6 +114,8 @@ Rooms := [].{
 	## asks the agent whose message `message_id` says why it couldn't answer
 	## (`Failed`) to answer its thread's last message again, and `Stop`
 	## stops the turn the agent `member` works on in the thread of `root`.
+	## `SaveNote` keeps a note of the room, a new one when `note_id` is "",
+	## or rewrites it, and deletes it when `text` is "".
 	Request : [
 		ListRooms,
 		Send({ room_id : Str, text : Str, place : Place, mentions : List(Str), files : Try(List(Chat.Attachment), [Missing]) }),
@@ -119,6 +127,7 @@ Rooms := [].{
 		Drop({ held_id : Str }),
 		Retry({ room_id : Str, message_id : Str }),
 		Stop({ room_id : Str, root : Str, member : Str }),
+		SaveNote({ room_id : Str, note_id : Str, text : Str }),
 	]
 
 	## What a request answers: the rooms, the id of a message sent, or whether
@@ -275,8 +284,9 @@ expect {
 }
 
 ## The golden fixture tests/rooms.json holds: the wire changes only on purpose.
-golden : { rooms : List(Rooms.Room), members : List(Rooms.Member), entries : List(Rooms.Entry), held : List(Rooms.Held), requests : List(Rooms.Request), responses : List(Rooms.Response) }
+golden : { rooms : List(Rooms.Room), members : List(Rooms.Member), entries : List(Rooms.Entry), held : List(Rooms.Held), notes : List(Rooms.Note), requests : List(Rooms.Request), responses : List(Rooms.Response) }
 golden = {
+	notes: [{ id: "n1", text: "Quotes are in euros.", by: "scout", time: "2026-01-01T09:00:06.000Z", root: "m1" }],
 	held: [{ id: "h1", room_id: "general", root: "m1", asked: "@Scout can you look at the build?", agent: "scout", session_id: "s1", text: "Found it: Auth.roc:41", time: "2026-01-01T09:00:05.000Z" }],
 	rooms: [
 		{ ..Rooms.room({ id: "general", provider: "mock", name: "general", kind: Channel }), topic: Ok("The team"), unread: Counted({ messages: 3, mentions: 1 }), updated: Ok("2026-01-01T09:00:00.000Z"), links: ["https://example.com/liton.git"], me: Ok("you") },
@@ -311,6 +321,7 @@ golden = {
 		Drop({ held_id: "h1" }),
 		Retry({ room_id: "general", message_id: "m2" }),
 		Stop({ room_id: "general", root: "m1", member: "scout" }),
+		SaveNote({ room_id: "general", note_id: "", text: "Quotes are in euros." }),
 	],
 	responses: [Rooms([]), Sent({ message_id: "m9" }), Accepted, Rejected("no room lounge")],
 }
@@ -318,7 +329,7 @@ golden = {
 expect Json.to_str(golden) == golden_json.trim()
 
 expect {
-	decoded : Try({ rooms : List(Rooms.Room), members : List(Rooms.Member), entries : List(Rooms.Entry), held : List(Rooms.Held), requests : List(Rooms.Request), responses : List(Rooms.Response) }, _)
+	decoded : Try({ rooms : List(Rooms.Room), members : List(Rooms.Member), entries : List(Rooms.Entry), held : List(Rooms.Held), notes : List(Rooms.Note), requests : List(Rooms.Request), responses : List(Rooms.Response) }, _)
 	decoded = Json.parse(golden_json)
 	decoded == Ok(golden)
 }

@@ -265,6 +265,36 @@ Mock := [].{
 			},
 		)
 
+	## The tool on its room's notes the mock's agent calls for a prompt,
+	## with its arguments: one whose last line asks it to remember something
+	## saves that as a note (`save_note`), and one asking for what was
+	## already set reads the notes (`read_notes`).
+	noting : Str -> Try({ tool : Str, input : Str }, [NoNotes])
+	noting = |prompt| {
+		said = prompt.trim().split_on("\n").last() ?? ""
+		match said.split_first("remember:") {
+			Ok({ after, .. }) => Ok({ tool: "save_note", input: Json.to_str({ text: after.trim() }) })
+			Err(_) if said.with_ascii_lowercased().contains("already set") => Ok({ tool: "read_notes", input: "{}" })
+			Err(_) => Err(NoNotes)
+		}
+	}
+
+	## What follows a first prompt the agent answered by keeping or reading
+	## its room's notes with `used`: the call and its result, then its
+	## answer, the notes read, from where.
+	on_noted : Str, List(Used) -> List(Scheduled)
+	on_noted = |prompt, used|
+		Mock.on_used(
+			prompt,
+			used,
+			match used.last() {
+				Ok(last) if last.failed => "I couldn't keep to the notes: ${last.output}"
+				Ok(last) if last.tool == "save_note" => "Noted."
+				Ok(last) => "From the room's notes, saved in its other threads:\n${last.output}"
+				Err(_) => "I couldn't keep to the notes: I have no tools for them."
+			},
+		)
+
 	## What follows a first prompt the agent answered with `used` tools: each
 	## call and its result, then its answer, the key of a ticket it made or
 	## why it couldn't.
@@ -851,4 +881,19 @@ expect {
 		and asked.map_ok(|args| args.contains("\"project\":\"tickets/p1\"") and args.contains("\"title\":\"@Scout file that as a ticket\"")) == Ok(Bool.True)
 		and Mock.ticket_asked(prompt, "nope") == Err(NoProject)
 		and replies(Mock.on_tools(prompt, used)) == ["Filed it as FD-1."] and replies(Mock.on_tools(prompt, refused)) == ["I couldn't file it: not yours"]
+}
+
+expect {
+	replies = |scheduled| scheduled.keep_oks(
+		|item| match item.event {
+			AgentMessage({ text }) => Ok(text)
+			_ => Err(NotSaid)
+		},
+	)
+	read = { tool: "read_notes", input: "{}", output: "- Bolts are 0.25 each. (Scout, 2026-12-06)", failed: Bool.False }
+	Mock.noting("The thread so far:\nDana: @Scout remember: bolts are 0.25 each") == Ok({ tool: "save_note", input: "{\"text\":\"bolts are 0.25 each\"}" })
+		and Mock.noting("Dana: @Scout list them with what we have already set") == Ok({ tool: "read_notes", input: "{}" })
+		and Mock.noting("remember: this\nDana: thanks") == Err(NoNotes)
+		and replies(Mock.on_noted("p", [read])) == ["From the room's notes, saved in its other threads:\n- Bolts are 0.25 each. (Scout, 2026-12-06)"]
+		and replies(Mock.on_noted("p", [{ ..read, tool: "save_note", output: "Saved" }])) == ["Noted."]
 }

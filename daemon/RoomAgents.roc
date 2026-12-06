@@ -13,27 +13,70 @@ RoomAgents := [].{
 	## `read_file`).
 	Said : { name : Str, text : Str, files : List({ id : Str, name : Str }) }
 
+	## A note of the room (rooms.v1's `SaveNote`, `McpFace`'s `save_note`):
+	## what it says, by the name of whom last wrote it, on which day, and the
+	## first message of the thread it was saved in, "" for none.
+	Noted : { text : Str, by : Str, day : Str, asked : Str }
+
+	## Another thread of the room the agent answered in: its first message
+	## and the agent's last answer there.
+	Earlier : { asked : Str, answered : Str }
+
 	## What the agent `name` is told of a thread in the room `room`: at first
-	## (`first`), its instructions, where it is and what it may do, then what
-	## was said there it hasn't been told, each by whom. Its first line, the
-	## session's title where a provider takes it from the prompt, names the
-	## agent and the room. `tools` are the titles of the tools its session
-	## has (`McpFace`), which it is told of, and `web` whether it may search
-	## and fetch the web (`web_tools`).
-	prompt : { name : Str, room : Str, instructions : Str, said : List(Said), first : Bool, tools : List(Str), web : Bool } -> Str
-	prompt = |{ name, room, instructions, said, first, tools, web }| {
+	## (`first`), its instructions, where it is and what it may do, the
+	## room's notes and its other threads it answered in lately (`earlier`,
+	## the latest first), then what was said there it hasn't been told, each
+	## by whom. Its first line, the session's title where a provider takes it
+	## from the prompt, names the agent and the room. `tools` are the titles
+	## of the tools its session has (`McpFace`), which it is told of, `web`
+	## whether it may search and fetch the web (`web_tools`), and
+	## `keeps_notes` whether it may save notes, which it is asked to.
+	prompt : { name : Str, room : Str, instructions : Str, said : List(Said), first : Bool, tools : List(Str), web : Bool, keeps_notes : Bool, notes : List(Noted), earlier : List(Earlier) } -> Str
+	prompt = |{ name, room, instructions, said, first, tools, web, keeps_notes, notes, earlier }| {
 		attached = |message| message.files.map(|file| "\n[${message.name} attached ${file.name}, file_id ${file.id}]")
 		lines = Str.join_with(said.map(|message| Str.join_with(["${message.name}: ${message.text}"].concat(attached(message)), "")), "\n")
 		if first {
 			header = "${name} in #${room}"
 			rules =
-				\\You are an agent in a room where people talk. They mention you when they want your answer. What you reply is posted in their thread as you wrote it, so write only the reply, in Markdown. Read the project you work in as you need, but run no commands and change no files.
+				\\You are an agent in a room where people talk. They mention you when they want your answer, and in a thread you are part of each reply that mentions no one else is for you too. What you reply is posted in their thread as you wrote it, so write only the reply, in Markdown. Read the project you work in as you need, but run no commands and change no files.
 			searches = if (web) "You may search the web and fetch web pages when that helps you answer." else ""
 			can = if (tools.is_empty()) "" else "Your liton tools act as you, as far as your role allows: ${Str.join_with(tools, ", ").with_ascii_lowercased()}. Use them when someone asks you to, such as to file something as a ticket, and say what you did."
-			Str.join_with([header, instructions.trim(), rules, searches, can, "The thread so far:\n${lines}"].drop_if(|part| part == ""), "\n\n")
+			keeping =
+				if keeps_notes {
+					\\Each thread of this room is a conversation of its own, so save each decision, parameter and standing instruction agreed here as a note of the room with save_note as soon as it is made, and rewrite a note when it changes: you are given the notes in every thread of the room. read_notes lists them and search_messages searches what was said in the room. When you rely on a note, say where it came from.
+				} else {
+					""
+				}
+			kept = if (notes.is_empty()) "" else "The notes kept in #${room}:\n${RoomAgents.noted(notes)}"
+			answered = if (earlier.is_empty()) "" else "Your latest other threads in #${room}, the latest first:\n${Str.join_with(earlier.map(|thread| "- Asked: ${RoomAgents.cut(thread.asked, 300)}\n  You answered: ${RoomAgents.cut(thread.answered, 300)}"), "\n")}"
+			Str.join_with([header, instructions.trim(), rules, searches, can, keeping, kept, answered, "The thread so far:\n${lines}"].drop_if(|part| part == ""), "\n\n")
 		} else {
 			"More in the thread:\n${lines}"
 		}
+	}
+
+	## A room's notes, one a line, each by whom, when and in which thread.
+	noted : List(Noted) -> Str
+	noted = |notes|
+		Str.join_with(notes.map(|note| "- ${note.text.trim()} (${note.by}, ${note.day}${if (note.asked == "") "" else ", in the thread \"${RoomAgents.cut(note.asked, 80)}\""})"), "\n")
+
+	## `text` on one line, cut to about `limit` bytes.
+	cut : Str, U64 -> Str
+	cut = |text, limit| {
+		line = text.trim().replace_each("\r", " ").replace_each("\n", " ")
+		if (line.to_utf8().len() <= limit) line else "${Str.from_utf8_lossy(line.to_utf8().take_first(limit)).trim()}…"
+	}
+
+	## Which agents among the members a message of a room asks to answer:
+	## those it `mentioned`, but its author; else, for a reply in a thread
+	## (`replying`) by someone not a room agent, the thread's agent that
+	## answered last of those in it (`in_thread`, the latest first). A
+	## top-level message asks only those it mentions, and a reply
+	## mentioning others leaves the thread's agents out.
+	addressed : { mentioned : List(Str), author : Str, replying : Bool, by_agent : Bool, in_thread : List(Str) } -> List(Str)
+	addressed = |{ mentioned, author, replying, by_agent, in_thread }| {
+		asked = mentioned.drop_if(|id| id == author)
+		if (!asked.is_empty() or !replying or by_agent) asked else in_thread.drop_if(|id| id == author).take_first(1)
 	}
 
 	## Where a turn the session works on is, from its timeline after the
@@ -232,12 +275,36 @@ shortened = |text| {
 
 expect {
 	said = [{ name: "Dana", text: "@Scout where is the invoice?", files: [] }]
-	first = RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "You answer the front desk. ", said, first: Bool.True, tools: [], web: Bool.False })
+	first = RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "You answer the front desk. ", said, first: Bool.True, tools: [], web: Bool.False, keeps_notes: Bool.False, notes: [], earlier: [] })
 	first.starts_with("Scout in #Front desk\n\nYou answer the front desk.\n\nYou are an agent") and first.ends_with("The thread so far:\nDana: @Scout where is the invoice?")
-		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said, first: Bool.False, tools: [], web: Bool.False }) == "More in the thread:\nDana: @Scout where is the invoice?"
-		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said, first: Bool.True, tools: ["List tickets", "Create tickets"], web: Bool.True }).contains("change no files.\n\nYou may search the web and fetch web pages when that helps you answer.\n\nYour liton tools act as you, as far as your role allows: list tickets, create tickets. Use them")
+		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said, first: Bool.False, tools: [], web: Bool.False, keeps_notes: Bool.False, notes: [], earlier: [] }) == "More in the thread:\nDana: @Scout where is the invoice?"
+		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said, first: Bool.True, tools: ["List tickets", "Create tickets"], web: Bool.True, keeps_notes: Bool.False, notes: [], earlier: [] }).contains("change no files.\n\nYou may search the web and fetch web pages when that helps you answer.\n\nYour liton tools act as you, as far as your role allows: list tickets, create tickets. Use them")
 		and !first.contains("search the web")
-		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said: [{ name: "Dana", text: "@Scout update the prices", files: [{ id: "f1", name: "prices.xlsx" }] }], first: Bool.False, tools: [], web: Bool.False }) == "More in the thread:\nDana: @Scout update the prices\n[Dana attached prices.xlsx, file_id f1]"
+		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said: [{ name: "Dana", text: "@Scout update the prices", files: [{ id: "f1", name: "prices.xlsx" }] }], first: Bool.False, tools: [], web: Bool.False, keeps_notes: Bool.False, notes: [], earlier: [] }) == "More in the thread:\nDana: @Scout update the prices\n[Dana attached prices.xlsx, file_id f1]"
+}
+
+# A new thread's first prompt asks the agent to keep notes, and gives it the
+# room's notes and the other threads it answered in.
+expect {
+	said = [{ name: "Dana", text: "@Scout list them with the parameters we have already set", files: [] }]
+	notes = [{ text: "Bolts are 0.25 each.", by: "Scout", day: "2026-12-06", asked: "@Scout remember:\nbolts are 0.25 each" }, { text: "Quote in euros", by: "Dana", day: "2026-12-05", asked: "" }]
+	first = RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said, first: Bool.True, tools: ["Save room notes"], web: Bool.False, keeps_notes: Bool.True, notes, earlier: [{ asked: "@Scout remember: bolts are 0.25 each", answered: "Noted." }] })
+	first.contains("change no files.\n\nYour liton tools act as you")
+		and first.contains("say what you did.\n\nEach thread of this room is a conversation of its own, so save each decision, parameter and standing instruction agreed here as a note of the room with save_note")
+		and first.contains("say where it came from.\n\nThe notes kept in #Front desk:\n- Bolts are 0.25 each. (Scout, 2026-12-06, in the thread \"@Scout remember: bolts are 0.25 each\")\n- Quote in euros (Dana, 2026-12-05)\n\nYour latest other threads in #Front desk, the latest first:\n- Asked: @Scout remember: bolts are 0.25 each\n  You answered: Noted.\n\nThe thread so far:\nDana: @Scout list them")
+		and !RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said, first: Bool.True, tools: [], web: Bool.False, keeps_notes: Bool.False, notes: [], earlier: [] }).contains("note")
+		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said, first: Bool.False, tools: [], web: Bool.False, keeps_notes: Bool.True, notes, earlier: [] }) == "More in the thread:\nDana: @Scout list them with the parameters we have already set"
+		and RoomAgents.cut("abcdef", 3) == "abc…"
+}
+
+# Who a message asks: those it mentions, else in a thread the agent that
+# answered there last; never its author, and at the top level or from a room
+# agent only by mention.
+expect {
+	asked = |mentioned, replying, by_agent| RoomAgents.addressed({ mentioned, author: "dana", replying, by_agent, in_thread: ["drg", "scout"] })
+	(asked([], Bool.True, Bool.False), asked(["bo"], Bool.True, Bool.False), asked(["bo", "drg"], Bool.True, Bool.False), asked(["dana"], Bool.True, Bool.False), asked([], Bool.False, Bool.False), asked(["scout"], Bool.False, Bool.False), asked([], Bool.True, Bool.True))
+		== (["drg"], ["bo"], ["bo", "drg"], ["drg"], [], ["scout"], [])
+		and RoomAgents.addressed({ mentioned: [], author: "drg", replying: Bool.True, by_agent: Bool.False, in_thread: ["drg", "scout"] }) == ["scout"]
 }
 
 expect {

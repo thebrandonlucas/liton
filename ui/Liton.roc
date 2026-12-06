@@ -5302,35 +5302,73 @@ Liton := [].{
 
 	## A Members pane: the people and agents in the room it follows, each
 	## with an avatar, an agent's marked, how present, their role and whose
-	## agent each is.
+	## agent each is; then the room's notes (`room_notes`).
 	members_view : State(PaneCtx, Model.State), Signal(PaneCtx, Str) -> Elem(PaneCtx)
 	members_view = |model, id| {
 		room_id = id.map2(model.signal(), |pane_id, state| Model.room_pane(state, pane_id).room_id)
 		Engine.when(
 			room_id.map(Str.is_empty),
 			|| Html.p("Pick a room in Rooms to see who is in it.", "missing"),
-			||
+			|| Html.div("room-members-pane", [Liton.member_list(model, room_id), Liton.room_notes(model, id, room_id)]),
+		)
+	}
+
+	## The notes a room's members and agents keep of what was decided there,
+	## which its agents are given in each thread: each by whom, with × to
+	## delete it, and a field to add one, each change shown at once.
+	room_notes : State(PaneCtx, Model.State), Signal(PaneCtx, Str), Signal(PaneCtx, Str) -> Elem(PaneCtx)
+	room_notes = |model, id, room_id| {
+		key = id.map(|pane_id| "${pane_id}/note")
+		Html.section(
+			"Notes",
+			"room-notes",
+			[
+				Html.h3("Notes", "room-notes-title"),
 				Html.ul(
-					[Engine.class("member-list"), Engine.attr("data-part", "list")],
+					[Engine.class("note-list"), Engine.attr("data-part", "notes")],
 					[
 						Engine.each(
-							room_id.map2(model.signal(), |shown, state| Model.room_people(state, shown)),
-							|person| person.id,
+							room_id.map2(model.signal(), |shown, state| Model.room_notes_shown(state, shown)),
+							|note| note.id,
 							|row|
 								Html.li(
-									[Engine.class_s(row.field(|person| if (person.agent) "member agent" else "member")), Engine.attr("data-part", "member")],
+									[Engine.class_s(row.field(|note| if (note.pending) "note pending" else "note")), Engine.attr("data-part", "note")],
 									[
-										Liton.avatar(row.field(|person| { initial: person.initial, agent: person.agent })),
-										Html.span_s(row.field(|person| person.name), [Engine.class("member-name")]),
-										Html.span_s(row.field(|person| person.detail), [Engine.class("member-detail")]),
-										Html.span_s(row.field(|person| person.presence), [Engine.class_s(row.field(|person| "presence ${person.presence}"))]),
+										Html.span_s(row.field(|note| note.text), [Engine.class("note-text")]),
+										Html.span_s(row.field(|note| note.by), [Engine.class("note-by")]),
+										Liton.icon_button(row.field(|note| "Delete the note ${note.text}"), "icon dismiss", model.lift_row().update_by(row.field(|note| note.id).map2(room_id.lift_row(), |note_id, shown| { note_id, room_id: shown }), |state, { note_id, room_id: shown }| if (note_id.starts_with("saving-")) state else Model.ask_rooms(state, SaveNote({ room_id: shown, note_id, text: "" })))),
 									],
 								),
 						),
 					],
 				),
+				Html.div("compose-fields", [Html.text_input(Engine.const("New note"), "text", key.map2(model.signal(), |draft_key, state| Model.draft(state, draft_key)), [Engine.attr("placeholder", "A decision, such as: quotes are in euros")], model.set_value_by(key, Model.set_draft)), Html.button("Add note", [], model.update_by(id, Model.add_room_note))]),
+			],
 		)
 	}
+
+	## The people and agents of the room `room_id`, people first.
+	member_list : State(PaneCtx, Model.State), Signal(PaneCtx, Str) -> Elem(PaneCtx)
+	member_list = |model, room_id|
+		Html.ul(
+			[Engine.class("member-list"), Engine.attr("data-part", "list")],
+			[
+				Engine.each(
+					room_id.map2(model.signal(), |shown, state| Model.room_people(state, shown)),
+					|person| person.id,
+					|row|
+						Html.li(
+							[Engine.class_s(row.field(|person| if (person.agent) "member agent" else "member")), Engine.attr("data-part", "member")],
+							[
+								Liton.avatar(row.field(|person| { initial: person.initial, agent: person.agent })),
+								Html.span_s(row.field(|person| person.name), [Engine.class("member-name")]),
+								Html.span_s(row.field(|person| person.detail), [Engine.class("member-detail")]),
+								Html.span_s(row.field(|person| person.presence), [Engine.class_s(row.field(|person| "presence ${person.presence}"))]),
+							],
+						),
+				),
+			],
+		)
 
 	## A person's round avatar, their initial, or an agent's square one
 	## with a robot's badge, which a screen reader names.

@@ -5,7 +5,7 @@
 // removes it; a mention of it gets its session's answer in the thread, its
 // steps shown there meanwhile; a turn that fails says why and is retried,
 // one the agent service couldn't take is told again by itself, and Stop
-// ends one.
+// ends one. A reply in its thread that mentions no one else asks it too.
 import { execFile, spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -176,6 +176,24 @@ try {
     await mention("@Scout count them again", { Reply: { root: asked, parent: asked } });
     const replies = await answered(asked, 2);
     assert.deepEqual(replies.filter((reply) => reply.author === scout).map((reply) => reply.text), ["Stopped by Dana.", "Okay, I left src/Main.roc alone."]);
+  });
+  await step("in its thread the agent answers a reply that mentions no one, not one that mentions only someone else, and one that mentions it too; at the top level only a mention asks it", async () => {
+    const [listed] = await polled(owner, ["people.v1", "people"]);
+    const operator = listed.at(-1).People.people.find((person) => person.role === "operator").id;
+    const reply = (text, mentions) => call(staff, "rooms.v1", { Send: { room_id: "front-desk", text, place: { Reply: { root, parent: root } }, mentions } });
+    const answers = async () => (await thread(staff, root)).filter((event) => event?.Posted?.author === scout).length;
+    const before = await answers();
+    await reply("and the one from Tuesday?", []);
+    await answered(root, before + 1);
+    await reply("@Owner can you check?", [operator]);
+    await call(staff, "rooms.v1", { Send: { room_id: "front-desk", text: "Nor this", place: "TopLevel", mentions: [] } });
+    await watched(root, 6000);
+    assert.equal(await answers(), before + 1);
+    await reply("@Owner @Scout both of you, please", [operator, scout]);
+    await answered(root, before + 2);
+    const [messages] = await polled(staff, ["rooms.v1", "messages/front-desk"]);
+    const nor = messages.map((e) => e.RoomEntry?.event.Posted).find((posted) => posted?.text === "Nor this");
+    assert.deepEqual((await thread(staff, nor.id)).filter((event) => event?.Typing || event?.Posted), []);
   });
   await step("a paused agent answers no mention, and answers again once resumed", async () => {
     assert.deepEqual(await people(owner, { Pause: { person: scout, paused: true } }), { Ok: "Accepted" });
