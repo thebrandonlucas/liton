@@ -5276,7 +5276,7 @@ Liton := [].{
 					|| Html.p("This message was deleted.", "room-deleted"),
 					|| Liton.markdown(model, row.key().map2(id.lift_row(), |message_id, pane_id| "${pane_id}/${message_id}"), row.field(|line| line.text).map2(id.lift_row().map2(model.signal(), Model.mention_classes), |text, names| Markdown.mentions(Markdown.blocks(text), names))),
 				),
-				Liton.files_shown(row.field(|line| if (line.deleted) [] else line.files)),
+				Liton.room_files(model, row.field(|line| if (line.deleted) [] else line.files)),
 				# An agent's message saying why it couldn't answer asks it again.
 				Engine.when(
 					row.field(|line| line.retry != ""),
@@ -5740,6 +5740,89 @@ Liton := [].{
 				),
 			|| Engine.text(""),
 		)
+
+	## The files a room's message carries, a file in several formats as one
+	## item (`Model.file_groups`), "📄 leads — xlsx · pdf · docx": an image
+	## as its thumbnail, which opens it; a file the daemon previews as a
+	## button that shows it in place under the message, or hides it, with
+	## ↓ to download it; and any other by its name, which downloads it. One
+	## on its way shows its name alone.
+	room_files : State(ctx, Model.State), Signal(ctx, List({ key : Str, name : Str, href : Str, image : Bool })) -> Elem(ctx)
+	room_files = |model, files| {
+		chips = files.map(
+			|shown|
+				Model.file_groups(shown).join_map(
+					|group| {
+						several = group.formats.len() > 1
+						group.formats.map_with_index(|format, index| { key: format.key, name: format.name, href: format.href, preview: format.preview, image: format.image, label: if (several) format.extension else "📄 ${format.name}", lead: if (!several) "" else if (index == 0) "📄 ${group.name} —" else "·" })
+					},
+				),
+		)
+		previewed = chips.map2(model.signal(), |listed, state| listed.find_first(|chip| chip.key == state.room_file_shown and chip.preview != "").map_ok(|chip| { name: chip.name, preview: chip.preview }) ?? { name: "", preview: "" })
+		Engine.when(
+			chips.map(|listed| !listed.is_empty()),
+			||
+				Html.div(
+					"room-files",
+					[
+						Html.div(
+							"sent-files",
+							[
+								Engine.each(
+									chips,
+									|chip| chip.key,
+									|row| {
+										name = row.field(|chip| chip.name)
+										href = row.field(|chip| chip.href)
+										Engine.element(
+											"span",
+											[Engine.class("room-file"), Engine.attr("data-part", "file")],
+											[
+												Html.span_s(row.field(|chip| chip.lead), [Engine.class("room-file-lead")]),
+												Engine.when(
+													row.field(|chip| chip.href.is_empty()),
+													|| Html.span_s(row.field(|chip| chip.label), [Engine.class("sent-file sent-file-name")]),
+													||
+														Engine.when(
+															row.field(|chip| chip.preview.is_empty()),
+															||
+																Engine.element(
+																	"a",
+																	[Engine.attr_s("href", href), Engine.attr("target", "_blank"), Engine.attr("rel", "noopener"), Engine.class_s(row.field(|chip| if (chip.image) "sent-file image" else "sent-file")), Engine.attr_s("title", name), Html.aria_label_s(name.map(|shown| "Open ${shown}"))],
+																	[
+																		Engine.when(
+																			row.field(|chip| chip.image),
+																			|| Engine.element("img", [Engine.attr_s("src", href), Engine.attr_s("alt", name), Engine.attr("loading", "lazy"), Engine.class("sent-thumb"), Engine.test_id("sent-thumb")], []),
+																			|| Html.span_s(row.field(|chip| chip.label), [Engine.class("sent-file-name")]),
+																		),
+																	],
+																),
+															||
+																Html.div(
+																	"sent-file",
+																	[
+																		Html.button_s(row.field(|chip| chip.label), [Engine.class("sent-file-name file-show"), Html.flag("aria-pressed", row.key().map2(model.lift_row().signal(), |key, state| state.room_file_shown == key)), Html.aria_label_s(name.map(|shown| "Show ${shown}"))], model.lift_row().update_by(row.key(), Model.toggle_room_file)),
+																		Engine.element("a", [Engine.attr_s("href", href), Engine.attr("target", "_blank"), Engine.attr("rel", "noopener"), Engine.class("file-download"), Engine.attr_s("title", name.map(|shown| "Download ${shown}")), Html.aria_label_s(name.map(|shown| "Download ${shown}"))], [Engine.text("↓")]),
+																	],
+																),
+														),
+												),
+											],
+										)
+									},
+								),
+							],
+						),
+						Engine.when(
+							previewed.map(|shown| !shown.preview.is_empty()),
+							|| Engine.element("iframe", [Engine.attr_s("src", previewed.map(|shown| shown.preview)), Engine.attr_s("title", previewed.map(|shown| "Preview of ${shown.name}")), Engine.class("file-preview"), Engine.test_id("file-preview")], []),
+							|| Engine.text(""),
+						),
+					],
+				),
+			|| Engine.text(""),
+		)
+	}
 
 	## A chat composer's attachments, each an image's thumbnail or a text
 	## file's name, with × to take it off.

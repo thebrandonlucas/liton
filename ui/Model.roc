@@ -374,6 +374,10 @@ Model := [].{
 		copied : Str,
 		clipboard : { serial : U64, key : Str, text : Str },
 
+		## The file of a room's message shown in place under it, by its id,
+		## "" for none.
+		room_file_shown : Str,
+
 		## How many times each chat pane jumped to its latest entry.
 		jumps : List({ pane : Str, count : U64 }),
 
@@ -656,6 +660,7 @@ Model := [].{
 				now: 0,
 				copied: "",
 				clipboard: { serial: 0, key: "", text: "" },
+				room_file_shown: "",
 				jumps: [],
 				windows: [],
 				opened_folds: [],
@@ -6054,6 +6059,46 @@ Model := [].{
 		reacting.fold(posted.reactions, Rooms.reacted).map(|reaction| { emoji: reaction.emoji, count: reaction.by.len(), mine: reaction.by.contains(me), pending: reacting.any(|asked| asked.emoji == reaction.emoji) })
 	}
 
+	## A message's files with one name but for its extension, as an agent
+	## attaches one result as .xlsx, .pdf and .docx: one item named without
+	## the extension, each file a format by its extension; a file alone
+	## keeps its whole name. `preview` is where a format shows in place
+	## (`Model.previewed`), "" for nowhere.
+	FileGroup : { key : Str, name : Str, formats : List({ key : Str, extension : Str, name : Str, href : Str, preview : Str, image : Bool }) }
+
+	## The files of a message as items (`FileGroup`), in their order.
+	file_groups : List({ key : Str, name : Str, href : Str, image : Bool }) -> List(FileGroup)
+	file_groups = |files| {
+		split = |name|
+			match name.split_last(".") {
+				Ok({ before, after }) if before != "" => (before, after)
+				_ => (name, "")
+			}
+		folded = files.fold(
+			[],
+			|groups, file| {
+				(base, extension) = split(file.name)
+				format = { key: file.key, extension, name: file.name, href: file.href, preview: if (file.href != "" and Model.previewed(file.name)) "${file.href}/preview" else "", image: file.image }
+				joins = |group| extension != "" and group.base == base and !group.formats.any(|known| known.extension == extension)
+				if (groups.any(joins)) groups.map(|group| if (joins(group)) { ..group, formats: group.formats.append(format) } else group) else groups.append({ key: file.key, base, formats: [format] })
+			},
+		)
+		folded.map(|group| { key: group.key, name: if (group.formats.len() > 1) group.base else group.formats.first().map_ok(|format| format.name) ?? group.base, formats: group.formats })
+	}
+
+	## Whether a file shows in place, by its name's extension: a PDF, a
+	## spreadsheet, a Word document, a presentation or text, as the daemon
+	## previews them.
+	previewed : Str -> Bool
+	previewed = |name| {
+		extension = name.split_last(".").map_ok(|parts| parts.after.with_ascii_lowercased()) ?? ""
+		["pdf", "xlsx", "xlsm", "docx", "pptx", "csv", "txt", "md", "json"].contains(extension)
+	}
+
+	## Shows a room's file in place under its message, or hides it if shown.
+	toggle_room_file : State, Str -> State
+	toggle_room_file = |state, file_id| { ..state, room_file_shown: if (state.room_file_shown == file_id) "" else file_id }
+
 	## Copies a link to a message of the room a Room or Thread pane shows,
 	## as its context and id name it: `room:<room>/<message>`.
 	copy_link : State, { pane_id : Str, message_id : Str } -> State
@@ -6844,3 +6889,11 @@ expect {
 
 expect [0, 950, 1_000, 41_234, 200_000, 999_960, 1_250_000].map(Model.tokens_text) == ["0", "950", "1k", "41.2k", "200k", "1M", "1.3M"]
 expect [0.42, 0.004, 0, 12.5].map(Model.dollars_text) == ["$0.42", "<$0.01", "$0.00", "$12.50"]
+
+# One result in three formats is one item; a file alone, or of a format
+# another of its name has, keeps its own.
+expect {
+	file = |key, name| { key, name, href: "/liton/v1/room-files/${key}", image: Bool.False }
+	groups = Model.file_groups([file("f1", "leads.xlsx"), file("f2", "leads.pdf"), file("f3", "notes.txt"), file("f4", "leads.docx"), file("f5", "leads.pdf"), file("f6", "logo.zip")])
+	groups.map(|group| (group.name, group.formats.map(|format| (format.extension, format.preview)))) == [("leads", [("xlsx", "/liton/v1/room-files/f1/preview"), ("pdf", "/liton/v1/room-files/f2/preview"), ("docx", "/liton/v1/room-files/f4/preview")]), ("notes.txt", [("txt", "/liton/v1/room-files/f3/preview")]), ("leads.pdf", [("pdf", "/liton/v1/room-files/f5/preview")]), ("logo.zip", [("zip", "")])]
+}
