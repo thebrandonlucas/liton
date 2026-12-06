@@ -5487,12 +5487,22 @@ room_agents_in! : Sqlite.Db, Str, List(Str) => Try(List(RoomAgent), _)
 room_agents_in! = |db, room_id, people|
 	Sqlite.query_many!({ db, query: "SELECT room_agents.person_id AS person_id, persons.name AS name, persons.role AS role, workspace, room_agents.agent AS agent, model, instructions, approver FROM room_agents JOIN persons ON persons.id = room_agents.person_id JOIN members ON members.person_id = room_agents.person_id AND members.room_id = :room_id WHERE persons.role != '' AND paused = 0 AND room_agents.person_id IN (SELECT value FROM json_each(:people));", params: { room_id, people: Json.to_str(people) }, limits: Sqlite.default_query_limits })
 
-## Tells each agent among `mentioned` what was said in the thread of `root`
-## of the room `room` since it was last told (`agent_told!`). An agent that
-## can't be told is logged; the message was posted all the same.
-mentions_routed! : Context, RoomStore.Kept, Str, List(Str) => Try({}, _)
-mentions_routed! = |context, room, root, mentioned| {
-	for agent in room_agents_in!(context.db, room.id, mentioned.drop_if(|id| id == context.person))? {
+## Tells each agent a message of the person asking in the thread of `root`
+## of the room `room` asks (`RoomAgents.addressed`) what was said there
+## since it was last told (`agent_told!`): those among `mentioned`, or,
+## for a reply (`replying`) that mentions no one, the agent of the thread
+## that answered there last, else asked there last. An agent that can't be
+## told is logged; the message was posted all the same.
+mentions_routed! : Context, RoomStore.Kept, { root : Str, replying : Bool }, List(Str) => Try({}, _)
+mentions_routed! = |context, room, { root, replying }, mentioned| {
+	db = context.db
+	by_agent : List({ person_id : Str })
+	by_agent = Sqlite.query_many!({ db, query: "SELECT person_id FROM room_agents WHERE person_id = :person;", params: { person: context.person }, limits: Sqlite.default_query_limits })?
+	in_thread : List({ person_id : Str })
+	in_thread = if (replying) Sqlite.query_many!({ db, query: "SELECT person_id FROM agent_threads WHERE room_id = :room_id AND root = :root ORDER BY coalesce((SELECT max(created_at) FROM messages WHERE messages.room_id = agent_threads.room_id AND messages.root = agent_threads.root AND messages.author = agent_threads.person_id), 0) DESC, created_at DESC;", params: { room_id: room.id, root }, limits: Sqlite.default_query_limits })? else []
+	active = room_agents_in!(db, room.id, in_thread.map(|row| row.person_id))?
+	addressed = RoomAgents.addressed({ mentioned, author: context.person, replying, by_agent: !by_agent.is_empty(), in_thread: in_thread.map(|row| row.person_id).keep_if(|id| active.any(|agent| agent.person_id == id)) })
+	for agent in room_agents_in!(db, room.id, addressed)? {
 		match agent_told!(context, room, root, agent) {
 			Ok({}) => {}
 			Err(err) => logged!("liton: ${agent.name} wasn't told of its mention in ${room.id}: ${Str.inspect(err)}")
@@ -5795,7 +5805,7 @@ kept_call! = |context, room, asked| {
 				}
 				made_id = message_posted!(transaction, room.id, { author: person, text: said, root, parent, mentioned })?
 				transaction.commit!()?
-				mentions_routed!(context, room, if (root == "") made_id else root, mentioned)?
+				mentions_routed!(context, room, { root: if (root == "") made_id else root, replying: root != "" }, mentioned)?
 				Ok(Ok(Sent({ message_id: made_id })))
 			}
 		}

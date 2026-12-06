@@ -744,7 +744,13 @@ starts one (chat.v1's `Create`) in the agent's workspace, its prompt the
 agent's name and room, its instructions, and the thread so far, each
 message by whom said it; a later one tells the session what was said
 since, steering the turn it works on if one runs (`SendMessage` with
-`while_running: "Steer"`) rather than starting another. The thread shows
+`while_running: "Steer"`) rather than starting another. In a thread the
+agent is part of, one it was mentioned in, a reply that mentions no one
+but its author goes to it as though it mentioned it, to the agent that
+answered there last where several are, else the one asked there last; a
+reply that mentions someone else and not it leaves it out, a top-level
+message asks only the agents it mentions, and what a room agent posts,
+its answers, approved or not, among them, asks none. The thread shows
 the agent `Typing` meanwhile, and once the turn ends, the agent's last
 message of it is posted there as the agent. A room agent reads its
 project and runs no commands: the daemon denies whatever its session asks

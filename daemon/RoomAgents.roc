@@ -27,13 +27,25 @@ RoomAgents := [].{
 		if first {
 			header = "${name} in #${room}"
 			rules =
-				\\You are an agent in a room where people talk. They mention you when they want your answer. What you reply is posted in their thread as you wrote it, so write only the reply, in Markdown. Read the project you work in as you need, but run no commands and change no files.
+				\\You are an agent in a room where people talk. They mention you when they want your answer, and in a thread you are part of each reply that mentions no one else is for you too. What you reply is posted in their thread as you wrote it, so write only the reply, in Markdown. Read the project you work in as you need, but run no commands and change no files.
 			searches = if (web) "You may search the web and fetch web pages when that helps you answer." else ""
 			can = if (tools.is_empty()) "" else "Your liton tools act as you, as far as your role allows: ${Str.join_with(tools, ", ").with_ascii_lowercased()}. Use them when someone asks you to, such as to file something as a ticket, and say what you did."
 			Str.join_with([header, instructions.trim(), rules, searches, can, "The thread so far:\n${lines}"].drop_if(|part| part == ""), "\n\n")
 		} else {
 			"More in the thread:\n${lines}"
 		}
+	}
+
+	## Which agents among the members a message of a room asks to answer:
+	## those it `mentioned`, but its author; else, for a reply in a thread
+	## (`replying`) by someone not a room agent, the thread's agent that
+	## answered last of those in it (`in_thread`, the latest first). A
+	## top-level message asks only those it mentions, and a reply
+	## mentioning others leaves the thread's agents out.
+	addressed : { mentioned : List(Str), author : Str, replying : Bool, by_agent : Bool, in_thread : List(Str) } -> List(Str)
+	addressed = |{ mentioned, author, replying, by_agent, in_thread }| {
+		asked = mentioned.drop_if(|id| id == author)
+		if (!asked.is_empty() or !replying or by_agent) asked else in_thread.drop_if(|id| id == author).take_first(1)
 	}
 
 	## Where a turn the session works on is, from its timeline after the
@@ -238,6 +250,16 @@ expect {
 		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said, first: Bool.True, tools: ["List tickets", "Create tickets"], web: Bool.True }).contains("change no files.\n\nYou may search the web and fetch web pages when that helps you answer.\n\nYour liton tools act as you, as far as your role allows: list tickets, create tickets. Use them")
 		and !first.contains("search the web")
 		and RoomAgents.prompt({ name: "Scout", room: "Front desk", instructions: "", said: [{ name: "Dana", text: "@Scout update the prices", files: [{ id: "f1", name: "prices.xlsx" }] }], first: Bool.False, tools: [], web: Bool.False }) == "More in the thread:\nDana: @Scout update the prices\n[Dana attached prices.xlsx, file_id f1]"
+}
+
+# Who a message asks: those it mentions, else in a thread the agent that
+# answered there last; never its author, and at the top level or from a room
+# agent only by mention.
+expect {
+	asked = |mentioned, replying, by_agent| RoomAgents.addressed({ mentioned, author: "dana", replying, by_agent, in_thread: ["drg", "scout"] })
+	(asked([], Bool.True, Bool.False), asked(["bo"], Bool.True, Bool.False), asked(["bo", "drg"], Bool.True, Bool.False), asked(["dana"], Bool.True, Bool.False), asked([], Bool.False, Bool.False), asked(["scout"], Bool.False, Bool.False), asked([], Bool.True, Bool.True))
+		== (["drg"], ["bo"], ["bo", "drg"], ["drg"], [], ["scout"], [])
+		and RoomAgents.addressed({ mentioned: [], author: "drg", replying: Bool.True, by_agent: Bool.False, in_thread: ["drg", "scout"] }) == ["scout"]
 }
 
 expect {
