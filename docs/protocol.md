@@ -786,9 +786,9 @@ again once, 3 seconds later, typing meanwhile, before it says so.
 `{"Retry": {"room_id", "message_id"}}`, by a member, tells the agent of
 such a message again the thread's last message, in the thread's session,
 or a new one told the whole thread if that is gone, once per message.
-`{"Stop": {"room_id", "root", "member"}}`, by the person who asked the
-agent in the thread, a person of the role that approves its replies or an
-operator, stops the turn it works on there as chat.v1's `Cancel` does,
+`{"Stop": {"room_id", "root", "member"}}`, by a person who asked the
+agent in the thread, by a mention or a reply mentioning no one else, a
+person of the role that approves its replies or an operator, stops the turn it works on there as chat.v1's `Cancel` does,
 and its retry, and posts "Stopped by" whom as the agent; what the stopped
 turn leaves isn't posted, and the next mention starts it again. Each
 answers `Accepted`, or `Rejected` with why, as for an agent that isn't

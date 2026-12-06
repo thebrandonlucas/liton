@@ -5978,8 +5978,9 @@ agent_retried! = |context, room, message_id| {
 }
 
 ## Stops the turn the agent `member` works on in the thread of `root` of the
-## room `room`, as the person who asked it there, a person of the role that
-## approves its replies or an operator: its session's turn as chat.v1's
+## room `room`, as a person who asked it there, by a mention or a reply
+## that mentions no one else (`RoomAgents.addressed`), a person of the role
+## that approves its replies or an operator: its session's turn as chat.v1's
 ## `Cancel` does, or the retry it waits for, and the thread says who
 ## stopped it. What the stopped turn leaves after its agent is told again
 ## isn't taken for that turn's (`RoomAgents.told_again`).
@@ -5989,7 +5990,7 @@ agent_stopped! = |context, room, root, member| {
 	agents : List({ name : Str, approver : Str })
 	agents = Sqlite.query_many!({ db, query: "SELECT persons.name AS name, approver FROM room_agents JOIN persons ON persons.id = room_agents.person_id WHERE room_agents.person_id = :member;", params: { member }, limits: Sqlite.default_query_limits })?
 	asked : List({ id : Str })
-	asked = Sqlite.query_many!({ db, query: "SELECT messages.id AS id FROM messages JOIN mentions ON mentions.message_id = messages.id AND mentions.person_id = :member WHERE room_id = :room_id AND (messages.id = :root OR root = :root) AND author = :person LIMIT 1;", params: { member, room_id: room.id, root, person: context.person }, limits: Sqlite.default_query_limits })?
+	asked = Sqlite.query_many!({ db, query: "SELECT messages.id AS id FROM messages WHERE room_id = :room_id AND (messages.id = :root OR root = :root) AND author = :person AND (EXISTS (SELECT 1 FROM mentions WHERE message_id = messages.id AND person_id = :member) OR (root = :root AND NOT EXISTS (SELECT 1 FROM mentions WHERE message_id = messages.id AND person_id != :person))) LIMIT 1;", params: { member, room_id: room.id, root, person: context.person }, limits: Sqlite.default_query_limits })?
 	working : List({ session_id : Str })
 	working = Sqlite.query_many!({ db, query: "SELECT session_id FROM agent_threads WHERE person_id = :member AND room_id = :room_id AND root = :root AND answering = 1;", params: { member, room_id: room.id, root }, limits: Sqlite.default_query_limits })?
 	retrying : List({ due_at : I64 })
