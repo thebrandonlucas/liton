@@ -127,7 +127,7 @@ RoomStore := [].{
 
 	## Why `asked` of the room `found` is refused to `asker`, if it is. A
 	## private room is there only for its members and the box's operators;
-	## a member posts and reacts, and in an announcement room only its admins
+	## a member posts, reacts and retries, and in an announcement room only its admins
 	## post; a room is joined freely when `open`, else by its admins and the
 	## box's operators; anyone leaves.
 	refusal : Try(Kept, [NoRoom]), Str, Asker, Rooms.Request -> Try({}, Str)
@@ -139,7 +139,7 @@ RoomStore := [].{
 					ListRooms => Ok({})
 					Send(_) if !asker.member => Err(not_member)
 					Send(_) if kept.kind == "Announce" and !asker.admin => Err("only its admins post here")
-					React(_) | Unreact(_) if !asker.member => Err(not_member)
+					React(_) | Unreact(_) | Retry(_) if !asker.member => Err(not_member)
 					Join(_) if !(kept.open or asker.member or asker.operator or asker.admin) => Err("the room is closed and you weren't invited: ask one of its admins to add you")
 					_ => Ok({})
 				}
@@ -153,8 +153,8 @@ RoomStore := [].{
 	thread_of : Rooms.Event, Str -> Str
 	thread_of = |event, root|
 		match event {
-			Posted({ place: Reply(reply), .. }) | Typing({ place: Reply(reply), .. }) => reply.root
-			Reacted(_) | Edited(_) | Deleted(_) => root
+			Posted({ place: Reply(reply), .. }) | Typing({ place: Reply(reply), .. }) | Working({ place: Reply(reply), .. }) => reply.root
+			Reacted(_) | Edited(_) | Deleted(_) | Failed(_) => root
 			_ => ""
 		}
 }

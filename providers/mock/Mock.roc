@@ -194,6 +194,23 @@ Mock := [].{
 	on_create = |prompt|
 		if (prompt.is_empty()) [{ delay_ms: 0, event: StatusChanged(Idle) }] else Mock.on_message(prompt, 1).map(|scheduled| if (scheduled.event == StatusChanged(Running)) { ..scheduled, delay_ms: 0 } else scheduled)
 
+	## Whether a prompt's last line asks the agent to fail, which the mock's
+	## does as a first prompt: its session fails before it answers
+	## (`on_failure`).
+	fails : Str -> Bool
+	fails = |prompt| (prompt.trim().split_on("\n").last() ?? "").with_ascii_lowercased().contains("and fail")
+
+	## What follows a first prompt that asks the agent to fail: it runs, then
+	## fails with no answer.
+	on_failure : Str -> List(Scheduled)
+	on_failure = |prompt| [{ delay_ms: 0, event: Chat.user_message(prompt) }, { delay_ms: 0, event: StatusChanged(Running) }, { delay_ms: 500, event: StatusChanged(Failed("the model was overloaded")) }]
+
+	## Whether a prompt's last line says its agent service restarts, which the
+	## mock's then can't be reached for, once a minute at most, as Paseo
+	## while it restarts.
+	restarts : Str -> Bool
+	restarts = |prompt| (prompt.trim().split_on("\n").last() ?? "").with_ascii_lowercased().contains("while you restart")
+
 	## A tool the mock's agent called, with the JSON it passed, what it
 	## answered and whether that failed.
 	Used : { tool : Str, input : Str, output : Str, failed : Bool }
