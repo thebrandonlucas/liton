@@ -531,6 +531,25 @@ Liton := [].{
 			model.on_result(|state, _, res| Model.with_report(state, |report| ReportDesk.with_browser(report, res ?? ""))),
 		),
 		Engine.watch_changes(model.signal().map(|state| state.reloads), |_| [Engine.command(Ports.reload.send({}))], Engine.ignore({})),
+		# Once you mention an agent, the browser is asked to let liton notify
+		# you; then each message for you notifies you while the page is in
+		# the background, and a click opens its thread.
+		Engine.watch_changes(model.signal().map(|state| state.notifications.asked), |asked| if (asked) [Engine.command(Ports.notify_permission.send({}))] else [], Engine.ignore({})),
+		Engine.watch_changes(model.signal().map(|state| { serial: state.notifications.serial, shown: state.notifications.shown }), |{ shown, .. }| shown.map(|notification| Engine.command(Ports.notify.send(notification))), Engine.ignore({})),
+		Engine.watch(
+			Engine.const({}),
+			|_| [Ports.notified.ask({})],
+			model.on_result(
+				|state, _, res| {
+					clicked : Try({ room_id : Str, root : Str }, _)
+					clicked = Json.parse(res ?? "")
+					match clicked {
+						Ok(thread) => Model.open_room_thread(state, thread)
+						Err(_) => state
+					}
+				},
+			),
+		),
 		Engine.watch_changes(
 			model.signal().map(|state| state.clipboard),
 			|clipboard| [Ports.copy.ask(clipboard.text)],
@@ -5333,6 +5352,10 @@ Liton := [].{
 							[
 								Engine.each(row.field(|line| line.participants), |person| person.name, |person| Liton.avatar(person.field(|shown| { initial: shown.initial, agent: shown.agent }))),
 								Html.button_s(row.field(Liton.replies_text), [Engine.test_id("room-replies")], model.update_by(row.key().map2(id.lift_row(), |root, pane_id| { pane_id, root }), Model.open_thread)),
+								Html.span_s(
+									row.key().map2(id.lift_row(), |root, pane_id| { pane_id, root }).map2(model.signal(), |asked, state| Model.thread_mentions(state, asked)).map(|count| if (count == 0) "" else "@${count.to_str()}"),
+									[Engine.class("room-unread thread-unread"), Engine.attr("title", "Replies for you"), Engine.test_id("thread-unread")],
+								),
 								Html.span_s(row.field(|line| if (line.working.is_empty()) "" else "working"), [Engine.class("working-badge"), Engine.attr_s("title", row.field(|line| "${line.working} working in the thread")), Engine.test_id("thread-working")]),
 								Html.span_s(row.field(|line| line.last_reply), [Engine.class("room-last-reply")]),
 							],

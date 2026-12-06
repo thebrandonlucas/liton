@@ -1,0 +1,33 @@
+(test "Liton — mentioning an agent asks once to notify you; its reply in your thread notifies you with its first line, marks the room and the thread for you, and a click on the notification opens the thread"
+  (setup
+    (local-storage "liton.snapshot" "{\"version\":7,\"shell\":\"Tiling\",\"columns\":[{\"id\":\"column-1\",\"size\":1,\"tabbed\":false,\"active\":\"pane-1\",\"panes\":[{\"id\":\"pane-1\",\"widget\":\"rooms\",\"pinned\":\"\",\"options\":[]}]},{\"id\":\"column-2\",\"size\":2,\"tabbed\":false,\"active\":\"pane-2\",\"panes\":[{\"id\":\"pane-2\",\"widget\":\"room\",\"pinned\":\"\",\"options\":[]}]}],\"collapsed\":[],\"hidden\":[],\"theme\":\"\"}"))
+  (steps
+    (stub-http "manifest" :url "/liton/v1/manifest" :status 200 :body "{\"protocol\":1,\"daemon\":{\"id\":\"liton\",\"name\":\"liton\"},\"providers\":[{\"capabilities\":[{\"name\":\"rooms\",\"version\":1}],\"id\":\"rooms\",\"name\":\"Rooms\"}],\"transformers\":[],\"topics\":[]}")
+    (run-effect 1)
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[]}")
+    (run-effect 2)
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"rooms.v1\",\"topic\":\"rooms\",\"cursor\":\"r1\",\"events\":[{\"Rooms\":[{\"id\":\"general\",\"provider\":\"rooms\",\"name\":\"general\",\"kind\":\"Channel\",\"private\":false,\"archived\":false,\"joined\":true,\"unread\":{\"Counted\":{\"messages\":0,\"mentions\":0}},\"unread_threads\":[],\"links\":[],\"me\":\"you\"}]}]}]}")
+    (run-effect 3)
+    (click (role button :name "#general"))
+    ; The inbox's first answer is what was there before: it notifies nothing.
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"rooms.v1\",\"topic\":\"rooms\",\"cursor\":\"r1\",\"events\":[]},{\"capability\":\"rooms.v1\",\"topic\":\"messages/general\",\"cursor\":\"1\",\"events\":[{\"RoomEntry\":{\"sequence\":1,\"event\":{\"Posted\":{\"id\":\"general-1\",\"room_id\":\"general\",\"author\":\"you\",\"text\":\"Morning\",\"time\":\"2026-01-01T09:00:00.000Z\",\"place\":\"TopLevel\",\"mentions\":[],\"reactions\":[],\"edited\":false,\"deleted\":false}}}}]},{\"capability\":\"rooms.v1\",\"topic\":\"members/general\",\"cursor\":\"m1\",\"events\":[{\"Members\":[{\"id\":\"you\",\"provider\":\"rooms\",\"name\":\"You\",\"kind\":\"Person\",\"role\":\"Owner\",\"presence\":\"Online\"},{\"id\":\"ada\",\"provider\":\"rooms\",\"name\":\"Ada\",\"kind\":\"Person\",\"role\":\"Admin\",\"presence\":\"Away\"},{\"id\":\"scout\",\"provider\":\"rooms\",\"name\":\"Scout\",\"kind\":{\"Agent\":{}},\"role\":\"Member\",\"presence\":\"Online\"}]}]},{\"capability\":\"rooms.v1\",\"topic\":\"inbox\",\"cursor\":\"0\",\"events\":[{\"RoomEntry\":{\"sequence\":1,\"event\":{\"Posted\":{\"id\":\"general-0\",\"room_id\":\"general\",\"author\":\"ada\",\"text\":\"@You hi\",\"time\":\"2026-01-01T08:00:00.000Z\",\"place\":\"TopLevel\",\"mentions\":[\"you\"],\"reactions\":[],\"edited\":false,\"deleted\":false}}}}]}]}")
+    (run-effect 4)
+    (expect-port-sends "liton/notify" 0)
+    (fill (label "Your message") "@Scout send me a quote")
+    (click (role button :name "Send to the room"))
+    (expect-port-sent "liton/notify/permission" 1 "{}")
+    (stub-http "send" :url "/liton/v1/call" :status 200 :body "{\"Ok\":{\"Sent\":{\"message_id\":\"general-2\"}}}")
+    (run-effect 5)
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"rooms.v1\",\"topic\":\"rooms\",\"cursor\":\"r2\",\"events\":[{\"Rooms\":[{\"id\":\"general\",\"provider\":\"rooms\",\"name\":\"general\",\"kind\":\"Channel\",\"private\":false,\"archived\":false,\"joined\":true,\"unread\":{\"Counted\":{\"messages\":0,\"mentions\":1}},\"unread_threads\":[{\"root\":\"general-2\",\"mentions\":1}],\"links\":[],\"me\":\"you\"}]}]},{\"capability\":\"rooms.v1\",\"topic\":\"messages/general\",\"cursor\":\"4\",\"events\":[{\"RoomEntry\":{\"sequence\":2,\"event\":{\"Posted\":{\"id\":\"general-2\",\"room_id\":\"general\",\"author\":\"you\",\"text\":\"@Scout send me a quote\",\"time\":\"2026-01-01T09:01:00.000Z\",\"place\":\"TopLevel\",\"mentions\":[\"scout\"],\"reactions\":[],\"edited\":false,\"deleted\":false}}}},{\"RoomEntry\":{\"sequence\":4,\"event\":{\"Threaded\":{\"root\":\"general-2\",\"replies\":1,\"last_reply\":\"2026-01-01T09:05:00.000Z\",\"participants\":[\"scout\"]}}}}]},{\"capability\":\"rooms.v1\",\"topic\":\"members/general\",\"cursor\":\"m1\",\"events\":[]},{\"capability\":\"rooms.v1\",\"topic\":\"inbox\",\"cursor\":\"3\",\"events\":[{\"RoomEntry\":{\"sequence\":3,\"event\":{\"Posted\":{\"id\":\"general-3\",\"room_id\":\"general\",\"author\":\"scout\",\"text\":\"\\nHere is the quote.\\nTotal: $4\",\"time\":\"2026-01-01T09:05:00.000Z\",\"place\":{\"Reply\":{\"root\":\"general-2\",\"parent\":\"general-2\"}},\"mentions\":[],\"reactions\":[],\"edited\":false,\"deleted\":false}}}}]}]}")
+    (run-effect 6)
+    (expect-port-sent "liton/notify" 1 "{\"body\":\"Here is the quote.\",\"room_id\":\"general\",\"root\":\"general-2\",\"tag\":\"general-3\",\"title\":\"Scout in #general\"}")
+    (expect-port-sends "liton/notify" 1)
+    (expect-port-sends "liton/notify/permission" 1)
+    (expect-text (test-id "room-unread") "@1")
+    (expect-text (test-id "thread-unread") "@1")
+    ; Clicked, the notification opens the thread, seen at once.
+    (emit-port "liton/notify/clicked" "\"{\\\"room_id\\\":\\\"general\\\",\\\"root\\\":\\\"general-2\\\"}\"")
+    (expect-visible (label "Your reply"))
+    (expect-text (test-id "thread-unread") "")
+  )
+)

@@ -378,6 +378,11 @@ Model := [].{
 		## "" for none.
 		room_file_shown : Str,
 
+		## Whether the browser is to be asked to let liton notify you, once
+		## you mention an agent, and the notifications of the latest poll
+		## to show (`Model.inbox_notified`), by its `serial`.
+		notifications : { asked : Bool, serial : U64, shown : List(Notification) },
+
 		## How many times each chat pane jumped to its latest entry.
 		jumps : List({ pane : Str, count : U64 }),
 
@@ -516,6 +521,12 @@ Model := [].{
 	## worked on its turn, its latest steps, the latest first, each by its
 	## place, and whether you asked it to stop.
 	Progress : { member : Str, name : Str, working : Str, steps : List({ key : Str, text : Str }), stopping : Bool }
+
+	## A notification of a message for you in a room (rooms.v1's `inbox`),
+	## shown while the page is in the background: who said it where, its
+	## first line, and the thread a click opens, by its `room_id` and
+	## `root`, "" for the room's top level.
+	Notification : { tag : Str, title : Str, body : Str, room_id : Str, root : Str }
 
 	## A row of a Rooms pane: a room, or with `heading`, the title of a kind
 	## of rooms.
@@ -661,6 +672,7 @@ Model := [].{
 				copied: "",
 				clipboard: { serial: 0, key: "", text: "" },
 				room_file_shown: "",
+				notifications: { asked: Bool.False, serial: 0, shown: [] },
 				jumps: [],
 				windows: [],
 				opened_folds: [],
@@ -2621,7 +2633,10 @@ Model := [].{
 		accounts_shown = (state.show_settings and state.settings_page.section == "usage") or state.menu == "connection"
 		usage = if (state.capabilities.contains(Capability.usage_v1) and accounts_shown) [UsageReports] else []
 		limits = if (state.capabilities.contains(Capability.limits_v1)) [LimitStatus] else []
-		all = (if (offered(Capability.chat_v1)) [Sessions] else []).concat(hosts).concat(people).concat(usage).concat(limits).concat(schedules).concat(timelines).concat(items).concat(changes).concat(explored).concat(listing).concat(voice).concat(threads).concat(tickets).concat(rooms).concat(agent_choices)
+		# The messages for you in the rooms, to notify you of, while rooms
+		# are on screen, followed last.
+		room_inbox = if (rooms.is_empty()) [] else [RoomInbox]
+		all = (if (offered(Capability.chat_v1)) [Sessions] else []).concat(hosts).concat(people).concat(usage).concat(limits).concat(schedules).concat(timelines).concat(items).concat(changes).concat(explored).concat(listing).concat(voice).concat(threads).concat(tickets).concat(rooms).concat(agent_choices).concat(room_inbox)
 		all.fold([], |found, subject| if (found.contains(subject)) found else found.append(subject))
 	}
 
@@ -2750,6 +2765,8 @@ Model := [].{
 			Timeline(session_id) if !with_events.timelines.any(|timeline| timeline.session_id == session_id) and refreshing != Ok(Bool.True) => { ..with_events, timelines: with_events.timelines.append({ session_id, entries: [] }) }
 			RoomMessages(room_id) => Model.logged(with_events, room_id, "", [])
 			RoomThread({ room_id, root }) => Model.logged(with_events, room_id, root, [])
+			# What came before the first answer was there before the page.
+			RoomInbox if state.cursors.any(|known| known.capability == capability and known.topic == topic) => Model.inbox_notified(with_events, events)
 			# Unchanged items still settle what was set aside.
 			Items => Model.attention_fetched(with_events, serial, with_events.attention)
 			# The requests its review has held since the poll they waited for.
@@ -6176,7 +6193,58 @@ Model := [].{
 		sent_to = if (key == pane_id) TopLevel else Reply({ root, parent: root })
 		attaching = Model.attachments_of(state, "room:${key}").map(|kept| kept.attachment)
 		cleared = { ..Model.set_draft(state, key, ""), attachments: state.attachments.drop_if(|kept| kept.pane == "room:${key}"), drafts_rewritten: { pane: key, count: state.drafts_rewritten.count + 1 } }
-		if (text.is_empty() and attaching.is_empty()) { ..state, notice: "A message needs text." } else Model.ask_rooms(cleared, Send({ room_id, text, place: sent_to, mentions: Model.mentioned(state, room_id, text), files: if (attaching.is_empty()) Err(Missing) else Ok(attaching) }))
+		mentions = Model.mentioned(state, room_id, text)
+		# An agent mentioned answers in minutes: the browser is asked to let
+		# liton say when, if it wasn't.
+		asked = state.notifications.asked or mentions.any(|member_id| Model.room_member(state, room_id, member_id).kind != Person)
+		if (text.is_empty() and attaching.is_empty()) { ..state, notice: "A message needs text." } else Model.ask_rooms({ ..cleared, notifications: { ..cleared.notifications, asked } }, Send({ room_id, text, place: sent_to, mentions, files: if (attaching.is_empty()) Err(Missing) else Ok(attaching) }))
+	}
+
+	## Takes the messages for you a poll of rooms.v1's `inbox` brought
+	## (`events`) as notifications to show (`Notification`): who said each
+	## where, and its first line, or the files it carries.
+	inbox_notified : State, List(Protocol.Event) -> State
+	inbox_notified = |state, events| {
+		shown = events.keep_oks(
+			|event|
+				match event {
+					RoomEntry({ event: Posted(posted), .. }) => {
+						author = Model.room_members_of(state, posted.room_id).find_first(|known| known.id == posted.author).map_ok(|known| "${known.name} in ") ?? ""
+						first_line = posted.text.split_on("\n").map(Str.trim).drop_if(Str.is_empty).first() ?? ""
+						files = Str.join_with((posted.files ?? []).map(|file| file.name), ", ")
+						Ok({ tag: posted.id, title: "${author}#${Model.room_of(state, posted.room_id).name}", body: if (first_line.is_empty()) "📎 ${files}" else first_line, room_id: posted.room_id, root: if (posted.place == TopLevel) "" else Rooms.root_of(posted) })
+					}
+					_ => Err(NotPosted)
+				},
+		)
+		if (shown.is_empty()) state else { ..state, notifications: { ..state.notifications, serial: state.notifications.serial + 1, shown } }
+	}
+
+	## Opens the thread of `root` in the room `room_id`, as a notification
+	## of a message there clicked asks: the room, and the thread in a
+	## Thread pane, or beside it. A message at the room's top level ("")
+	## opens the room alone.
+	open_room_thread : State, { room_id : Str, root : Str } -> State
+	open_room_thread = |state, { room_id, root }| {
+		opened = { ..Model.open(state, Room(room_id)), sub_focus: if (root.is_empty()) None else Thread({ room_id, root }) }
+		inspector = Model.panes(opened).find_first(|shown| shown.widget == "thread")
+		match inspector {
+			Ok(shown) if !root.is_empty() => Model.reveal(opened, shown.id)
+			_ => opened
+		}
+	}
+
+	## How many replies for you in the thread of `root`, of the room a
+	## Room pane shows, you haven't seen (rooms.v1's `unread_threads`):
+	## none while the thread is open.
+	thread_mentions : State, { pane_id : Str, root : Str } -> U32
+	thread_mentions = |state, { pane_id, root }| {
+		room_id = Model.room_pane(state, pane_id).room_id
+		if state.sub_focus == Thread({ room_id, root }) {
+			0
+		} else {
+			(Model.room_of(state, room_id).unread_threads ?? []).find_first(|counted| counted.root == root).map_ok(|counted| counted.mentions) ?? 0
+		}
 	}
 
 	## Sends a message the daemon refused again, or with `again` false gives

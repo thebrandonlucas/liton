@@ -650,6 +650,7 @@ kbd:empty { display: none; }
 .room-joined { color: var(--muted); font: 11px var(--font-ui); white-space: nowrap; }
 .room-unread { margin-left: auto; padding: 0 6px; border-radius: 9px; background: var(--text); color: var(--glass-deep); font: 600 11px/18px var(--font-ui); }
 .room-unread:empty { display: none; }
+.thread-unread { margin-left: 0; }
 .room-row.not-joined .room-name { opacity: .7; }
 .room-row .room-name { border: none; padding: 0; background: none; text-align: left; }
 .room-join { display: flex; align-items: center; gap: 8px; margin-left: auto; }

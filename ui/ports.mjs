@@ -254,7 +254,36 @@ const passkey = async ({ create, options, name, person_name }) => {
   return JSON.stringify({ challenge: o.challenge, id: base64url(made.rawId), public_key: base64url(r.getPublicKey()), alg: r.getPublicKeyAlgorithm(), authenticator_data: base64url(r.getAuthenticatorData()), client_data: base64url(r.clientDataJSON), name, person_name });
 };
 
+// Notifications of messages for you (ui/Ports.roc): the browser is asked
+// once, ever, to let liton show them, and one shows only while the page
+// is in the background; clicked, it brings the page forward and tells the
+// app which thread to open.
+const notify_asked = "liton.notify.asked";
+const clicks = new Set();
+const notify_permission = () => {
+  if (typeof Notification === "undefined" || Notification.permission !== "default" || localStorage.getItem(notify_asked)) return;
+  localStorage.setItem(notify_asked, "1");
+  Notification.requestPermission();
+};
+const notify = ({ tag, title, body, room_id, root }) => {
+  if (typeof Notification === "undefined" || Notification.permission !== "granted" || !document.hidden) return;
+  const shown = new Notification(title, { body, tag });
+  shown.onclick = () => {
+    window.focus();
+    shown.close();
+    for (const emit of clicks) emit(JSON.stringify({ room_id, root }));
+  };
+};
+
 export default {
+  "liton/notify/permission": { command: notify_permission },
+  "liton/notify": { command: notify },
+  "liton/notify/clicked": {
+    subscribe(_, { emit }) {
+      clicks.add(emit);
+      return () => clicks.delete(emit);
+    },
+  },
   // Copies text, answering whether the browser let it. The clipboard API
   // needs a secure context; a page served over plain HTTP from another
   // machine falls back to the older copy command.
