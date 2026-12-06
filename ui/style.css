@@ -166,7 +166,7 @@ button.icon::before { content: ""; width: var(--icon-size, 16px); height: var(--
 .settings-toggle { --icon: var(--icon-settings); }
 .menu-toggle { --icon: var(--icon-ellipsis); }
 .dismiss { --icon: var(--icon-x); }
-.new-workspace, .new-agent { --icon: var(--icon-plus); --icon-size: 14px; }
+.new-workspace, .new-agent, .new-channel { --icon: var(--icon-plus); --icon-size: 14px; }
 
 .work { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 
@@ -493,7 +493,7 @@ kbd:empty { display: none; }
 .agent-kind:not(:empty) + .agent-place::before { content: "·" / ""; margin-right: 6px; }
 /* The ⋯ menu: what the pane follows, and moving, pinning or closing it. */
 .pane-menu { position: relative; flex: none; align-self: flex-start; }
-.pane-header .menu-toggle, .pane-header .new-workspace, .pane-header .drawer-toggle, .pane-header .settings-toggle { flex: none; padding: 3px 6px; }
+.pane-header .menu-toggle, .pane-header .new-workspace, .pane-header .new-channel, .pane-header .drawer-toggle, .pane-header .settings-toggle { flex: none; padding: 3px 6px; }
 /* What needs you, in the Workspaces header; in a Workbench, Settings at the left drawer's bottom left. */
 .needs-you-count { flex: none; min-width: 18px; padding: 0 6px; border-radius: 999px; background: var(--warn); color: var(--on-accent); font: 700 11px/18px var(--font-ui); text-align: center; }
 .needs-you-count:empty { display: none; }
@@ -536,6 +536,8 @@ kbd:empty { display: none; }
 .item-rename { --icon: var(--icon-pencil); }
 .item-copy { --icon: var(--icon-copy); }
 .item-archive { --icon: var(--icon-archive); }
+.item-delete { --icon: var(--icon-archive); color: var(--fail); }
+.menu-group { display: contents; }
 .item-heartbeat { --icon: var(--icon-clock); }
 .item-link { --icon: var(--icon-link); }
 .item-leave { --icon: var(--icon-log-out); }
@@ -654,6 +656,9 @@ kbd:empty { display: none; }
 .room-row .room-name { border: none; padding: 0; background: none; text-align: left; }
 .room-join { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .room-row { position: relative; }
+.rooms-archived { flex: none; border-top: 1px solid var(--edge); padding: 4px 0; }
+.rooms-archived-toggle { margin: 2px 8px; border: none; background: none; color: var(--muted); font-size: 12px; font-weight: 600; }
+.room-row.archived button { margin-left: auto; }
 .room-row:not(.not-joined) .room-join { position: absolute; right: 6px; }
 .room-row:not(.not-joined) .room-join button { opacity: 0; }
 .unread-pill { align-self: center; margin: -40px 0 10px; z-index: 1; padding: 3px 12px; border: none; border-radius: 999px; background: var(--text); color: var(--glass-deep); font-size: 12px; font-weight: 600; box-shadow: var(--shadow); }

@@ -8,7 +8,7 @@ Cli := [].{
 
 	## What the arguments ask for. A call given no request, or `-`, reads it
 	## from stdin.
-	Command : [Help, Usage(Str), Manifest, Setup(Str), Pair, Login(Str), Invite({ name : Str, role : Str, rooms : List(Str), agent : Bool }), Relink([All, Person(Str)]), CreateRoom({ name : Str, about : Str, kind : Rooms.Kind, private : Bool }), ListRooms, Call({ capability : Str, request : [Given(Str), Stdin] }), Watch({ topics : List(Protocol.Wanted), interval : U64 })]
+	Command : [Help, Usage(Str), Manifest, Setup(Str), Pair, Login(Str), Invite({ name : Str, role : Str, rooms : List(Str), agent : Bool }), Relink([All, Person(Str)]), CreateRoom({ name : Str, about : Str, kind : Rooms.Kind, private : Bool }), ArchiveRoom(Str), RestoreRoom(Str), ListRooms, Call({ capability : Str, request : [Given(Str), Stdin] }), Watch({ topics : List(Protocol.Wanted), interval : U64 })]
 
 	usage : Str
 	usage =
@@ -23,6 +23,7 @@ Cli := [].{
 		\\  liton people relink (--all | <person id or name>)
 		\\  liton room create [--about <text>] [--type forum|direct|announce] [--private] <name>
 		\\  liton room list
+		\\  liton room (archive | restore) <room id>
 		\\  liton help
 		\\
 		\\Speaks liton's capability protocol to the daemon at LITON_URL (default
@@ -54,7 +55,9 @@ Cli := [].{
 		\\`room create` asks the daemon, as an operator or admin, to make a room of
 		\\the box called <name>, a channel unless --type says otherwise (people.v1),
 		\\and prints its id, which invites name. `room list` prints the box's
-		\\rooms, one per line: id, name, kind and whether it is private.
+		\\rooms, one per line: id, name, kind and whether it is private. `room
+		\\archive` takes a room out of everyone's rooms, keeping its messages and
+		\\files, and `room restore` brings it back.
 
 	parse : List(Str) -> Command
 	parse = |arguments|
@@ -68,6 +71,8 @@ Cli := [].{
 			["people", "relink", person] if !person.starts_with("-") => Relink(Person(person))
 			["room", "create", .. as rest] => room_created(rest, { name: "", about: "", kind: Channel, private: Bool.False })
 			["room", "list"] => ListRooms
+			["room", "archive", room] if !room.starts_with("-") => ArchiveRoom(room)
+			["room", "restore", room] if !room.starts_with("-") => RestoreRoom(room)
 			["setup"] => Setup("Litonfile.roc")
 			["setup", path] => Setup(if (path.ends_with(".roc")) path else "${path.drop_suffix("/")}/Litonfile.roc")
 			["call", capability] | ["call", capability, "-"] => Call({ capability, request: Stdin })
@@ -127,6 +132,19 @@ Cli := [].{
 			Ok(Ok(Rejected(why))) => Err(why)
 			Ok(Err(error)) => Err(described(error))
 			_ => Err("the daemon's answer to a new room isn't one this liton reads")
+		}
+	}
+
+	## Whether people.v1's `answer` accepted a request, or why not.
+	accepted : Str -> Try({}, Str)
+	accepted = |answer| {
+		decoded : Try(Protocol.Answer(People.Response), _)
+		decoded = Json.parse(answer)
+		match decoded {
+			Ok(Ok(Rejected(why))) => Err(why)
+			Ok(Ok(_)) => Ok({})
+			Ok(Err(error)) => Err(described(error))
+			_ => Err("the daemon's answer isn't one this liton reads")
 		}
 	}
 
@@ -259,6 +277,7 @@ expect [["room", "create"], ["room", "create", "--type", "stream", "x"], ["room"
 		_ => Bool.False
 	},
 )
+expect Cli.parse(["room", "archive", "front-desk"]) == ArchiveRoom("front-desk") and Cli.parse(["room", "restore", "front-desk"]) == RestoreRoom("front-desk") and Cli.accepted("{\"Ok\":\"Accepted\"}") == Ok({}) and Cli.accepted("{\"Ok\":{\"Rejected\":\"there is no room x\"}}") == Err("there is no room x")
 expect Cli.created_room("{\"Ok\":{\"RoomCreated\":{\"room_id\":\"front-desk\"}}}") == Ok("front-desk") and Cli.created_room("{\"Ok\":{\"Rejected\":\"duplicate: the room front-desk exists\"}}") == Err("duplicate: the room front-desk exists")
 expect {
 	rooms = [{ ..Rooms.room({ id: "front-desk", provider: "rooms", name: "Front desk", kind: Forum }), private: Bool.True }, Rooms.room({ id: "dispatch", provider: "rooms", name: "Dispatch", kind: Channel }), Rooms.room({ id: "m1", provider: "mock", name: "Mock", kind: Channel })]

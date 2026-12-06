@@ -42,6 +42,15 @@ main! = |arguments| {
 	given_token = Env.var_str!("LITON_TOKEN") ?? ""
 	token = if (given_token != "") given_token else Cli.kept_token(Str.from_utf8_lossy(Path.read_bytes!(tokens) ?? []), daemon) ?? ""
 	asked! = |method, url, body| sent!(method, url, body, token)
+	# Asks people.v1 to archive or restore a room, failing with why not.
+	room_changed! = |request| {
+		asking : People.Request
+		asking = request
+		match Cli.accepted(asked!(POST, "${daemon}/liton/v1/call", Json.to_str({ capability: "people.v1", request: asking }))?) {
+			Ok({}) => Ok({})
+			Err(why) => failed!(1, why)
+		}
+	}
 	match Cli.parse(arguments.map(OsStr.display)) {
 		Help => Stdout.line!(Cli.usage)
 		Usage(problem) => failed!(2, "${problem}\n\n${Cli.usage}")
@@ -108,6 +117,8 @@ main! = |arguments| {
 				Err(why) => failed!(1, why)
 			}
 		}
+		ArchiveRoom(room) => room_changed!(ArchiveRoom({ room: room }))
+		RestoreRoom(room) => room_changed!(RestoreRoom({ room: room }))
 		ListRooms => {
 			answer = asked!(POST, "${daemon}/liton/v1/call", Cli.call_body("rooms.v1", "\"ListRooms\""))?
 			match Cli.room_lines(answer) {

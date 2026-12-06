@@ -689,6 +689,19 @@ people_call! = |context, asked| {
 				Ok(room_id) => Ok(Ok(RoomCreated({ room_id: room_id })))
 				Err(why) => refused(why)
 			}
+		UpdateRoom({ room, name, about, private }) =>
+			match RoomStore.change_refusal(kept_room!(db, room)?, room, Update(name)) {
+				Err(why) => refused(why)
+				Ok({}) => {
+					transaction = Sqlite.begin!(db, Immediate)?
+					transaction.execute!({ query: "UPDATE rooms SET name = :name, about = :about, private = :private WHERE id = :room;", params: { room, name: name.trim(), about: about.trim(), private: if (private) 1.I64 else 0 } })?
+					audited!(transaction, context, "room.updated", room, Json.to_str({ name: name.trim(), about: about.trim(), private }))?
+					transaction.commit!()?
+					Ok(Ok(Accepted))
+				}
+			}
+		ArchiveRoom({ room }) => room_archived!(context, room, Bool.True)
+		RestoreRoom({ room }) => room_archived!(context, room, Bool.False)
 		RemoveMember({ room, person }) => {
 			admins : List({ admin : I64 })
 			admins = Sqlite.query_many!({ db, query: "SELECT admin FROM members WHERE room_id = :room AND person_id = :person AND admin = 1;", params: { room, person: context.person }, limits: Sqlite.default_query_limits })?
@@ -799,6 +812,21 @@ people_call! = |context, asked| {
 		}
 	}
 }
+
+## Archives the room `room_id`, taking it out of everyone's rooms and keeping
+## its messages, members and files, or restores it, noted in the audit.
+room_archived! : Context, Str, Bool => Try(Protocol.Answer(People.Response), _)
+room_archived! = |context, room_id, archiving|
+	match RoomStore.change_refusal(kept_room!(context.db, room_id)?, room_id, if (archiving) Archive else Restore) {
+		Err(why) => Ok(Ok(Rejected(why)))
+		Ok({}) => {
+			transaction = Sqlite.begin!(context.db, Immediate)?
+			transaction.execute!({ query: "UPDATE rooms SET archived = :archived WHERE id = :room_id;", params: { room_id, archived: if (archiving) 1.I64 else 0 } })?
+			audited!(transaction, context, if (archiving) "room.archived" else "room.restored", room_id, "{}")?
+			transaction.commit!()?
+			Ok(Ok(Accepted))
+		}
+	}
 
 ## Makes `person` a member of the room `room_id`, its admin if `admin`, or
 ## no longer if not, noted in the audit if that changes anything.
@@ -1995,7 +2023,7 @@ interested! = |context, subject| {
 			wanted!(db, "workspace_list", "")
 		}
 		UsageReports => if (context.paseo.is_ok()) wanted!(db, "usage", "") else Ok({})
-		VoiceStatus | Threads(_) | RoomList | RoomMembers(_) | RoomMessages(_) | RoomThread(_) | RoomInbox | RoomHeld | TicketList | TicketDetail(_) => Ok({})
+		VoiceStatus | Threads(_) | RoomList | RoomMembers(_) | RoomMessages(_) | RoomThread(_) | RoomInbox | RoomHeld | RoomArchived | TicketList | TicketDetail(_) => Ok({})
 		ScheduleList => if (context.paseo.is_ok()) wanted!(db, "schedules", "") else Ok({})
 		ScheduleRuns(schedule_id) => if (context.paseo.is_ok()) wanted!(db, "schedule_runs", schedule_id) else Ok({})
 		_ => if (context.paseo.is_ok()) wanted!(db, "agent_list", "") else Ok({})
@@ -2062,7 +2090,7 @@ update! = |context, wanted, subject| {
 		Contents({ context: focus, path }) => Ok(Protocol.snapshot(wanted, explored!(context, Contents, focus, path)?))
 		VoiceStatus => Ok(Protocol.snapshot(wanted, Status({ stt: speech_status!(context)? })))
 		Threads(_) => Ok(Protocol.snapshot(wanted, Threads(reviewed!(context, wanted.topic.drop_prefix("threads/"))?)))
-		RoomList | RoomMembers(_) | RoomMessages(_) | RoomThread(_) | RoomInbox | RoomHeld => rooms_update!(context, wanted, subject)
+		RoomList | RoomMembers(_) | RoomMessages(_) | RoomThread(_) | RoomInbox | RoomHeld | RoomArchived => rooms_update!(context, wanted, subject)
 		TicketList => {
 			all = tickets!(context)?
 			Ok(Protocol.snapshot(wanted, Tickets({ sources: all.sources, tickets: all.tickets.map(|shown| shown.summary) })))
@@ -5370,13 +5398,13 @@ kept_room! = |db, room_id| {
 	Ok(found.first().map_ok(kept_of).map_err(|_| NoRoom))
 }
 
-## The rooms the person asking sees, as they see them: those not archived
-## that are public or that they are a member of, or every one to an
-## operator.
-kept_rooms! : Context => Try(List(Rooms.Room), _)
-kept_rooms! = |{ db, person, access, .. }| {
+## The rooms the person asking sees, as they see them: those not archived,
+## or if `archived` those archived, that are public or that they are a
+## member of, or every one to an operator.
+kept_rooms! : Context, Bool => Try(List(Rooms.Room), _)
+kept_rooms! = |{ db, person, access, .. }, archived| {
 	rows : List({ id : Str, name : Str, about : Str, kind : Str, private : I64, open : I64, archived : I64, joined : I64, updated : I64 })
-	rows = Sqlite.query_many!({ db, query: "SELECT id, name, about, kind, private, open, archived, EXISTS (SELECT 1 FROM members WHERE members.room_id = rooms.id AND person_id = :person) AS joined, coalesce((SELECT max(created_at) FROM messages WHERE messages.room_id = rooms.id), 0) AS updated FROM rooms WHERE archived = 0 AND (private = 0 OR :operator = 1 OR EXISTS (SELECT 1 FROM members WHERE members.room_id = rooms.id AND person_id = :person)) ORDER BY created_at, id;", params: { person, operator: if (access == Operator) 1.I64 else 0 }, limits: Sqlite.default_query_limits })?
+	rows = Sqlite.query_many!({ db, query: "SELECT id, name, about, kind, private, open, archived, EXISTS (SELECT 1 FROM members WHERE members.room_id = rooms.id AND person_id = :person) AS joined, coalesce((SELECT max(created_at) FROM messages WHERE messages.room_id = rooms.id), 0) AS updated FROM rooms WHERE archived = :archived AND (private = 0 OR :operator = 1 OR EXISTS (SELECT 1 FROM members WHERE members.room_id = rooms.id AND person_id = :person)) ORDER BY created_at, id;", params: { person, operator: if (access == Operator) 1.I64 else 0, archived: if (archived) 1.I64 else 0 }, limits: Sqlite.default_query_limits })?
 	Ok(rows.map(|row| RoomStore.room(kept_of({ id: row.id, name: row.name, about: row.about, kind: row.kind, private: row.private, open: row.open, archived: row.archived }), { joined: row.joined == 1, updated: if (row.updated == 0) Err(Missing) else Ok(Chat.timestamp(row.updated)), me: person })))
 }
 
@@ -5841,7 +5869,7 @@ kept_call! = |context, room, asked| {
 			transaction.commit!()?
 			Ok(Ok(Accepted))
 		}
-		ListRooms => Ok(Ok(Rooms(kept_rooms!(context)?)))
+		ListRooms => Ok(Ok(Rooms(kept_rooms!(context, Bool.False)?)))
 		Approve(_) | Drop(_) => refused("a held reply is no room's to decide")
 		Retry({ message_id, .. }) => agent_retried!(context, room, message_id)
 		Stop({ root, member, .. }) => agent_stopped!(context, room, root, member)
@@ -6007,7 +6035,7 @@ rooms_call! = |context, asked| {
 	joined! = |room_id, joined| Sqlite.execute!({ db, query: "INSERT INTO room_joins (room_id, joined) VALUES (:room_id, :joined) ON CONFLICT (room_id) DO UPDATE SET joined = excluded.joined;", params: { room_id, joined: if (joined) 1.I64 else 0 } })
 	refused = |why| Ok(Ok(Rejected(why)))
 	match asked {
-		ListRooms => Ok(Ok(Rooms(kept_rooms!(context)?.concat(rooms))))
+		ListRooms => Ok(Ok(Rooms(kept_rooms!(context, Bool.False)?.concat(rooms))))
 		Approve(_) | Drop(_) => refused("a held reply is no room's to decide")
 		Retry(_) | Stop(_) => refused("the mock's agents answer at once")
 		Send(sending) =>
@@ -6049,7 +6077,7 @@ rooms_call! = |context, asked| {
 	}
 }
 
-## A rooms.v1 topic: the rooms, a room's members, or the entries of a
+## A rooms.v1 topic: the rooms, those archived, a room's members, or the entries of a
 ## room's top level or of a thread after the cursor, of the rooms the daemon
 ## keeps (`kept_update!`) and the mock's; or the inbox, the messages posted
 ## after the cursor that mention the person asking, by someone else, in the
@@ -6073,6 +6101,7 @@ rooms_update! = |context, wanted, subject| {
 		RoomMessages(room_id) => if (known(room_id)) room_entries!(context.db, wanted, room_id, "") else Ok(missing(room_id))
 		RoomThread({ room_id, root }) => if (known(room_id)) room_entries!(context.db, wanted, room_id, root) else Ok(missing(room_id))
 		RoomHeld => Ok(Protocol.snapshot(wanted, Held(held_replies!(context)?)))
+		RoomArchived => Ok(Protocol.snapshot(wanted, Rooms(kept_rooms!(context, Bool.True)?)))
 		RoomInbox =>
 			match Protocol.sequence(wanted) {
 				Err(error) => Ok(Protocol.failed(wanted, error))
@@ -6082,7 +6111,7 @@ rooms_update! = |context, wanted, subject| {
 					Ok(Protocol.room_appended(wanted, room_entries_of(rows)))
 				}
 			}
-		_ => Ok(Protocol.snapshot(wanted, Rooms(kept_rooms!(context)?.concat(rooms))))
+		_ => Ok(Protocol.snapshot(wanted, Rooms(kept_rooms!(context, Bool.False)?.concat(rooms))))
 	}
 }
 
