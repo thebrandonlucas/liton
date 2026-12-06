@@ -1,5 +1,6 @@
 import cap.Chat
 import cap.Rooms
+import cap.People
 import Base64
 
 ## The rooms the daemon keeps in its own tables, as `rooms.v1` shows them,
@@ -18,13 +19,9 @@ RoomStore := [].{
 	## and a member and an admin of the room.
 	Asker : { operator : Bool, member : Bool, admin : Bool }
 
-	## The id of a room named `name`: its letters and digits, lowercased,
-	## each run of anything else a hyphen, as `Front desk` is `front-desk`.
+	## The id of a room named `name` (`People.room_id`).
 	id_of_name : Str -> Str
-	id_of_name = |name| {
-		spaced = name.with_ascii_lowercased().to_utf8().map(|byte| if ((byte >= 'a' and byte <= 'z') or (byte >= '0' and byte <= '9')) byte else ' ')
-		Str.join_with(Str.from_utf8_lossy(spaced).split_on(" ").drop_if(|word| word == ""), "-")
-	}
+	id_of_name = People.room_id
 
 	## How a room's row keeps its kind.
 	kind_text : Rooms.Kind -> Str
@@ -53,6 +50,7 @@ RoomStore := [].{
 		..Rooms.room({ id: kept.id, provider: RoomStore.provider, name: kept.name, kind: RoomStore.kind_of(kept.kind) }),
 		topic: if (kept.about == "") Err(Missing) else Ok(kept.about),
 		private: kept.private,
+		archived: kept.archived,
 		joined,
 		updated,
 		me: Ok(me),
@@ -147,6 +145,19 @@ RoomStore := [].{
 		}
 	}
 
+	## Why the room `found` isn't renamed to `name` (`Update`), archived or
+	## restored, if it isn't: an archived room is restored before it changes.
+	change_refusal : Try(Kept, [NoRoom]), Str, [Update(Str), Archive, Restore] -> Try({}, Str)
+	change_refusal = |found, room_id, change|
+		match (found, change) {
+			(Err(NoRoom), _) => Err("there is no room ${room_id}")
+			(Ok(kept), Update(_)) if kept.archived => Err("#${kept.name} is archived: restore it first")
+			(Ok(_), Update(name)) if RoomStore.id_of_name(name) == "" => Err("a room's name needs a letter or digit")
+			(Ok(kept), Archive) if kept.archived => Err("#${kept.name} is archived already")
+			(Ok(kept), Restore) if !kept.archived => Err("#${kept.name} isn't archived")
+			_ => Ok({})
+		}
+
 	## The thread an entry of `event` belongs to: "" for the room's top
 	## level, else its root's id. A reaction is where its message, of root
 	## `root`, is; a thread's summary is at the top level, beside its root.
@@ -159,7 +170,6 @@ RoomStore := [].{
 		}
 }
 
-expect RoomStore.id_of_name(" Front  desk! 2") == "front-desk-2" and RoomStore.id_of_name("¡!") == ""
 expect [Channel, Forum, Direct, Announce].map(|kind| RoomStore.kind_of(RoomStore.kind_text(kind))) == [Channel, Forum, Direct, Announce]
 expect {
 	room = Ok({ id: "news", name: "News", about: "", kind: "Announce", private: Bool.False, open: Bool.False, archived: Bool.False })
@@ -175,6 +185,14 @@ expect {
 		and refused(room.map_ok(|kept| { ..kept, private: Bool.True }), { ..asker, member: Bool.False }, Join({ room_id: "news" })) == Err("there is no room news")
 		and refused(room.map_ok(|kept| { ..kept, archived: Bool.True }), asker, sent) == Err("there is no room news")
 		and refused(Err(NoRoom), asker, Leave({ room_id: "news" })) == Err("there is no room news")
+}
+expect {
+	room : Try(RoomStore.Kept, [NoRoom])
+	room = Ok({ id: "news", name: "News", about: "", kind: "Announce", private: Bool.False, open: Bool.False, archived: Bool.False })
+	archived = room.map_ok(|kept| { ..kept, archived: Bool.True })
+	changed = |found, change| RoomStore.change_refusal(found, "news", change)
+	(changed(room, Update("Updates")), changed(room, Update("¡!")), changed(archived, Update("Updates")), changed(room, Archive), changed(archived, Archive), changed(archived, Restore), changed(room, Restore), changed(Err(NoRoom), Archive))
+		== (Ok({}), Err("a room's name needs a letter or digit"), Err("#News is archived: restore it first"), Ok({}), Err("#News is archived already"), Ok({}), Err("#News isn't archived"), Err("there is no room news"))
 }
 expect {
 	reply = RoomStore.message({ id: "r1", room_id: "general", author: "bo", text: "yes", root: "m1", parent: "m1", created_at: 1_700_000_000_000 }, ["ada"])

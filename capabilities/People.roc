@@ -56,7 +56,11 @@ People := [].{
 	## their messages, and `Cancel` an invite not used, each answering
 	## `Accepted` or `Rejected` with why. `CreateRoom` makes a room of the
 	## box, for its invites to name, answering `RoomCreated` with its id, its
-	## name's letters and digits, lowercased, joined by hyphens. `AddMember`
+	## name's letters and digits, lowercased, joined by hyphens (`room_id`).
+	## `UpdateRoom` renames a room, keeping its id, messages and members, and
+	## sets its topic and whether it is private; `ArchiveRoom` takes it out of
+	## everyone's rooms, keeping its messages and files, and `RestoreRoom`
+	## brings it back, each asked as `CreateRoom` is. `AddMember`
 	## makes a person a member of a room, and its admin if `admin`, which an
 	## operator alone asks; `RemoveMember` takes them out, as an operator or
 	## an admin of the room. `Rename` names a person: yourself, or anyone as
@@ -66,9 +70,26 @@ People := [].{
 	## of its rooms at once, answering `Added` with its person's id;
 	## `SetAgent` changes what it answers with, its role and who approves it, and
 	## `Pause` stops or restarts its answers, each an operator's to ask.
-	Request : [Invite({ name : Str, role : Str, rooms : List(Str), agent : Bool }), Relink({ person : Str }), Remove({ person : Str }), Cancel({ id : Str }), CreateRoom({ name : Str, about : Str, kind : Rooms.Kind, private : Bool }), AddMember({ room : Str, person : Str, admin : Bool }), RemoveMember({ room : Str, person : Str }), Rename({ person : Str, name : Str }), AddAgent({ name : Str, rooms : List(Str), answers : Answers, approver : Str, role : Str }), SetAgent({ person : Str, answers : Answers, approver : Str, role : Str }), Pause({ person : Str, paused : Bool })]
+	Request : [Invite({ name : Str, role : Str, rooms : List(Str), agent : Bool }), Relink({ person : Str }), Remove({ person : Str }), Cancel({ id : Str }), CreateRoom({ name : Str, about : Str, kind : Rooms.Kind, private : Bool }), UpdateRoom({ room : Str, name : Str, about : Str, private : Bool }), ArchiveRoom({ room : Str }), RestoreRoom({ room : Str }), AddMember({ room : Str, person : Str, admin : Bool }), RemoveMember({ room : Str, person : Str }), Rename({ person : Str, name : Str }), AddAgent({ name : Str, rooms : List(Str), answers : Answers, approver : Str, role : Str }), SetAgent({ person : Str, answers : Answers, approver : Str, role : Str }), Pause({ person : Str, paused : Bool })]
 
 	Response : [Invited({ id : Str, secret : Str }), RoomCreated({ room_id : Str }), Added({ person : Str }), Accepted, Rejected(Str)]
+
+	## The id `CreateRoom` gives a room named `name`: its letters and digits,
+	## lowercased, each run of anything else a hyphen, as `Front desk` is
+	## `front-desk`.
+	room_id : Str -> Str
+	room_id = |name| {
+		spaced = name.with_ascii_lowercased().to_utf8().map(|byte| if ((byte >= 'a' and byte <= 'z') or (byte >= '0' and byte <= '9')) byte else ' ')
+		Str.join_with(Str.from_utf8_lossy(spaced).split_on(" ").drop_if(|word| word == ""), "-")
+	}
+}
+
+expect People.room_id(" Front  desk! 2") == "front-desk-2" and People.room_id("¡!") == ""
+
+expect {
+	asked : Try(List(People.Request), _)
+	asked = Json.parse("[{\"UpdateRoom\":{\"room\":\"front-desk\",\"name\":\"Lobby\",\"about\":\"Visitors\",\"private\":false}},{\"ArchiveRoom\":{\"room\":\"front-desk\"}},{\"RestoreRoom\":{\"room\":\"front-desk\"}}]")
+	asked == Ok([UpdateRoom({ room: "front-desk", name: "Lobby", about: "Visitors", private: Bool.False }), ArchiveRoom({ room: "front-desk" }), RestoreRoom({ room: "front-desk" })])
 }
 
 expect {

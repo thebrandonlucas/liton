@@ -223,6 +223,53 @@ try {
     assert.ok(answer.Err, "the call is refused");
     assert.equal((await liton(["room", "list"])).stdout.includes("back-room"), false);
   });
+  await step("an operator renames a room and sets its topic and privacy, its id and messages kept, which a staff member can't, nor archive it", async () => {
+    assert.deepEqual(await call(owner_token, "people.v1", { UpdateRoom: { room: "front-desk", name: "Reception", about: "Visitors", private: false } }), { Ok: "Accepted" });
+    assert.match((await liton(["room", "list"])).stdout, /^front-desk\tReception\tForum$/m);
+    const [listed, messages] = await polled(dana, ["rooms.v1", "rooms"], ["rooms.v1", "messages/front-desk"]);
+    assert.equal(listed.at(-1).Rooms.find((room) => room.id === "front-desk").topic, "Visitors");
+    assert.ok(posted(messages).includes("The 3 o'clock delivery is in."));
+    assert.deepEqual(await call(owner_token, "people.v1", { UpdateRoom: { room: "front-desk", name: "¡!", about: "", private: false } }), { Ok: { Rejected: "a room's name needs a letter or digit" } });
+    for (const request of [{ UpdateRoom: { room: "front-desk", name: "Mine", about: "", private: false } }, { ArchiveRoom: { room: "front-desk" } }]) {
+      assert.deepEqual(await call(dana, "people.v1", request), { Err: { code: "Refused", message: "this device's role, staff, can't use people.v1" } });
+    }
+  });
+  await step("archiving a room takes it out of everyone's rooms, keeping its messages, lists it as archived, and restoring brings it back", async () => {
+    const archived = await liton(["room", "archive", "front-desk"]);
+    assert.equal(archived.code, 0, archived.stderr);
+    assert.equal((await liton(["room", "list"])).stdout.includes("front-desk"), false);
+    assert.equal((await rooms(dana, "ListRooms")).Ok.Rooms.some((room) => room.id === "front-desk"), false);
+    assert.deepEqual(await rooms(dana, { Send: { room_id: "front-desk", text: "Anyone?", place: "TopLevel", mentions: [] } }), { Ok: { Rejected: "there is no room front-desk" } });
+    const [listed] = await polled(owner_token, ["rooms.v1", "archived"]);
+    assert.deepEqual(listed.at(-1).Rooms.map((room) => [room.id, room.name, room.archived]), [["front-desk", "Reception", true]]);
+    assert.deepEqual(await call(owner_token, "people.v1", { ArchiveRoom: { room: "front-desk" } }), { Ok: { Rejected: "#Reception is archived already" } });
+    assert.deepEqual(await call(owner_token, "people.v1", { CreateRoom: { name: "Front desk", about: "", kind: "Channel", private: false } }), { Ok: { Rejected: "there is a room front-desk already" } });
+    const restored = await liton(["room", "restore", "front-desk"]);
+    assert.equal(restored.code, 0, restored.stderr);
+    assert.match((await liton(["room", "list"])).stdout, /^front-desk\tReception\tForum$/m);
+    const [messages, none] = await polled(dana, ["rooms.v1", "messages/front-desk"], ["rooms.v1", "archived"]);
+    assert.ok(posted(messages).includes("The 3 o'clock delivery is in."));
+    assert.deepEqual(none.at(-1).Rooms, []);
+    const again = await liton(["room", "restore", "front-desk"]);
+    assert.equal(again.code, 1);
+    assert.match(again.stderr, /#Reception isn't archived/);
+    const [audit] = await polled(owner_token, ["people.v1", "audit"]);
+    const actions = audit.at(-1).Audit.map((entry) => entry.action);
+    for (const action of ["room.updated", "room.archived", "room.restored"]) assert.ok(actions.includes(action), action);
+  });
+  await step("a setup's room renamed keeps its name after a restart, and archived isn't made again", async () => {
+    assert.deepEqual(await call(owner_token, "people.v1", { UpdateRoom: { room: "general", name: "Lobby", about: "Everyone", private: false } }), { Ok: "Accepted" });
+    assert.equal(await stop(), 0);
+    start();
+    await answering();
+    assert.match((await liton(["room", "list"])).stdout, /^general\tLobby\tChannel$/m);
+    assert.deepEqual(await call(owner_token, "people.v1", { ArchiveRoom: { room: "general" } }), { Ok: "Accepted" });
+    assert.equal(await stop(), 0);
+    start();
+    await answering();
+    assert.equal((await liton(["room", "list"])).stdout.includes("general"), false);
+    assert.deepEqual(await call(owner_token, "people.v1", { RestoreRoom: { room: "general" } }), { Ok: "Accepted" });
+  });
   await step("removing a person signs them out and takes them out of their rooms, and the owner stays", async () => {
     const [people] = await polled(owner_token, ["people.v1", "people"]);
     const owner_id = people.at(-1).People.people.find((person) => person.owner).id;

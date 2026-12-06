@@ -711,12 +711,21 @@ It keeps a message's files, each of up to 10 MB, and `GET
 /liton/v1/room-files/<id>` answers one to whoever may see its room, as its
 type, which never changes: an image to show, anything else as a download by
 its name (`Content-Disposition: attachment`).
+An archived room is in no one's `rooms` and refuses every request, but its
+messages, members and files are kept; the topic `archived` lists the
+archived rooms the person asking would see were they not, as `rooms` does.
+A room's id never changes: renamed, it keeps its id, so a setup's room,
+which the daemon makes at start unless it has one of that id, is neither
+made again under its old name nor brought back once archived.
 The box's people are people.v1's: its topic `people` lists them, each
 `{"id", "name", "role", "agent", "owner", "passkeys", "devices"}`, with the
 invites not used, the roles whoever asks may invite into and the agents
 added, and its
 requests invite (`Invite`, `Relink`), remove (`Remove`), rename (`Rename`),
-cancel an invite (`Cancel`), make a room (`CreateRoom`) and add or take a
+cancel an invite (`Cancel`), make a room (`CreateRoom`), rename it and set
+its topic and whether it is private (`UpdateRoom`, `{"room", "name",
+"about", "private"}`), archive and restore it (`ArchiveRoom`,
+`RestoreRoom`, `{"room"}`), and add or take a
 person out of one (`AddMember`, `RemoveMember`). Its topic `audit`, which
 operators alone follow, is the latest 200 changes to people, passkeys,
 devices, invites, rooms and their members, who made each and when.

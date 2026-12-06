@@ -100,7 +100,7 @@ PeopleDesk := [].{
 					}
 					SetAgent({ person, answers, approver, role }) => { ..so_far, people: so_far.people.map(|listed| if (listed.id == person) { ..listed, role } else listed), agents: so_far.agents.map(|listed| if (listed.person == person) { ..listed, answers, approver } else listed) }
 					Pause({ person, paused }) => { ..so_far, agents: so_far.agents.map(|listed| if (listed.person == person) { ..listed, paused } else listed) }
-					Relink(_) | CreateRoom(_) | AddMember(_) | RemoveMember(_) | Rename(_) => so_far
+					Relink(_) | CreateRoom(_) | UpdateRoom(_) | ArchiveRoom(_) | RestoreRoom(_) | AddMember(_) | RemoveMember(_) | Rename(_) => so_far
 				},
 		)
 
