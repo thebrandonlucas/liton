@@ -202,6 +202,10 @@ try {
     assert.equal((await mcp(staff, 7, "tools/call", { name: "read_file", arguments: { file_id: "nothing" } })).result.isError, true);
     const download = await fetch(`${daemon}/liton/v1/room-files/${file.id}`, { headers: { Authorization: `Bearer ${staff}` } });
     assert.deepEqual([download.status, download.headers.get("content-disposition"), Buffer.from(await download.arrayBuffer()).equals(spreadsheet)], [200, 'attachment; filename="prices.xlsx"', true]);
+    const preview = await fetch(`${daemon}/liton/v1/room-files/${file.id}/preview`, { headers: { Authorization: `Bearer ${staff}` } });
+    const page = await preview.text();
+    assert.deepEqual([preview.status, preview.headers.get("content-type"), preview.headers.get("content-disposition"), preview.headers.get("content-security-policy")], [200, "text/html; charset=utf-8", "inline", "default-src 'none'; style-src 'unsafe-inline'; sandbox"]);
+    assert.ok(page.endsWith("<table><caption>Prices</caption><tr><th>Item</th><th>Price</th></tr><tr><td>Bolt</td><td>0.25</td></tr></table>"), page);
   });
   await step("an agent asked for a quote makes a PDF and attaches it to its reply, which downloads from the thread; outside a session's thread attach_file says why", async () => {
     const root = await mention("@Scout send me a quote for 4 bolts");
@@ -212,6 +216,9 @@ try {
     const pdf = Buffer.from(await download.arrayBuffer());
     assert.deepEqual([download.status, download.headers.get("content-disposition"), pdf.subarray(0, 8).toString(), pdf.length], [200, 'attachment; filename="quote.pdf"', "%PDF-1.4", reply.files[0].size]);
     assert.ok(pdf.toString("latin1").includes("(Quote) Tj"));
+    // Shown in place, in the browser's viewer, which a sandbox would block.
+    const preview = await fetch(`${daemon}/liton/v1/room-files/${reply.files[0].id}/preview`, { headers: { Authorization: `Bearer ${staff}` } });
+    assert.deepEqual([preview.status, preview.headers.get("content-type"), preview.headers.get("content-disposition"), preview.headers.get("content-security-policy"), Buffer.from(await preview.arrayBuffer()).equals(pdf)], [200, "application/pdf", "inline", "frame-ancestors 'self'", true]);
     const outside = await mcp(staff, 8, "tools/call", { name: "attach_file", arguments: { name: "notes.md", content: "# Notes" } });
     assert.deepEqual([outside.result.isError, outside.result.content[0].text], [true, "attach_file attaches a file to your reply in a room's thread, so it works in a room agent's session alone"]);
     // A spreadsheet's rows run past 64 KB; the face reads the message whole.

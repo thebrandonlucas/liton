@@ -710,7 +710,13 @@ such as "you aren't a member of this room: ask one of its admins to add you".
 It keeps a message's files, each of up to 10 MB, and `GET
 /liton/v1/room-files/<id>` answers one to whoever may see its room, as its
 type, which never changes: an image to show, anything else as a download by
-its name (`Content-Disposition: attachment`).
+its name (`Content-Disposition: attachment`). `GET
+/liton/v1/room-files/<id>/preview` shows it in place: a PDF or an image as
+itself, inline, a PDF framed by pages of the daemon alone and unsandboxed,
+since a browser's PDF viewer won't open in a sandbox; a spreadsheet's first
+sheet, its first 500 rows, as an HTML table; and a Word document's, a
+presentation's or a text file's text, as an agent reads it, as an HTML page,
+each sandboxed with no scripts. Another file answers 415 with why.
 The box's people are people.v1's: its topic `people` lists them, each
 `{"id", "name", "role", "agent", "owner", "passkeys", "devices"}`, with the
 invites not used, the roles whoever asks may invite into and the agents

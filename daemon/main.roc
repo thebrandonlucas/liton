@@ -130,6 +130,7 @@ import transformers.NeedsYou
 import transformers.Transformer
 import Auth
 import Base64
+import Documents
 import McpFace
 import Office
 import RoomAgents
@@ -5406,17 +5407,30 @@ room_files_kept! = |transaction, room_id, { author, root }, files| {
 ## Answers GET /liton/v1/room-files/<id>: a file a message of a room
 ## carries, to whoever sees the room, as its type, which never changes:
 ## an image to show, anything else to download by its name. Its own
-## scripts, as an SVG's, don't run.
+## scripts, as an SVG's, don't run. GET /liton/v1/room-files/<id>/preview
+## shows it in place (`Documents.preview`): a PDF as itself, in the
+## browser's viewer, which a sandboxed page can't open, so only pages of
+## this site may frame it; anything else as a page of HTML, sandboxed.
 room_file! : Context, Str => Try(Response, _)
-room_file! = |context, id|
+room_file! = |context, asked| {
+	(id, previewed) = if (asked.ends_with("/preview")) (asked.drop_suffix("/preview"), Bool.True) else (asked, Bool.False)
+	strict = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+	served = |type, disposition, policy, bytes| Ok(Response.from_status(200).with_headers([{ name: "Content-Type", value: type }, { name: "Content-Disposition", value: disposition }, { name: "Cache-Control", value: "private, max-age=31536000, immutable" }, { name: "X-Content-Type-Options", value: "nosniff" }, { name: "Content-Security-Policy", value: policy }]).with_body(bytes))
 	match room_file_seen!(context, id)? {
 		Err(why) => Ok(text(404, why))
+		Ok(file) if previewed =>
+			match Documents.preview(file) {
+				Itself if Documents.kind_of(file.name, file.mime_type) == Pdf => served("application/pdf", "inline", "frame-ancestors 'self'", file.bytes)
+				Itself => served(file.mime_type, "inline", strict, file.bytes)
+				Page(html) => served("text/html; charset=utf-8", "inline", strict, html.to_utf8())
+				Unpreviewable(why) => Ok(text(415, why))
+			}
 		Ok(file) => {
 			shown = file.mime_type.starts_with("image/") and !file.mime_type.starts_with("image/svg")
-			disposition = if (shown) "inline" else "attachment; filename=\"${header_file_name(file.name)}\""
-			Ok(Response.from_status(200).with_headers([{ name: "Content-Type", value: file.mime_type }, { name: "Content-Disposition", value: disposition }, { name: "Cache-Control", value: "private, max-age=31536000, immutable" }, { name: "X-Content-Type-Options", value: "nosniff" }, { name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; sandbox" }]).with_body(file.bytes))
+			served(file.mime_type, if (shown) "inline" else "attachment; filename=\"${header_file_name(file.name)}\"", strict, file.bytes)
 		}
 	}
+}
 
 ## A file's name as Content-Disposition quotes it: without quotes,
 ## backslashes or control characters, which would end the header or the

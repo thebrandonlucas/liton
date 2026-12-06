@@ -38,6 +38,46 @@ Documents := [].{
 		}
 	}
 
+	## How a file shows in place: a PDF or an image as itself, in the
+	## browser's viewer; a spreadsheet's first sheet as a table, its first
+	## `preview_rows` rows; and what else liton reads (`read`) as its text;
+	## each of these a page of HTML. Or why it can't be shown.
+	Preview : [Itself, Page(Str), Unpreviewable(Str)]
+
+	## The most rows of a sheet a preview shows.
+	preview_rows : U64
+	preview_rows = 500
+
+	## How the file `name` of the type `mime_type` shows in place.
+	preview : { name : Str, mime_type : Str, bytes : List(U8) } -> Preview
+	preview = |file| {
+		page = |body| Page("<!doctype html><meta charset=\"utf-8\"><title>${Documents.escaped(file.name)}</title><style>body{margin:8px;font:13px system-ui,sans-serif;color-scheme:light dark}table{border-collapse:collapse}th,td{border:1px solid #8886;padding:2px 6px;text-align:left;vertical-align:top;white-space:pre-wrap}caption{padding:4px 0;font-weight:600;text-align:left}pre{margin:0;font:13px ui-monospace,monospace;white-space:pre-wrap}</style>${body}")
+		match Documents.kind_of(file.name, file.mime_type) {
+			Pdf | Image => Itself
+			Excel =>
+				match Documents.sheets(file.bytes) {
+					Ok([{ name, cells: Ok({ rows, .. }) }, ..]) => {
+						cell = |tag, value| "<${tag}>${Documents.escaped(value)}</${tag}>"
+						shown = rows.take_first(Documents.preview_rows).map_with_index(|row, index| "<tr>${Str.join_with(row.map(|value| cell(if (index == 0) "th" else "td", value)), "")}</tr>")
+						more = if (rows.len() > Documents.preview_rows) "<p>…and ${(rows.len() - Documents.preview_rows).to_str()} more rows</p>" else ""
+						page("<table><caption>${Documents.escaped(name)}</caption>${Str.join_with(shown, "")}</table>${more}")
+					}
+					Ok([{ cells: Err(why), .. }, ..]) | Err(why) => Unpreviewable("${file.name} can't be read: ${why}")
+					Ok([]) => page("<p>This spreadsheet has no sheets.</p>")
+				}
+			_ =>
+				match Documents.read(file) {
+					Text(text) => page("<pre>${Documents.escaped(text)}</pre>")
+					Unreadable(why) => Unpreviewable(why)
+					Image | Pdf => Itself
+				}
+		}
+	}
+
+	## Text as HTML shows it, its markup characters escaped.
+	escaped : Str -> Str
+	escaped = |text| text.replace_each("&", "&amp;").replace_each("<", "&lt;").replace_each(">", "&gt;").replace_each("\"", "&quot;")
+
 	## The kind of a file, by its type or else its name's extension.
 	kind_of : Str, Str -> [Word, Excel, PowerPoint, Pdf, Image, Other]
 	kind_of = |name, mime_type| {
@@ -254,6 +294,23 @@ Documents := [].{
 	## rows and then the formulas its cells hold, by cell.
 	sheets_text : List(U8) -> Try(Str, Str)
 	sheets_text = |archive|
+		Documents.sheets(archive).map_ok(
+			|read_sheets| {
+				texts = read_sheets.map(
+					|sheet|
+						match sheet.cells {
+							Ok(cells) => "## Sheet ${sheet.name}\n${Documents.cells_text(cells)}"
+							Err(why) => "## Sheet ${sheet.name}\n(it can't be read: ${why})"
+						},
+				)
+				Str.join_with(texts, "\n\n")
+			},
+		)
+
+	## A spreadsheet's sheets in its order, each by its name with its
+	## cells (`sheet_cells`), or why they can't be read.
+	sheets : List(U8) -> Try(List({ name : Str, cells : Try(Cells, Str) }), Str)
+	sheets = |archive|
 		match (Documents.xml_part(archive, "xl/workbook.xml"), Documents.xml_part(archive, "xl/_rels/workbook.xml.rels")) {
 			(Ok(workbook), Ok(relations)) => {
 				shared = Documents.shared_strings(Documents.xml_part(archive, "xl/sharedStrings.xml") ?? [])
@@ -264,24 +321,22 @@ Documents := [].{
 							_ => Err(NotRelationship)
 						},
 				)
-				sheets = workbook.keep_oks(
+				named = workbook.keep_oks(
 					|token|
 						match token {
 							Open({ name: "sheet", attributes, .. }) => Ok((Documents.attribute(attributes, "name"), Documents.attribute(attributes, "r:id")))
 							_ => Err(NotSheet)
 						},
 				)
-				texts = sheets.map(
-					|(sheet_name, relation)| {
-						target = relation_targets.find_first(|(id, _)| id == relation).map_ok(|(_, found)| found) ?? ""
-						path = if (target.starts_with("/")) target.drop_prefix("/") else "xl/${target}"
-						match Documents.xml_part(archive, path) {
-							Ok(tokens) => "## Sheet ${sheet_name}\n${Documents.sheet_text(tokens, shared)}"
-							Err(why) => "## Sheet ${sheet_name}\n(it can't be read: ${why})"
-						}
-					},
+				Ok(
+					named.map(
+						|(sheet_name, relation)| {
+							target = relation_targets.find_first(|(id, _)| id == relation).map_ok(|(_, found)| found) ?? ""
+							path = if (target.starts_with("/")) target.drop_prefix("/") else "xl/${target}"
+							{ name: sheet_name, cells: Documents.xml_part(archive, path).map_ok(|tokens| Documents.sheet_cells(tokens, shared)) }
+						},
+					),
 				)
-				Ok(Str.join_with(texts, "\n\n"))
 			}
 			(Err(why), _) | (_, Err(why)) => Err(why)
 		}
@@ -304,10 +359,13 @@ Documents := [].{
 		folded.strings
 	}
 
-	## A sheet's cells as CSV rows from its first, each value at its
-	## column, then the formulas it holds, as `D5: =SUM(D2:D4)`.
-	sheet_text : List(Token), List(Str) -> Str
-	sheet_text = |tokens, shared| {
+	## A sheet's values in rows from its first, each value at its column,
+	## and the formulas it holds, as `D5: =SUM(D2:D4)`.
+	Cells : { rows : List(List(Str)), formulas : List(Str) }
+
+	## A sheet's cells (`Cells`).
+	sheet_cells : List(Token), List(Str) -> Cells
+	sheet_cells = |tokens, shared| {
 		folded = tokens.fold(
 			{ cells: [], formulas: [], reference: "", kind: "", value: "", formula: "", reading: None },
 			|so_far, token|
@@ -340,12 +398,17 @@ Documents := [].{
 		rows = List.repeat("", last_row).map_with_index(
 			|_, row| {
 				in_row = folded.cells.keep_if(|cell| cell.row == row + 1)
-				values = List.repeat("", last_column).map_with_index(|_, column| in_row.find_first(|cell| cell.column == column + 1).map_ok(|cell| Documents.csv_value(cell.value)) ?? "")
-				Str.join_with(values, ",")
+				List.repeat("", last_column).map_with_index(|_, column| in_row.find_first(|cell| cell.column == column + 1).map_ok(|cell| cell.value) ?? "")
 			},
 		)
-		formulas = if (folded.formulas.is_empty()) "" else "\n\nFormulas:\n${Str.join_with(folded.formulas, "\n")}"
-		"${Str.join_with(rows, "\n")}${formulas}"
+		{ rows, formulas: folded.formulas }
+	}
+
+	## A sheet's cells as CSV rows, then the formulas it holds.
+	cells_text : Cells -> Str
+	cells_text = |{ rows, formulas }| {
+		listed = if (formulas.is_empty()) "" else "\n\nFormulas:\n${Str.join_with(formulas, "\n")}"
+		"${Str.join_with(rows.map(|row| Str.join_with(row.map(Documents.csv_value), ",")), "\n")}${listed}"
 	}
 
 	## The row and column, each from 1, of a cell's reference such as `B12`.
@@ -379,7 +442,28 @@ expect {
 	strings = "<sst><si><t>Item</t></si><si><r><t>Pri</t></r><r><t>ce</t></r></si><si><t>Bolt, M6</t></si></sst>"
 	sheet = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c></row><row r=\"2\"><c r=\"A2\" t=\"s\"><v>2</v></c><c r=\"B2\"><v>0.25</v></c></row><row r=\"4\"><c r=\"B4\"><f>SUM(B2:B3)</f><v>0.25</v></c></row></sheetData></worksheet>"
 	archive = Zip.zipped([{ name: "xl/workbook.xml", bytes: workbook.to_utf8() }, { name: "xl/_rels/workbook.xml.rels", bytes: relations.to_utf8() }, { name: "xl/sharedStrings.xml", bytes: strings.to_utf8() }, { name: "xl/worksheets/sheet1.xml", bytes: sheet.to_utf8() }])
+	shown =
+		match Documents.preview({ name: "prices.xlsx", mime_type: "", bytes: archive }) {
+			Page(html) => html.split_on("</style>").last() ?? ""
+			_ => ""
+		}
 	Documents.read({ name: "prices.xlsx", mime_type: "", bytes: archive }) == Text("## Sheet Prices\nItem,Price\n\"Bolt, M6\",0.25\n,\n,0.25\n\nFormulas:\nB4: =SUM(B2:B3)")
+		and shown == "<table><caption>Prices</caption><tr><th>Item</th><th>Price</th></tr><tr><td>Bolt, M6</td><td>0.25</td></tr><tr><td></td><td></td></tr><tr><td></td><td>0.25</td></tr></table>"
+}
+
+# A PDF or an image shows as itself; text, escaped; what liton can't read, not at all.
+expect {
+	page = |name, text| Documents.preview({ name, mime_type: "", bytes: text.to_utf8() })
+	page("quote.pdf", "%PDF") == Itself
+		and Documents.preview({ name: "shot.png", mime_type: "image/png", bytes: [] }) == Itself
+		and (
+			match page("notes.md", "<b>&") {
+				Page(html) => html.ends_with("<pre>&lt;b&gt;&amp;</pre>") and html.contains("<title>notes.md</title>")
+				_ => Bool.False
+			}
+		)
+		and page("a.xlsx", "x") == Unpreviewable("a.xlsx can't be read: it isn't a ZIP archive")
+		and Documents.preview({ name: "x.bin", mime_type: "", bytes: [0xff] }) == Unpreviewable("liton reads text, PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files and images, and x.bin is none of these")
 }
 
 # A Word document's heading, list item, paragraph and table.
