@@ -6076,7 +6076,7 @@ rooms_call! = |context, asked| {
 	}
 }
 
-## A rooms.v1 topic: the rooms, a room's members, or the entries of a
+## A rooms.v1 topic: the rooms, those archived, a room's members, or the entries of a
 ## room's top level or of a thread after the cursor, of the rooms the daemon
 ## keeps (`kept_update!`) and the mock's; or the inbox, the messages posted
 ## after the cursor that mention the person asking, by someone else, in the

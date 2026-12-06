@@ -20,6 +20,7 @@ import cap.Workspaces
 import setup.Default
 import setup.Grid
 import setup.Setup
+import ChannelDesk
 import Highlight
 import History
 import HostDesk
@@ -310,6 +311,13 @@ Model := [].{
 		## The rooms whose rows Rooms panes have scrolled out of view, as the
 		## browser last told, by their ids.
 		rooms_out_of_view : List(Str),
+
+		## The channel dialog open (ui/ChannelDesk.roc); the archived rooms
+		## as polls last answered them, and whether Rooms panes show them,
+		## which polls them.
+		channel : ChannelDesk.Form,
+		rooms_archived : List(Rooms.Room),
+		archived_shown : Bool,
 
 		## The themes settings offer and the one a snapshot naming none shows:
 		## the daemon's setup's, or liton's own until it offers some. `theme`
@@ -640,6 +648,9 @@ Model := [].{
 				room_asks: [],
 				room_search: "",
 				rooms_out_of_view: [],
+				channel: ChannelDesk.closed,
+				rooms_archived: [],
+				archived_shown: Bool.False,
 				themes: Default.setup.themes,
 				default_theme: Default.setup.default_theme,
 				theme: restored.map_ok(|loaded| loaded.theme) ?? Default.developer.snapshot.theme,
@@ -2601,7 +2612,7 @@ Model := [].{
 			(if (room_id.is_empty()) [] else [RoomMessages(room_id), RoomMembers(room_id)]).concat(if (root.is_empty()) [] else [RoomThread({ room_id, root })])
 		}
 		rooms_shown = laid_out.keep_if(|shown| ["rooms", "room", "thread", "members"].contains(shown.widget) and Model.pane_visible(state, shown.id))
-		rooms = if (offered(Capability.rooms_v1) and !rooms_shown.is_empty()) rooms_shown.keep_if(|shown| shown.widget != "rooms").join_map(room_topics).prepend(RoomList) else []
+		rooms = if (offered(Capability.rooms_v1) and !rooms_shown.is_empty()) rooms_shown.keep_if(|shown| shown.widget != "rooms").join_map(room_topics).prepend(RoomList).concat(if (state.archived_shown and Model.manages_channels(state) and rooms_shown.any(|shown| shown.widget == "rooms")) [RoomArchived] else []) else []
 		# The schedules, and the runs of the one opened, while a Schedules
 		# pane is on screen.
 		schedules = if (offered(Capability.schedules_v1) and laid_out.any(|shown| shown.widget == "schedules" and Model.pane_visible(state, shown.id))) [ScheduleList].concat(if (state.schedules.opened.is_empty() or state.schedules.opened.starts_with("creating:")) [] else [ScheduleRuns(state.schedules.opened)]) else []
@@ -2767,6 +2778,7 @@ Model := [].{
 				else
 					{ ..state, timelines: state.timelines.append({ session_id, entries: [entry] }) }
 			(_, Items(items)) => { ..state, attention: items }
+			(RoomArchived, Rooms(listed)) => { ..state, rooms_archived: listed }
 			(_, Rooms(listed)) => { ..state, rooms: listed }
 			(RoomMembers(room_id), Members(members)) => { ..state, room_members: state.room_members.drop_if(|known| known.room_id == room_id).append({ room_id, members }) }
 			(RoomMessages(room_id), RoomEntry(entry)) => Model.logged(state, room_id, "", [entry])
@@ -5669,13 +5681,14 @@ Model := [].{
 		}
 	}
 
-	## The rooms as the daemon last listed them, with the joins and leaves on
-	## their way applied.
+	## The rooms as the daemon last listed them, with the channels made,
+	## edited, archived and restored, and the joins and leaves, on their way
+	## applied.
 	rooms_listed : State -> List(Rooms.Room)
 	rooms_listed = |state| {
 		joined = |listed, room_id, member| listed.map(|room| if (room.id == room_id) { ..room, joined: member } else room)
 		state.room_asks.fold(
-			state.rooms,
+			ChannelDesk.shown_rooms(state.rooms, state.rooms_archived, state.people.asked.map(|asked| asked.request)),
 			|listed, asked|
 				match asked.request {
 					Join({ room_id }) => joined(listed, room_id, Bool.True)
@@ -5683,6 +5696,60 @@ Model := [].{
 					_ => listed
 				},
 		)
+	}
+
+	## The archived rooms as the daemon last listed them, with those archived
+	## and restored on their way applied.
+	archived_listed : State -> List(Rooms.Room)
+	archived_listed = |state| ChannelDesk.shown_archived(state.rooms_archived, state.rooms, state.people.asked.map(|asked| asked.request))
+
+	## Whether the person asking may make, edit and delete channels: whoever
+	## people.v1 is offered to, as it is to make rooms.
+	manages_channels : State -> Bool
+	manages_channels = |state| state.capabilities.contains(Capability.people_v1) and !state.locked
+
+	## Opens the channel dialog `dialog`, closing the menu that opened it.
+	open_channel : State, ChannelDesk.Dialog -> State
+	open_channel = |state, dialog| {
+		room_id =
+			match dialog {
+				Editing(shown) | Deleting(shown) => shown
+				_ => ""
+			}
+		{ ..state, channel: ChannelDesk.opened(dialog, Model.room_of(state, room_id)), menu: "" }
+	}
+
+	## The channel dialog changed by `change`, without why it failed.
+	with_channel : State, (ChannelDesk.Form -> ChannelDesk.Form) -> State
+	with_channel = |state, change| { ..state, channel: { ..change(state.channel), failed: "" } }
+
+	## Sends what the channel dialog asks, shown at once: a channel made
+	## opens; or says why it can't be sent.
+	save_channel : State -> State
+	save_channel = |state| {
+		form = state.channel
+		room_id =
+			match form.dialog {
+				Editing(shown) | Deleting(shown) => shown
+				_ => ""
+			}
+		match ChannelDesk.request_of(form, Model.room_of(state, room_id)) {
+			Err(why) => { ..state, channel: { ..form, failed: why } }
+			Ok(CreateRoom(made)) => Model.open(Model.ask_people({ ..state, channel: ChannelDesk.closed }, CreateRoom(made)), Room(People.room_id(made.name)))
+			Ok(request) => Model.ask_people({ ..state, channel: ChannelDesk.closed }, request)
+		}
+	}
+
+	## Shows or hides the archived channels under Rooms panes' rooms, asking
+	## for them at once.
+	toggle_archived : State -> State
+	toggle_archived = |state| Model.poll({ ..state, archived_shown: !state.archived_shown })
+
+	## Opens Settings' People adding an agent into the room `room_id`.
+	add_agent_to : State, Str -> State
+	add_agent_to = |state, room_id| {
+		opened = Model.open_agent(Model.show_section(if (state.show_settings) state else Model.toggle_settings(state), "people"), "")
+		{ ..opened, people: { ..opened.people, agent: { ..opened.people.agent, rooms: [room_id] } }, menu: "" }
 	}
 
 	## The rooms a Rooms pane lists, those whose name or topic has what is

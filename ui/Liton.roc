@@ -31,6 +31,7 @@ import Drag
 import Wallpaper
 import Spinner
 import History
+import ChannelDesk
 import HostDesk
 import LimitDesk
 import PeopleDesk
@@ -171,6 +172,7 @@ Liton := [].{
 					|| Engine.text(""),
 				),
 				Liton.report_dialog(model),
+				Liton.channel_dialog(model),
 				Liton.palette(model),
 				Liton.shortcuts(model),
 				Pairing.screen(model),
@@ -1477,6 +1479,107 @@ Liton := [].{
 		)
 	}
 
+	## The dialog making a channel, its name, topic, kind and whether it is
+	## private; editing one, its name, topic and whether it is private; or
+	## deleting one, once its name is typed, which archives it.
+	channel_dialog : State(Ctx, Model.State) -> Elem(Ctx)
+	channel_dialog = |model| {
+		form = model.signal().map(|state| state.channel)
+		set = |change| model.set_value(|state, text| Model.with_channel(state, |shown| change(shown, text)))
+		close = model.update(|state| { ..state, channel: ChannelDesk.closed })
+		named = model.signal().map(
+			|state|
+				match state.channel.dialog {
+					Editing(room_id) | Deleting(room_id) => Model.room_of(state, room_id).name
+					_ => ""
+				},
+		)
+		deleting = form.map(
+			|shown|
+				match shown.dialog {
+					Deleting(_) => Bool.True
+					_ => Bool.False
+				},
+		)
+		title = form.map2(
+			named,
+			|shown, name|
+				match shown.dialog {
+					Creating => "New channel"
+					Editing(_) => "Edit #${name}"
+					_ => "Delete #${name}"
+				},
+		)
+		Engine.when(
+			form.map(|shown| shown.dialog != Closed),
+			||
+				Html.div(
+					"palette-layer",
+					[
+						Html.div_attrs([Engine.class("palette-backdrop"), Engine.on_click(close)], []),
+						Html.section_attrs(
+							"Channel",
+							[Engine.class("palette host-dialog channel-dialog"), Engine.attr("role", "dialog")],
+							[
+								Html.form(
+									"Channel",
+									[Engine.on("submit", model.update(Model.save_channel))],
+									[
+										Html.h2_s(title, []),
+										Engine.when(
+											deleting,
+											||
+												Html.div(
+													"host-fields",
+													[
+														Html.p_s(named.map(|name| "#${name} leaves everyone's rooms at once. Its messages and files are kept, and an operator can restore it from Archived channels. Type its name to delete it."), [Engine.class("help")]),
+														Html.text_input(Engine.const("Channel name"), "text", form.map(|shown| shown.typed), [Engine.attr_s("placeholder", named), Engine.attr("autocomplete", "off"), Engine.attr("spellcheck", "false")], set(|shown, typed| { ..shown, typed })),
+													],
+												),
+											||
+												Html.div(
+													"host-fields",
+													[
+														Html.text_input(Engine.const("Name"), "text", form.map(|shown| shown.name), [Engine.attr("placeholder", "Name, such as Front desk"), Engine.attr("autocomplete", "off")], set(|shown, name| { ..shown, name })),
+														Html.text_input(Engine.const("Topic"), "text", form.map(|shown| shown.about), [Engine.attr("placeholder", "Topic (optional)")], set(|shown, topic| { ..shown, about: topic })),
+														Engine.when(
+															form.map(|shown| shown.dialog == Creating),
+															|| Dropdown.select(Engine.const("Kind"), form.map(|shown| Str.inspect(shown.kind)), [], [Dropdown.option("Channel", "Text channel"), Dropdown.option("Forum", "Forum"), Dropdown.option("Announce", "Announcements")], set(|shown, text| { ..shown, kind: if (text == "Forum") Forum else if (text == "Announce") Announce else Channel })),
+															|| Engine.text(""),
+														),
+														Engine.element("label", [Engine.class("toggle")], [Html.checkbox(Engine.const("Private"), form.map(|shown| shown.private), [], model.set_value(|state, checked| Model.with_channel(state, |shown| { ..shown, private: checked }))), Engine.text("Private: only its members and operators see it")]),
+													],
+												),
+										),
+										Html.p_s(form.map(|shown| shown.failed), [Engine.class("pair-failed"), Engine.attr("role", "alert"), Engine.test_id("channel-failed")]),
+										Html.div(
+											"host-actions",
+											[
+												Html.button("Cancel", [], close),
+												Html.button_s(
+													form.map(
+														|shown|
+															match shown.dialog {
+																Creating => "Create channel"
+																Editing(_) => "Save"
+																_ => "Delete channel"
+															},
+													),
+													[Engine.attr("type", "submit"), Engine.class_s(deleting.map(|yes| if (yes) "danger" else "primary")), Html.boolean("disabled", deleting.map2(form.map2(named, |shown, name| shown.typed.trim() != name), |yes, mistyped| yes and mistyped))],
+													model.update(Model.save_channel),
+												),
+											],
+										),
+									],
+								),
+							],
+						),
+					],
+				),
+			|| Engine.text(""),
+		)
+	}
+
 	## The dialog adding a host, or changing one: its kind and name only
 	## while adding, its target, label and password or token, which is sent
 	## once and never shown again.
@@ -2134,7 +2237,8 @@ Liton := [].{
 												Html.div(
 													"pane-heading",
 													[
-														Html.span_s(room.map(|opened| "#${opened.name}"), [Engine.class("pane-title room-title"), Engine.test_id("room-title")]),
+														# Double-clicked, it opens Edit channel to rename it.
+														Html.span_s(room.map(|opened| "#${opened.name}"), [Engine.class("pane-title room-title"), Engine.test_id("room-title"), Engine.on("dblclick", model.update_by(room.map(|opened| opened.id), |state, room_id| if (Model.manages_channels(state)) Model.open_channel(state, Editing(room_id)) else state))]),
 														Html.span_s(room.map(|opened| opened.topic ?? ""), [Engine.class("pane-context room-topic")]),
 													],
 												)
@@ -2158,6 +2262,11 @@ Liton := [].{
 						Engine.when(
 							row.field(|pane| pane.widget == "workspaces"),
 							|| Liton.icon_button(Engine.const("New workspace"), "icon new-workspace", model.update_by(id, |state, pane_id| Model.open_form(state, { pane_id, key: "" }))),
+							|| Engine.text(""),
+						),
+						Engine.when(
+							shown.map(|{ pane, state }| pane.widget == "rooms" and Model.manages_channels(state)),
+							|| Liton.icon_button(Engine.const("New channel"), "icon new-channel", model.update(|state| Model.open_channel(state, Creating))),
 							|| Engine.text(""),
 						),
 						Engine.when(shown.map(|{ pane, state }| Liton.heading_of(state, pane) == RoomHeading), || Liton.room_controls(model, id, room), || Engine.text("")),
@@ -5010,8 +5119,9 @@ Liton := [].{
 	## rooms the daemon lists under a heading of their kind
 	## (`Model.room_rows`), the one focused marked, each one's name, which
 	## focuses it, a dot while it has unread messages, how many mention you,
-	## and Join or Leave; and while unread rooms are scrolled out of view, a
-	## pill counting them, which scrolls to the first.
+	## and Join or Leave; while unread rooms are scrolled out of view, a
+	## pill counting them, which scrolls to the first; and to whoever may
+	## make rooms, the archived channels (`archived_rooms`).
 	rooms : State(PaneCtx, Model.State) -> Elem(PaneCtx)
 	rooms = |model0|
 		Html.div(
@@ -5026,8 +5136,47 @@ Liton := [].{
 					|| Html.button_s(model0.signal().map(|state| "${Model.unread_out_of_view(state).len().to_str()} unread"), [Engine.class("unread-pill"), Html.aria_label("Show the unread rooms")], model0.update(Model.show_unread)),
 					|| Engine.text(""),
 				),
+				Engine.when(model0.signal().map(Model.manages_channels), || Liton.archived_rooms(model0), || Engine.text("")),
 			],
 		)
+
+	## Archived channels, under the rooms, to whoever may make rooms: shown,
+	## each archived room's name and Restore, which brings it back at once.
+	archived_rooms : State(PaneCtx, Model.State) -> Elem(PaneCtx)
+	archived_rooms = |model0| {
+		shown = model0.signal().map(|state| state.archived_shown)
+		Html.div(
+			"rooms-archived",
+			[
+				Html.button("Archived channels", [Engine.class("rooms-archived-toggle"), Html.flag("aria-expanded", shown)], model0.update(Model.toggle_archived)),
+				Engine.when(
+					shown,
+					||
+						Html.ul(
+							[Engine.class("room-list")],
+							[
+								Engine.each(
+									model0.signal().map(Model.archived_listed),
+									|room| room.id,
+									|row| {
+										model = model0.lift_row()
+										Html.li(
+											[Engine.class("room-row archived")],
+											[
+												Html.span_s(row.field(Liton.room_name), [Engine.class("room-name")]),
+												Html.button_s(row.field(|_room| "Restore"), [Html.aria_label_s(row.field(|room| "Restore ${Liton.room_name(room)}"))], model.update_by(row.key(), |state, room_id| Model.ask_people(state, RestoreRoom({ room: room_id })))),
+											],
+										)
+									},
+								),
+							],
+						),
+					|| Engine.text(""),
+				),
+				Engine.when(shown.map2(model0.signal(), |open, state| open and Model.archived_listed(state).is_empty()), || Html.p("No archived channels.", "missing"), || Engine.text("")),
+			],
+		)
+	}
 
 	## A heading of a kind of rooms, or a room's row.
 	room_row : State(PaneCtx, Model.State), RowRef(PaneCtx, Model.RoomRow) -> Elem(Row(PaneCtx, Model.RoomRow))
@@ -5368,6 +5517,21 @@ Liton := [].{
 			[
 				Menu.item(Engine.const("link"), room.map(|shown| "Copy link to ${Liton.room_name(shown)}"), model.update_by(room.map(|shown| shown.id), |state, room_id| { ..Model.copy_room_link(state, room_id), menu: "" })),
 				Menu.item(room.map(|shown| if (shown.joined) "leave" else "join"), room.map(|shown| if (shown.joined) "Leave ${Liton.room_name(shown)}" else "Join ${Liton.room_name(shown)}"), model.update_by(room.map(|shown| shown.id), |state, room_id| { ..Model.toggle_joined(state, room_id), menu: "" })),
+				# To whoever may make rooms: rename, edit or delete it, and add
+				# an agent to it in Settings → People.
+				Engine.when(
+					model.signal().map(Model.manages_channels),
+					||
+						Html.div(
+							"menu-group",
+							[
+								Menu.item(Engine.const("rename"), Engine.const("Edit channel"), model.update_by(room.map(|shown| shown.id), |state, room_id| Model.open_channel(state, Editing(room_id)))),
+								Menu.item(Engine.const("new-agent"), room.map(|shown| "Add a bot to ${Liton.room_name(shown)}"), model.update_by(room.map(|shown| shown.id), Model.add_agent_to)),
+								Menu.item(Engine.const("delete"), Engine.const("Delete channel"), model.update_by(room.map(|shown| shown.id), |state, room_id| Model.open_channel(state, Deleting(room_id)))),
+							],
+						),
+					|| Engine.text(""),
+				),
 			],
 		)
 	}
