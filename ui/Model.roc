@@ -291,8 +291,8 @@ Model := [].{
 		## What the Review surface's parts show (ui/ReviewDesk.roc).
 		review_desk : ReviewDesk.State,
 
-		## What polls answered of rooms.v1: the rooms, each room's members, and
-		## the entries of each room's messages (`root` "") and of each thread
+		## What polls answered of rooms.v1: the rooms, each room's members and
+		## notes, and the entries of each room's messages (`root` "") and of each thread
 		## (`root` its top-level message); and the requests on their way (sent as `call_outbox`). A request is shown at
 		## once (`rooms_listed`, `sending_lines`) until the daemon refuses it,
 		## or until the poll numbered `accepted` answers, the first sent after
@@ -301,6 +301,7 @@ Model := [].{
 		## `failed` if the daemon refused it.
 		rooms : List(Rooms.Room),
 		room_members : List({ room_id : Str, members : List(Rooms.Member) }),
+		room_notes : List({ room_id : Str, notes : List(Rooms.Note) }),
 		room_logs : List({ room_id : Str, root : Str, entries : List(Rooms.Entry) }),
 		room_asks : List({ serial : U64, request : Rooms.Request, accepted : U64, message_id : Str, failed : Str }),
 
@@ -636,6 +637,7 @@ Model := [].{
 				review_desk: ReviewDesk.initial,
 				rooms: [],
 				room_members: [],
+				room_notes: [],
 				room_logs: [],
 				room_asks: [],
 				room_search: "",
@@ -2595,10 +2597,11 @@ Model := [].{
 		# once offered.
 		voice = if (state.capabilities.contains(Capability.voice_v1) and laid_out.any(|shown| ["chat", "rooms", "room", "thread"].contains(shown.widget))) [VoiceStatus] else []
 		# The rooms, and the messages and members of the room each Room or
-		# Thread pane shows, and of the thread open in it.
+		# Thread pane shows, and of the thread open in it; and a Members
+		# pane's room's notes.
 		room_topics = |shown| {
 			{ room_id, root, .. } = Model.room_pane(state, shown.id)
-			(if (room_id.is_empty()) [] else [RoomMessages(room_id), RoomMembers(room_id)]).concat(if (root.is_empty()) [] else [RoomThread({ room_id, root })])
+			(if (room_id.is_empty()) [] else [RoomMessages(room_id), RoomMembers(room_id)]).concat(if (root.is_empty()) [] else [RoomThread({ room_id, root })]).concat(if (room_id.is_empty() or shown.widget != "members") [] else [RoomNotes(room_id)])
 		}
 		rooms_shown = laid_out.keep_if(|shown| ["rooms", "room", "thread", "members"].contains(shown.widget) and Model.pane_visible(state, shown.id))
 		rooms = if (offered(Capability.rooms_v1) and !rooms_shown.is_empty()) rooms_shown.keep_if(|shown| shown.widget != "rooms").join_map(room_topics).prepend(RoomList) else []
@@ -2769,6 +2772,7 @@ Model := [].{
 			(_, Items(items)) => { ..state, attention: items }
 			(_, Rooms(listed)) => { ..state, rooms: listed }
 			(RoomMembers(room_id), Members(members)) => { ..state, room_members: state.room_members.drop_if(|known| known.room_id == room_id).append({ room_id, members }) }
+			(RoomNotes(room_id), Notes(notes)) => { ..state, room_notes: state.room_notes.drop_if(|known| known.room_id == room_id).append({ room_id, notes }) }
 			(RoomMessages(room_id), RoomEntry(entry)) => Model.logged(state, room_id, "", [entry])
 			(RoomThread({ room_id, root }), RoomEntry(entry)) => Model.logged(state, room_id, root, [entry])
 			(_, Listed(workspaces)) => Model.agent_defaults(Model.relisted({ ..state, listed: { ..state.listed, workspaces } }))
@@ -5862,6 +5866,34 @@ Model := [].{
 		}
 		members = Model.room_members_of(state, room_id)
 		members.keep_if(|member| member.kind == Person).concat(members.drop_if(|member| member.kind == Person)).map(person)
+	}
+
+	## The notes of the room `room_id`, as a Members pane shows them, each
+	## by whom: those added, rewritten or deleted (`SaveNote`) shown so at
+	## once, pending, until the daemon has them or refuses.
+	room_notes_shown : State, Str -> List({ id : Str, text : Str, by : Str, pending : Bool })
+	room_notes_shown = |state, room_id| {
+		kept = (state.room_notes.find_first(|known| known.room_id == room_id).map_ok(|known| known.notes) ?? []).map(|note| { id: note.id, text: note.text, by: Model.room_member(state, room_id, note.by).name, pending: Bool.False })
+		state.room_asks.fold(
+			kept,
+			|shown, asked|
+				match asked.request {
+					SaveNote({ room_id: of_room, note_id: "", text }) if of_room == room_id => shown.append({ id: "saving-${asked.serial.to_str()}", text, by: "saving…", pending: Bool.True })
+					SaveNote({ room_id: of_room, note_id, text: "" }) if of_room == room_id => shown.drop_if(|note| note.id == note_id)
+					SaveNote({ room_id: of_room, note_id, text }) if of_room == room_id => shown.map(|note| if (note.id == note_id) { ..note, text, by: "saving…", pending: Bool.True } else note)
+					_ => shown
+				},
+		)
+	}
+
+	## Adds the note a Members pane's field writes to the room it follows,
+	## shown at once.
+	add_room_note : State, Str -> State
+	add_room_note = |state, pane_id| {
+		key = "${pane_id}/note"
+		text = Model.draft(state, key).trim()
+		room_id = Model.room_pane(state, pane_id).room_id
+		if (text.is_empty() or room_id.is_empty()) { ..state, notice: "Write the note." } else Model.ask_rooms(Model.set_draft(state, key, ""), SaveNote({ room_id, note_id: "", text }))
 	}
 
 	## A name's first letter, capitalised, for its avatar.
