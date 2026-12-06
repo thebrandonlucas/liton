@@ -2,7 +2,10 @@
 // answers as in a box's rooms, against a daemon on a free port with a fresh
 // database that requires pairing, the mock's agents answering: an operator
 // adds one into a room, where it is a member at once, and pauses, sets and
-// removes it; a mention of it gets its session's answer in the thread.
+// removes it; a mention of it gets its session's answer in the thread, its
+// steps shown there meanwhile; a turn that fails says why and is retried,
+// one the agent service couldn't take is told again by itself, and Stop
+// ends one.
 import { execFile, spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -120,6 +123,9 @@ try {
     assert.deepEqual((await thread(staff, root)).find((event) => event?.Typing)?.Typing, { member: scout, place: { Reply: { root, parent: root } } });
     const replies = await answered(root);
     assert.deepEqual(replies.map((reply) => [reply.author, reply.text]), [[scout, "Okay, I left src/Main.roc alone."]]);
+    const working = (await thread(staff, root)).flatMap((event) => (event?.Working ? [event.Working] : []));
+    assert.deepEqual([working[0].member, working[0].place, working.at(-1).steps], [scout, { Reply: { root, parent: root } }, ["Running rg -n TODO src"]]);
+    assert.ok(working.every((shown) => shown.since === working[0].since && !Number.isNaN(Date.parse(shown.since))), JSON.stringify(working));
     const sessions = (await call(owner, "chat.v1", "ListSessions")).Ok.Sessions.filter((session) => session.title === "Scout in #Front desk");
     assert.equal(sessions.length, 1);
     const [listed] = await polled(owner, ["people.v1", "people"]);
@@ -137,6 +143,39 @@ try {
     assert.equal(after.length, 2, JSON.stringify(after));
     assert.ok(replies);
     assert.equal((await call(owner, "chat.v1", "ListSessions")).Ok.Sessions.filter((session) => session.title === "Scout in #Front desk").length, 1);
+  });
+  // Polls the thread of `root` for `ms`, as clients do, which drives the agents' turns.
+  const watched = async (root, ms) => {
+    for (const begin = Date.now(); Date.now() - begin < ms; await new Promise((r) => setTimeout(r, 300))) await thread(staff, root);
+  };
+  await step("a turn that fails says why in plain words, marked failed, and Retry asks again in its session, which answers", async () => {
+    const asked = await mention("@Scout count the stock and fail");
+    const [failure] = await answered(asked);
+    assert.deepEqual([failure.author, failure.text], [scout, "Scout's session stopped before it answered: the model was overloaded"]);
+    assert.ok((await thread(staff, asked)).some((event) => event?.Failed?.id === failure.id));
+    const sessions = (await call(owner, "chat.v1", "ListSessions")).Ok.Sessions.length;
+    assert.deepEqual(await call(staff, "rooms.v1", { Retry: { room_id: "front-desk", message_id: failure.id } }), { Ok: "Accepted" });
+    const replies = await answered(asked, 2);
+    assert.deepEqual(replies.map((reply) => reply.text), [failure.text, "Okay, I left src/Main.roc alone."]);
+    assert.equal((await call(owner, "chat.v1", "ListSessions")).Ok.Sessions.length, sessions);
+    assert.deepEqual(await call(staff, "rooms.v1", { Retry: { room_id: "front-desk", message_id: failure.id } }), { Ok: { Rejected: `there is no failed reply ${failure.id} to retry` } });
+  });
+  await step("a mention while the agent service restarts is told again once by itself, and answered", async () => {
+    const asked = await mention("@Scout the prices, while you restart");
+    const replies = await answered(asked);
+    assert.deepEqual(replies.map((reply) => [reply.author, reply.text]), [[scout, "Okay, I left src/Main.roc alone."]]);
+  });
+  await step("Stop ends the agent's turn at once, the thread saying who stopped it, and a new mention starts it again", async () => {
+    const asked = await mention("@Scout count the invoices");
+    assert.deepEqual(await call(staff, "rooms.v1", { Stop: { room_id: "front-desk", root: asked, member: scout } }), { Ok: "Accepted" });
+    const posted = async () => (await thread(staff, asked)).flatMap((event) => (event?.Posted ? [[event.Posted.author, event.Posted.text]] : []));
+    assert.deepEqual(await posted(), [[scout, "Stopped by Dana."]]);
+    await watched(asked, 6000);
+    assert.deepEqual(await posted(), [[scout, "Stopped by Dana."]]);
+    assert.deepEqual(await call(staff, "rooms.v1", { Stop: { room_id: "front-desk", root: asked, member: scout } }), { Ok: { Rejected: "Scout isn't working in this thread" } });
+    await mention("@Scout count them again", { Reply: { root: asked, parent: asked } });
+    const replies = await answered(asked, 2);
+    assert.deepEqual(replies.filter((reply) => reply.author === scout).map((reply) => reply.text), ["Stopped by Dana.", "Okay, I left src/Main.roc alone."]);
   });
   await step("a paused agent answers no mention, and answers again once resumed", async () => {
     assert.deepEqual(await people(owner, { Pause: { person: scout, paused: true } }), { Ok: "Accepted" });

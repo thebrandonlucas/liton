@@ -726,6 +726,17 @@ kbd:empty { display: none; }
 .agents-working .avatar { width: 18px; height: 18px; border-radius: 5px; font-size: 9px; }
 .agents-working .avatar.agent::before, .agents-working .avatar.agent::after { display: none; }
 .room-typing { margin: 0 12px 4px; color: var(--muted); font-size: 12px; }
+/* An agent working in a thread: how long, Stop, and its latest steps, the latest first and brightest. */
+.agent-progress { margin: 0 12px 6px; color: var(--muted); font-size: 12px; }
+.agent-progress-header { display: flex; align-items: center; gap: 8px; }
+.agent-working:empty { display: none; }
+.stop-agent { padding: 1px 8px; border: 1px solid var(--edge); border-radius: var(--small-radius); background: none; color: var(--text); font-size: 11px; cursor: pointer; }
+.stop-agent:hover:not(:disabled) { border-color: var(--fail); color: var(--fail); }
+.agent-steps { margin: 2px 0 0; padding: 0 0 0 12px; list-style: none; border-left: 2px solid var(--edge); }
+.agent-steps:empty { display: none; }
+.agent-steps li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .7; }
+.agent-steps li:first-child { opacity: 1; color: var(--text); }
+.retry-reply { justify-self: start; grid-column: 2; margin-top: 4px; padding: 2px 10px; border: 1px solid var(--edge); border-radius: var(--small-radius); background: none; color: var(--text); font-size: 12px; cursor: pointer; }
 .room-message.pending { opacity: .6; }
 .room-message.failed .sent-status { color: var(--fail); }
 /* Avatars: a person's round, an agent's a rounded square with a robot's badge. */

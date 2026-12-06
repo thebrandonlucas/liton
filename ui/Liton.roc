@@ -5203,8 +5203,33 @@ Liton := [].{
 				.concat(Conversation.timeline(model, id.map(|pane_id| "${pane_id}/thread"), { class: "timeline room-timeline", part: "thread", jump: "Jump to latest reply", earlier: Engine.const(Bool.False), loading: opened.map2(model.signal(), |{ room_id, root, .. }, state| !Model.room_loaded(state, room_id, root)) }, [replies]))
 				.concat([
 					Html.p_s(opened.map2(model.signal(), |{ room_id, root, .. }, state| Model.typing(state, room_id, root)), [Engine.class("room-typing"), Engine.attr("role", "status"), Engine.test_id("thread-typing")]),
+					Html.div("thread-progress", [Engine.each(id.map2(model.signal(), |pane_id, state| Model.thread_progress(state, pane_id)), |shown| shown.member, |row| Liton.agent_progress(model, id, row))]),
 					Liton.room_composer(model, id, Thread, Engine.const("Reply in the thread")),
 				]),
+		)
+	}
+
+	## An agent working in a thread: how long it has worked on its turn,
+	## Stop, which shows it stopping at once, and its latest steps, the
+	## latest first.
+	agent_progress : State(PaneCtx, Model.State), Signal(PaneCtx, Str), RowRef(PaneCtx, Model.Progress) -> Elem(Row(PaneCtx, Model.Progress))
+	agent_progress = |model0, id, row| {
+		model = model0.lift_row()
+		Html.div_attrs(
+			[Engine.class("agent-progress"), Engine.attr("role", "status"), Html.aria_label_s(row.field(|shown| "${shown.name}'s progress"))],
+			[
+				Html.div(
+					"agent-progress-header",
+					[
+						Html.span_s(row.field(|shown| shown.working), [Engine.class("agent-working")]),
+						Html.button_s(row.field(|shown| if (shown.stopping) "Stopping…" else "Stop"), [Engine.class("stop-agent"), Html.aria_label_s(row.field(|shown| "Stop ${shown.name}")), Html.boolean("disabled", row.field(|shown| shown.stopping))], model.update_by(row.key().map2(id.lift_row(), |member, pane_id| { pane_id, member }), Model.stop_agent)),
+					],
+				),
+				Html.ul(
+					[Engine.class("agent-steps")],
+					[Engine.each(row.field(|shown| shown.steps), |step| step.key, |step| Html.li([], [Engine.text_s(step.field(|shown| shown.text))]))],
+				),
+			],
 		)
 	}
 
@@ -5252,6 +5277,12 @@ Liton := [].{
 					|| Liton.markdown(model, row.key().map2(id.lift_row(), |message_id, pane_id| "${pane_id}/${message_id}"), row.field(|line| line.text).map2(id.lift_row().map2(model.signal(), Model.mention_classes), |text, names| Markdown.mentions(Markdown.blocks(text), names))),
 				),
 				Liton.files_shown(row.field(|line| if (line.deleted) [] else line.files)),
+				# An agent's message saying why it couldn't answer asks it again.
+				Engine.when(
+					row.field(|line| line.retry != ""),
+					|| Html.button_s(row.field(|line| line.retry), [Engine.class("retry-reply"), Html.boolean("disabled", row.field(|line| line.retry != "Retry"))], model.update_by(row.key().map2(id.lift_row(), |message_id, pane_id| { pane_id, message_id }), Model.retry_reply)),
+					|| Engine.text(""),
+				),
 				Html.div(
 					"room-reactions",
 					[

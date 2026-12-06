@@ -502,8 +502,16 @@ Model := [].{
 	## you did and whether your reaction is on its way; and, in the room, its thread's replies, who replied, and how
 	## long ago last (`threaded`), and the agents `working` in it. A message sent and not yet posted says
 	## so (`status`), or why the daemon refused it (`failed`), by the
-	## `serial` of its request.
-	RoomLine : { id : Str, author : Str, initial : Str, agent : Bool, continued : Bool, ago : Str, time : Str, text : Str, edited : Bool, deleted : Bool, reactions : List({ emoji : Str, count : U64, mine : Bool, pending : Bool }), threaded : Bool, replies : U32, repliers : Str, participants : List({ name : Str, initial : Str, agent : Bool }), working : Str, last_reply : Str, status : Str, failed : Bool, serial : U64, files : List({ key : Str, name : Str, href : Str, image : Bool }) }
+	## `serial` of its request. An agent's message saying why it couldn't
+	## answer offers to `retry`: "Retry", or "Retrying…" while it asks, ""
+	## for none.
+	RoomLine : { id : Str, author : Str, initial : Str, agent : Bool, continued : Bool, ago : Str, time : Str, text : Str, edited : Bool, deleted : Bool, reactions : List({ emoji : Str, count : U64, mine : Bool, pending : Bool }), threaded : Bool, replies : U32, repliers : Str, participants : List({ name : Str, initial : Str, agent : Bool }), working : Str, last_reply : Str, status : Str, failed : Bool, serial : U64, files : List({ key : Str, name : Str, href : Str, image : Bool }), retry : Str }
+
+	## An agent working in a thread, as the thread shows it under its typing
+	## (`Model.thread_progress`): its member id and name, how long it has
+	## worked on its turn, its latest steps, the latest first, each by its
+	## place, and whether you asked it to stop.
+	Progress : { member : Str, name : Str, working : Str, steps : List({ key : Str, text : Str }), stopping : Bool }
 
 	## A row of a Rooms pane: a room, or with `heading`, the title of a kind
 	## of rooms.
@@ -5918,12 +5926,69 @@ Model := [].{
 	}
 
 	## The thread a Rooms pane opened: its top-level message, then its
-	## replies by their times.
+	## replies by their times. An agent's last message there, if it says why
+	## it couldn't answer, offers to retry while the agent doesn't type.
 	thread_lines : State, Str -> List(RoomLine)
 	thread_lines = |state, pane_id| {
 		{ room_id, root, .. } = Model.room_pane(state, pane_id)
-		posted = Rooms.messages(Model.room_log(state, room_id, "")).keep_if(|message| message.id == root).concat(by_time(Rooms.messages(Model.room_log(state, room_id, root)).keep_if(|message| message.place != TopLevel)))
-		grouped(posted.map(|message| Model.room_line(state, message, [])).concat(Model.sending_lines(state, room_id, root)))
+		log = Model.room_log(state, room_id, root)
+		posted = Rooms.messages(Model.room_log(state, room_id, "")).keep_if(|message| message.id == root).concat(by_time(Rooms.messages(log).keep_if(|message| message.place != TopLevel)))
+		agents_typing = Model.typists(state, room_id, root)
+		retrying = |message_id| state.room_asks.any(|asked| asked.request == Retry({ room_id, message_id }))
+		offered = |message| if (!Rooms.failed(log, message.id) or agents_typing.contains(message.author) or posted.drop_if(|later| later.author != message.author).last().map_ok(|last| last.id) != Ok(message.id)) "" else if (retrying(message.id)) "Retrying…" else "Retry"
+		grouped(posted.map(|message| { ..Model.room_line(state, message, []), retry: offered(message) }).concat(Model.sending_lines(state, room_id, root)))
+	}
+
+	## Asks the agent whose message in the thread a Rooms pane opened says
+	## why it couldn't answer to answer again, shown at once as retrying.
+	retry_reply : State, { pane_id : Str, message_id : Str } -> State
+	retry_reply = |state, { pane_id, message_id }| Model.ask_rooms(state, Retry({ room_id: Model.room_pane(state, pane_id).room_id, message_id }))
+
+	## The agents typing in the thread a Rooms pane opened, each with how
+	## long it has worked on its turn and its latest steps, the latest
+	## first, as it last said (`Working`), and whether you asked it to
+	## stop.
+	thread_progress : State, Str -> List(Progress)
+	thread_progress = |state, pane_id| {
+		{ room_id, root, .. } = Model.room_pane(state, pane_id)
+		said = Rooms.working(Model.room_log(state, room_id, root))
+		Model.typists(state, room_id, root).keep_oks(
+			|member_id| {
+				member = Model.room_member(state, room_id, member_id)
+				progress = said.find_first(|told| told.member == member_id)
+				if member.kind == Person {
+					Err(NotAgent)
+				} else {
+					Ok({
+						member: member_id,
+						name: member.name,
+						working: progress.map_ok(|told| Model.working_for(state, told.since)) ?? "",
+						steps: (progress.map_ok(|told| told.steps) ?? []).fold([], |latest_first, step| [step].concat(latest_first)).map_with_index(|text, index| { key: index.to_str(), text }),
+						stopping: state.room_asks.any(|asked| asked.request == Stop({ room_id, root, member: member_id })),
+					})
+				}
+			},
+		)
+	}
+
+	## How long an agent has worked since `since`, as "Working for 12 s" or
+	## "Working for 3 min"; "" before the clock is known.
+	working_for : State, Str -> Str
+	working_for = |state, since|
+		match epoch_ms(since) {
+			Ok(at) if state.now > 0 => {
+				seconds = if (state.now > at) (state.now - at) // 1_000 else 0
+				if (seconds < 60) "Working for ${seconds.to_str()} s" else "Working for ${(seconds // 60).to_str()} min"
+			}
+			_ => ""
+		}
+
+	## Stops the turn of the agent `member` in the thread a Rooms pane
+	## opened, shown at once as stopping.
+	stop_agent : State, { pane_id : Str, member : Str } -> State
+	stop_agent = |state, { pane_id, member }| {
+		{ room_id, root, .. } = Model.room_pane(state, pane_id)
+		Model.ask_rooms(state, Stop({ room_id, root, member }))
 	}
 
 	## The messages sent to a room's top level, or to a thread by its root,
@@ -5970,6 +6035,7 @@ Model := [].{
 			status: "",
 			failed: Bool.False,
 			serial: 0,
+			retry: "",
 			files: (posted.files ?? []).map(|file| { key: file.id, name: file.name, href: "/liton/v1/room-files/${file.id}", image: file.mime_type.starts_with("image/") and !file.mime_type.starts_with("image/svg") }),
 		}
 	}
@@ -6093,7 +6159,7 @@ Model := [].{
 			ListRooms => ""
 			Send({ room_id, .. }) => room_id
 			React({ room_id, .. }) | Unreact({ room_id, .. }) => room_id
-			Join({ room_id }) | Leave({ room_id }) => room_id
+			Join({ room_id }) | Leave({ room_id }) | Retry({ room_id, .. }) | Stop({ room_id, .. }) => room_id
 			Approve(_) | Drop(_) => ""
 		}
 

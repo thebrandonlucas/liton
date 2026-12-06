@@ -2374,6 +2374,11 @@ started! = |context, provider, { place, agent, model, mode, thinking, prompt }, 
 				(Bool.False, _) => Ok(Ok(Rejected("the mock provider starts no ${agent} agent")))
 				(_, Err(reason)) => Ok(Ok(Rejected(reason)))
 				(_, Ok(settings)) => {
+					if Mock.restarts(prompt) {
+						if !recently_checked!(db, "mock-restart", 60_000)? {
+							return Ok(Err({ code: Unavailable, message: "mock: ConnectionRefused" }))
+						}
+					}
 					session_id = "${agent}-${now_ms!().to_str()}"
 					title = if (prompt.is_empty()) "New ${agent} agent" else prompt.split_on("\n").first() ?? prompt
 					next : { position : I64 }
@@ -2383,6 +2388,7 @@ started! = |context, provider, { place, agent, model, mode, thinking, prompt }, 
 						match granted {
 							Ok({ token, .. }) if Mock.files_ticket(prompt) => Mock.ended(Err(Missing), now_ms!(), Mock.on_tools(prompt, mock_tools_used!(context, token, prompt)?))
 							Ok({ token, .. }) if Mock.attaches_quote(prompt) => Mock.ended(Err(Missing), now_ms!(), Mock.on_attached(prompt, mock_tool_used!(context, token, "attach_file", Mock.quote_asked(prompt))?))
+							_ if Mock.fails(prompt) => Mock.ended(Err(Missing), now_ms!(), Mock.on_failure(prompt))
 							_ => Mock.on_create(prompt)
 						}
 					insert_events!(db, session_id, 1, scheduled, now_ms!())?
@@ -3717,8 +3723,13 @@ create_tables! = |db| {
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS held_replies (id TEXT PRIMARY KEY, person_id TEXT NOT NULL, room_id TEXT NOT NULL, root TEXT NOT NULL, session_id TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL);", params: {} })?
 	# The session behind each thread an agent was mentioned in: when it was
 	# last told what was said there (a message's created_at), whether it
-	# answers, and the entry of its timeline its answer is read after.
+	# answers, the entry of its timeline its answer is read after, since when
+	# it works on its turn and the steps it showed (`progress_shown!`), and
+	# whether its last turn was stopped (`agent_stopped!`).
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS agent_threads (person_id TEXT NOT NULL, room_id TEXT NOT NULL, root TEXT NOT NULL, session_id TEXT NOT NULL, told_at INTEGER NOT NULL, answering INTEGER NOT NULL DEFAULT 1, read_through INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, PRIMARY KEY (person_id, room_id, root));", params: {} })?
+	# The threads whose agent couldn't reach its agent service, told again
+	# once at `due_at`, 0 once it was.
+	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS agent_retries (person_id TEXT NOT NULL, room_id TEXT NOT NULL, root TEXT NOT NULL, due_at INTEGER NOT NULL, PRIMARY KEY (person_id, room_id, root));", params: {} })?
 	# The rooms, their members, and what is said in them: a room's id is its
 	# name's, a reply has its thread's root and its parent, and each change
 	# a room's messages topic shows is an entry, with the thread it is in.
@@ -3756,8 +3767,10 @@ create_tables! = |db| {
 	# projects made before repos came name none, and tickets whose status was
 	# set before who set it was kept, by no one, at 0, and before fixes were
 	# kept, fixed in no commit; remote topics kept before
-	# their answers were timed are due.
-	added = [("sessions", "provider", "TEXT NOT NULL DEFAULT 'mock'"), ("sessions", "directory", "TEXT NOT NULL DEFAULT ''"), ("sessions", "workspace_id", "TEXT NOT NULL DEFAULT ''"), ("sessions", "listed", "TEXT NOT NULL DEFAULT ''"), ("sessions", "archived", "INTEGER NOT NULL DEFAULT 0"), ("sessions", "model", "TEXT NOT NULL DEFAULT ''"), ("sessions", "mode", "TEXT NOT NULL DEFAULT ''"), ("sessions", "thinking", "TEXT NOT NULL DEFAULT ''"), ("devices", "person_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "passkey_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "expires_at", "INTEGER NOT NULL DEFAULT 0"), ("pairing_codes", "person_id", "TEXT NOT NULL DEFAULT ''"), ("invites", "agent", "INTEGER NOT NULL DEFAULT 0"), ("invites", "person_id", "TEXT NOT NULL DEFAULT ''"), ("ticket_projects", "repo", "TEXT NOT NULL DEFAULT ''"), ("tickets", "status_by", "TEXT NOT NULL DEFAULT ''"), ("tickets", "status_at", "INTEGER NOT NULL DEFAULT 0"), ("tickets", "fixed_in", "TEXT NOT NULL DEFAULT ''"), ("remote_topics", "answered_at", "INTEGER NOT NULL DEFAULT 0")]
+	# their answers were timed are due; agents' threads kept before they showed
+	# their steps or were stopped show none and weren't, and messages from
+	# before agents' failures were marked are none.
+	added = [("sessions", "provider", "TEXT NOT NULL DEFAULT 'mock'"), ("sessions", "directory", "TEXT NOT NULL DEFAULT ''"), ("sessions", "workspace_id", "TEXT NOT NULL DEFAULT ''"), ("sessions", "listed", "TEXT NOT NULL DEFAULT ''"), ("sessions", "archived", "INTEGER NOT NULL DEFAULT 0"), ("sessions", "model", "TEXT NOT NULL DEFAULT ''"), ("sessions", "mode", "TEXT NOT NULL DEFAULT ''"), ("sessions", "thinking", "TEXT NOT NULL DEFAULT ''"), ("devices", "person_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "passkey_id", "TEXT NOT NULL DEFAULT ''"), ("devices", "expires_at", "INTEGER NOT NULL DEFAULT 0"), ("pairing_codes", "person_id", "TEXT NOT NULL DEFAULT ''"), ("invites", "agent", "INTEGER NOT NULL DEFAULT 0"), ("invites", "person_id", "TEXT NOT NULL DEFAULT ''"), ("ticket_projects", "repo", "TEXT NOT NULL DEFAULT ''"), ("tickets", "status_by", "TEXT NOT NULL DEFAULT ''"), ("tickets", "status_at", "INTEGER NOT NULL DEFAULT 0"), ("tickets", "fixed_in", "TEXT NOT NULL DEFAULT ''"), ("remote_topics", "answered_at", "INTEGER NOT NULL DEFAULT 0"), ("agent_threads", "working_since", "INTEGER NOT NULL DEFAULT 0"), ("agent_threads", "steps", "TEXT NOT NULL DEFAULT '[]'"), ("agent_threads", "stopping", "INTEGER NOT NULL DEFAULT 0"), ("messages", "failed", "INTEGER NOT NULL DEFAULT 0")]
 	for (table, column, definition) in added {
 		existing : List({ name : Str })
 		existing = Sqlite.query_many!({ db, query: "SELECT name FROM pragma_table_info(:table) WHERE name = :column;", params: { table, column }, limits: Sqlite.default_query_limits })?
@@ -5463,6 +5476,11 @@ searches_web = |roles, role| role != "" and allows(access_of(roles, role), "web"
 room_agents_interval_ms : I64
 room_agents_interval_ms = 1_000
 
+## How long after an agent couldn't reach its agent service, such as
+## Paseo while it restarts, it is told again (`agent_told!`).
+agent_retry_ms : I64
+agent_retry_ms = 3_000
+
 ## The agents the daemon answers as among `people`, in the room `room_id`:
 ## added, neither paused nor removed, and members there.
 room_agents_in! : Sqlite.Db, Str, List(Str) => Try(List(RoomAgent), _)
@@ -5488,7 +5506,9 @@ mentions_routed! = |context, room, root, mentioned| {
 ## which starts it in the agent's workspace, or a message to it, which
 ## steers the turn it works on, if one runs. The room shows the agent
 ## typing there until it answers (`room_agents_cycle!`); a session that
-## can't start or be told answers why at once.
+## can't start or be told answers why at once (`failure_given!`), unless
+## its agent service couldn't be reached: then it is told again once,
+## `agent_retry_ms` later.
 agent_told! : Context, RoomStore.Kept, Str, RoomAgent => Try({}, _)
 agent_told! = |context, room, root, agent| {
 	db = context.db
@@ -5526,6 +5546,9 @@ agent_told! = |context, room, root, agent| {
 			}
 		}
 	transaction = Sqlite.begin!(db, Immediate)?
+	retried : List({ due_at : I64 })
+	retried = transaction.query_many!({ query: "DELETE FROM agent_retries WHERE person_id = :person AND room_id = :room_id AND root = :root RETURNING due_at;", params: { person: agent.person_id, room_id: room.id, root }, limits: Sqlite.default_query_limits })?
+	asked_in = { approver: agent.approver, person_id: agent.person_id, room_id: room.id, root, session_id: threads.first().map_ok(|known| known.session_id) ?? "" }
 	match answer {
 		Ok(Started({ session_id })) => {
 			transaction.execute!({ query: "INSERT INTO agent_threads (person_id, room_id, root, session_id, told_at, created_at) VALUES (:person, :room_id, :root, :session_id, :told, :now);", params: { person: agent.person_id, room_id: room.id, root, session_id, told, now: now_ms!() } })?
@@ -5534,7 +5557,14 @@ agent_told! = |context, room, root, agent| {
 			}
 		}
 		Ok(Accepted) if agent.approver == "" => room_entry_added!(transaction, room.id, Typing({ member: agent.person_id, place: Reply({ root, parent: root }) }), root)?
-		Ok(Rejected(why)) | Err({ message: why, .. }) => reply_given!(transaction, { approver: agent.approver, person_id: agent.person_id, room_id: room.id, root, session_id: threads.first().map_ok(|thread| thread.session_id) ?? "" }, RoomAgents.reply({ answer: "", failed: why }))?
+		Err({ code: Unavailable, .. }) if retried.is_empty() => {
+			transaction.execute!({ query: "INSERT INTO agent_retries (person_id, room_id, root, due_at) VALUES (:person, :room_id, :root, :due);", params: { person: agent.person_id, room_id: room.id, root, due: now_ms!() + agent_retry_ms } })?
+			if agent.approver == "" {
+				room_entry_added!(transaction, room.id, Typing({ member: agent.person_id, place: Reply({ root, parent: root }) }), root)?
+			}
+		}
+		Err({ code: Unavailable, .. }) => failure_given!(transaction, asked_in, RoomAgents.failure(agent.name, Unreachable))?
+		Ok(Rejected(why)) | Err({ message: why, .. }) => failure_given!(transaction, asked_in, RoomAgents.failure(agent.name, Refused(why)))?
 		Ok(_) => {}
 	}
 	transaction.commit!()
@@ -5569,6 +5599,19 @@ reply_given! = |transaction, { approver, person_id, room_id, root, session_id },
 		message_posted!(transaction, room_id, { author: person_id, text: reply, root, parent: root, mentioned: [] }).map_ok(|_| {})
 	} else {
 		transaction.execute!({ query: "INSERT INTO held_replies (id, person_id, room_id, root, session_id, text, created_at) VALUES (lower(hex(randomblob(8))), :person, :room_id, :root, :session_id, :text, :now);", params: { person: person_id, room_id, root, session_id, text: reply, now: now_ms!() } })
+	}
+
+## Gives why an agent's turn in the thread of `root` gave no answer, as
+## `reply_given!` gives a reply: posted, it is marked so (`Failed`), and
+## rooms.v1's `Retry` tells the agent again.
+failure_given! : Sqlite.Transaction, { approver : Str, person_id : Str, room_id : Str, root : Str, session_id : Str }, Str => Try({}, _)
+failure_given! = |transaction, thread, why|
+	if thread.approver != "" {
+		reply_given!(transaction, thread, why)
+	} else {
+		message_id = message_posted!(transaction, thread.room_id, { author: thread.person_id, text: why, root: thread.root, parent: thread.root, mentioned: [] })?
+		transaction.execute!({ query: "UPDATE messages SET failed = 1 WHERE id = :message_id;", params: { message_id } })?
+		room_entry_added!(transaction, thread.room_id, Failed({ id: message_id }), thread.root)
 	}
 
 ## The role a person's access holds: `operator`, or one the setup declares.
@@ -5618,26 +5661,50 @@ held_decided! = |context, held_id, decision| {
 }
 
 ## Posts, as each room agent, in its thread, the answer of each turn of its
-## sessions that ended, unless the agent was paused or removed meanwhile,
-## and denies what they ask permission for but liton's own tools, whose
-## calls the MCP face checks against the agent's role (`session_granted!`),
-## and searching and fetching the web, where its role grants `web`
-## (`searches_web`): a room agent runs no commands.
-## At most every `room_agents_interval_ms`, while one answers.
+## sessions that ended, or why it gave none (`failure_given!`), unless the
+## agent was paused or removed meanwhile, showing its steps there while it
+## works (`progress_shown!`), and denies what they ask permission for but
+## liton's own tools, whose calls the MCP face checks against the agent's
+## role (`session_granted!`), and searching and fetching the web, where its
+## role grants `web` (`searches_web`): a room agent runs no commands. It
+## tells again the agents whose agent service couldn't be reached
+## (`agent_told!`) once that is due. At most every
+## `room_agents_interval_ms`, while one answers or is to be told again.
 room_agents_cycle! : Context => Try({}, _)
 room_agents_cycle! = |context| {
 	db = context.db
-	answering : List({ person_id : Str, role : Str, room_id : Str, root : Str, session_id : Str, read_through : I64 })
-	answering = Sqlite.query_many!({ db, query: "SELECT person_id, coalesce(persons.role, '') AS role, room_id, root, session_id, read_through FROM agent_threads LEFT JOIN persons ON persons.id = agent_threads.person_id WHERE answering = 1;", params: {}, limits: Sqlite.default_query_limits })?
-	if answering.is_empty() {
+	answering : List({ person_id : Str, role : Str, approver : Str, room_id : Str, root : Str, session_id : Str, read_through : I64, working_since : I64, steps : Str, stopping : I64 })
+	answering = Sqlite.query_many!({ db, query: "SELECT agent_threads.person_id AS person_id, coalesce(persons.role, '') AS role, coalesce(room_agents.approver, '') AS approver, room_id, root, session_id, read_through, working_since, steps, stopping FROM agent_threads LEFT JOIN persons ON persons.id = agent_threads.person_id LEFT JOIN room_agents ON room_agents.person_id = agent_threads.person_id WHERE answering = 1;", params: {}, limits: Sqlite.default_query_limits })?
+	retrying : List({ due_at : I64 })
+	retrying = Sqlite.query_many!({ db, query: "SELECT due_at FROM agent_retries WHERE due_at > 0 LIMIT 1;", params: {}, limits: Sqlite.default_query_limits })?
+	if answering.is_empty() and retrying.is_empty() {
 		return Ok({})
 	}
 	if recently_checked!(db, "room_agents", room_agents_interval_ms)? {
 		return Ok({})
 	}
+	due : List({ person_id : Str, room_id : Str, root : Str })
+	due = Sqlite.query_many!({ db, query: "UPDATE agent_retries SET due_at = 0 WHERE due_at > 0 AND due_at <= :now RETURNING person_id, room_id, root;", params: { now: now_ms!() }, limits: Sqlite.default_query_limits })?
+	for retry in due {
+		match (kept_room!(db, retry.room_id)?, room_agents_in!(db, retry.room_id, [retry.person_id])?) {
+			(Ok(room), [agent]) =>
+				match agent_told!(context, room, retry.root, agent) {
+					Ok({}) => {}
+					Err(err) => logged!("liton: ${agent.name} wasn't told again in ${room.id}: ${Str.inspect(err)}")
+				}
+			_ => Sqlite.execute!({ db, query: "DELETE FROM agent_retries WHERE person_id = :person AND room_id = :room_id AND root = :root;", params: { person: retry.person_id, room_id: retry.room_id, root: retry.root } })?
+		}
+	}
 	for thread in answering {
-		timeline = timelines!(context, [{ session_id: thread.session_id, after: thread.read_through.to_u64_wrap() }])?.first().map_ok(|shown| shown.entries) ?? []
-		match RoomAgents.turn(timeline, |tool| RoomAgents.liton_tool(tool) or (searches_web(context.roles, thread.role) and RoomAgents.web_tools.contains(tool))) {
+		read = timelines!(context, [{ session_id: thread.session_id, after: thread.read_through.to_u64_wrap() }])?.first().map_ok(|shown| shown.entries) ?? []
+		timeline = if (thread.stopping == 1) RoomAgents.told_again(read) else read
+		turn = RoomAgents.turn(timeline, |tool| RoomAgents.liton_tool(tool) or (searches_web(context.roles, thread.role) and RoomAgents.web_tools.contains(tool)))
+		match turn {
+			Ended(_) => {}
+			_ if thread.approver != "" => {}
+			_ => progress_shown!(db, { person_id: thread.person_id, room_id: thread.room_id, root: thread.root, read_through: thread.read_through, working_since: thread.working_since, steps: thread.steps }, timeline)?
+		}
+		match turn {
 			Working => {}
 			Asking(pending) =>
 				for { request_id, allowed, choice } in pending {
@@ -5646,11 +5713,17 @@ room_agents_cycle! = |context| {
 			Ended({ through, answer, failed }) => {
 				transaction = Sqlite.begin!(db, Immediate)?
 				claimed : List({ person_id : Str })
-				claimed = transaction.query_many!({ query: "UPDATE agent_threads SET answering = 0, read_through = :through WHERE person_id = :person AND room_id = :room_id AND root = :root AND answering = 1 AND read_through = :read_through RETURNING person_id;", params: { through: through.to_i64_wrap(), person: thread.person_id, room_id: thread.room_id, root: thread.root, read_through: thread.read_through }, limits: Sqlite.default_query_limits })?
-				active : List({ approver : Str })
-				active = transaction.query_many!({ query: "SELECT approver FROM room_agents JOIN persons ON persons.id = room_agents.person_id JOIN members ON members.person_id = room_agents.person_id AND members.room_id = :room_id WHERE room_agents.person_id = :person AND persons.role != '' AND paused = 0;", params: { person: thread.person_id, room_id: thread.room_id }, limits: Sqlite.default_query_limits })?
+				claimed = transaction.query_many!({ query: "UPDATE agent_threads SET answering = 0, read_through = :through, working_since = 0, steps = '[]', stopping = 0 WHERE person_id = :person AND room_id = :room_id AND root = :root AND answering = 1 AND read_through = :read_through RETURNING person_id;", params: { through: through.to_i64_wrap(), person: thread.person_id, room_id: thread.room_id, root: thread.root, read_through: thread.read_through }, limits: Sqlite.default_query_limits })?
+				active : List({ approver : Str, name : Str })
+				active = transaction.query_many!({ query: "SELECT approver, persons.name AS name FROM room_agents JOIN persons ON persons.id = room_agents.person_id JOIN members ON members.person_id = room_agents.person_id AND members.room_id = :room_id WHERE room_agents.person_id = :person AND persons.role != '' AND paused = 0;", params: { person: thread.person_id, room_id: thread.room_id }, limits: Sqlite.default_query_limits })?
 				match (claimed, active) {
-					([_], [{ approver }]) => reply_given!(transaction, { approver, person_id: thread.person_id, room_id: thread.room_id, root: thread.root, session_id: thread.session_id }, RoomAgents.reply({ answer, failed }))?
+					([_], [{ approver, name }]) => {
+						given = { approver, person_id: thread.person_id, room_id: thread.room_id, root: thread.root, session_id: thread.session_id }
+						match RoomAgents.reply(name, { answer, failed }) {
+							Answered(reply) => reply_given!(transaction, given, reply)?
+							Unanswered(why) => failure_given!(transaction, given, why)?
+						}
+					}
 					_ => {}
 				}
 				transaction.commit!()?
@@ -5658,6 +5731,29 @@ room_agents_cycle! = |context| {
 		}
 	}
 	Ok({})
+}
+
+## Shows in the thread of an agent's turn what it does, as the turn's
+## `timeline` tells (`RoomAgents.steps`), and since when it works, when
+## that changed (`Working`). A file it reads is named from the thread's,
+## and one it attaches from those it attached for its reply.
+progress_shown! : Sqlite.Db, { person_id : Str, room_id : Str, root : Str, read_through : I64, working_since : I64, steps : Str }, List(Chat.Entry) => Try({}, _)
+progress_shown! = |db, thread, timeline| {
+	files : List({ id : Str, name : Str, author : Str, message_id : Str })
+	files = Sqlite.query_many!({ db, query: "SELECT id, name, author, message_id FROM room_files WHERE room_id = :room_id AND (root = :root OR message_id = :root) ORDER BY created_at, position;", params: { room_id: thread.room_id, root: thread.root }, limits: Sqlite.default_query_limits })?
+	attached = files.keep_if(|file| file.author == thread.person_id and file.message_id == "").map(|file| file.name)
+	steps = RoomAgents.steps(timeline, { attached, files: files.map(|file| { id: file.id, name: file.name }) }).take_last(RoomAgents.shown_steps)
+	if thread.working_since != 0 and Json.to_str(steps) == thread.steps {
+		return Ok({})
+	}
+	since = if (thread.working_since == 0) now_ms!() else thread.working_since
+	transaction = Sqlite.begin!(db, Immediate)?
+	changed : List({ person_id : Str })
+	changed = transaction.query_many!({ query: "UPDATE agent_threads SET working_since = :since, steps = :steps WHERE person_id = :person AND room_id = :room_id AND root = :root AND answering = 1 AND read_through = :read_through AND working_since = :working_since AND steps = :was RETURNING person_id;", params: { since, steps: Json.to_str(steps), person: thread.person_id, room_id: thread.room_id, root: thread.root, read_through: thread.read_through, working_since: thread.working_since, was: thread.steps }, limits: Sqlite.default_query_limits })?
+	if !changed.is_empty() {
+		room_entry_added!(transaction, thread.room_id, Working({ member: thread.person_id, place: Reply({ root: thread.root, parent: thread.root }), since: Chat.timestamp(since), steps }), thread.root)?
+	}
+	transaction.commit!()
 }
 
 ## Answers a rooms.v1 request of the room `room`, one the daemon keeps, by
@@ -5746,6 +5842,86 @@ kept_call! = |context, room, asked| {
 		}
 		ListRooms => Ok(Ok(Rooms(kept_rooms!(context)?)))
 		Approve(_) | Drop(_) => refused("a held reply is no room's to decide")
+		Retry({ message_id, .. }) => agent_retried!(context, room, message_id)
+		Stop({ root, member, .. }) => agent_stopped!(context, room, root, member)
+	}
+}
+
+## Asks the agent whose message `message_id` in the room `room` says why it
+## couldn't answer (`failure_given!`) to answer its thread's last message
+## again (`agent_told!`): in the thread's session, or in a new one, told the
+## whole thread, if that is gone. Each such message is retried once.
+agent_retried! : Context, RoomStore.Kept, Str => Try(Protocol.Answer(Rooms.Response), _)
+agent_retried! = |context, room, message_id| {
+	db = context.db
+	failed : List({ author : Str, root : Str })
+	failed = Sqlite.query_many!({ db, query: "SELECT author, root FROM messages WHERE id = :message_id AND room_id = :room_id AND failed = 1 AND deleted_at = 0;", params: { message_id, room_id: room.id }, limits: Sqlite.default_query_limits })?
+	match failed {
+		[{ author, root }] =>
+			match room_agents_in!(db, room.id, [author])? {
+				[agent] => {
+					claimed : List({ id : Str })
+					claimed = Sqlite.query_many!({ db, query: "UPDATE messages SET failed = 0 WHERE id = :message_id AND failed = 1 RETURNING id;", params: { message_id }, limits: Sqlite.default_query_limits })?
+					if claimed.is_empty() {
+						return Ok(Ok(Rejected("${agent.name} was asked again already")))
+					}
+					threads : List({ session_id : Str })
+					threads = Sqlite.query_many!({ db, query: "SELECT session_id FROM agent_threads WHERE person_id = :person AND room_id = :room_id AND root = :root;", params: { person: agent.person_id, room_id: room.id, root }, limits: Sqlite.default_query_limits })?
+					for thread in threads {
+						match routed_provider!(context, Err(Missing), thread.session_id)? {
+							NoSession => Sqlite.execute!({ db, query: "DELETE FROM agent_threads WHERE person_id = :person AND room_id = :room_id AND root = :root;", params: { person: agent.person_id, room_id: room.id, root } })?
+							_ => Sqlite.execute!({ db, query: "UPDATE agent_threads SET told_at = coalesce((SELECT max(created_at) FROM messages WHERE room_id = :room_id AND (id = :root OR root = :root) AND author != :person AND deleted_at = 0), 1) - 1 WHERE person_id = :person AND room_id = :room_id AND root = :root;", params: { person: agent.person_id, room_id: room.id, root } })?
+						}
+					}
+					agent_told!(context, room, root, agent)?
+					Ok(Ok(Accepted))
+				}
+				_ => Ok(Ok(Rejected("the agent is paused or no longer in this room")))
+			}
+		_ => Ok(Ok(Rejected("there is no failed reply ${message_id} to retry")))
+	}
+}
+
+## Stops the turn the agent `member` works on in the thread of `root` of the
+## room `room`, as the person who asked it there, a person of the role that
+## approves its replies or an operator: its session's turn as chat.v1's
+## `Cancel` does, or the retry it waits for, and the thread says who
+## stopped it. What the stopped turn leaves after its agent is told again
+## isn't taken for that turn's (`RoomAgents.told_again`).
+agent_stopped! : Context, RoomStore.Kept, Str, Str => Try(Protocol.Answer(Rooms.Response), _)
+agent_stopped! = |context, room, root, member| {
+	db = context.db
+	agents : List({ name : Str, approver : Str })
+	agents = Sqlite.query_many!({ db, query: "SELECT persons.name AS name, approver FROM room_agents JOIN persons ON persons.id = room_agents.person_id WHERE room_agents.person_id = :member;", params: { member }, limits: Sqlite.default_query_limits })?
+	asked : List({ id : Str })
+	asked = Sqlite.query_many!({ db, query: "SELECT messages.id AS id FROM messages JOIN mentions ON mentions.message_id = messages.id AND mentions.person_id = :member WHERE room_id = :room_id AND (messages.id = :root OR root = :root) AND author = :person LIMIT 1;", params: { member, room_id: room.id, root, person: context.person }, limits: Sqlite.default_query_limits })?
+	working : List({ session_id : Str })
+	working = Sqlite.query_many!({ db, query: "SELECT session_id FROM agent_threads WHERE person_id = :member AND room_id = :room_id AND root = :root AND answering = 1;", params: { member, room_id: room.id, root }, limits: Sqlite.default_query_limits })?
+	retrying : List({ due_at : I64 })
+	retrying = Sqlite.query_many!({ db, query: "SELECT due_at FROM agent_retries WHERE person_id = :member AND room_id = :room_id AND root = :root;", params: { member, room_id: room.id, root }, limits: Sqlite.default_query_limits })?
+	role = role_of(context.access)
+	match agents {
+		[agent] if role != "operator" and asked.is_empty() and (agent.approver == "" or agent.approver != role) => Ok(Ok(Rejected("only who asked ${agent.name} here, a person who approves its replies or an operator stops it")))
+		[agent] if working.is_empty() and retrying.is_empty() => Ok(Ok(Rejected("${agent.name} isn't working in this thread")))
+		[agent] => {
+			for thread in working {
+				match chat_call!(context, Err(Missing), Cancel({ session_id: thread.session_id }))? {
+					Ok(_) => {}
+					Err({ message, .. }) => logged!("liton: stopping ${agent.name}'s session ${thread.session_id} failed: ${message}")
+				}
+			}
+			stopper : List({ name : Str })
+			stopper = Sqlite.query_many!({ db, query: "SELECT name FROM persons WHERE id = :person;", params: { person: context.person }, limits: Sqlite.default_query_limits })?
+			transaction = Sqlite.begin!(db, Immediate)?
+			transaction.execute!({ query: "UPDATE agent_threads SET answering = 0, working_since = 0, steps = '[]', stopping = 1 WHERE person_id = :member AND room_id = :room_id AND root = :root;", params: { member, room_id: room.id, root } })?
+			transaction.execute!({ query: "DELETE FROM agent_retries WHERE person_id = :member AND room_id = :room_id AND root = :root;", params: { member, room_id: room.id, root } })?
+			if agent.approver == "" {
+				_ = message_posted!(transaction, room.id, { author: member, text: RoomAgents.stopped(stopper.first().map_ok(|person| person.name) ?? "someone"), root, parent: root, mentioned: [] })?
+			}
+			transaction.commit!()?
+			Ok(Ok(Accepted))
+		}
+		_ => Ok(Ok(Rejected("there is no agent ${member} here")))
 	}
 }
 
@@ -5799,7 +5975,7 @@ asked_room = |asked|
 	match asked {
 		ListRooms => ""
 		Send({ room_id, .. }) => room_id
-		React({ room_id, .. }) | Unreact({ room_id, .. }) => room_id
+		React({ room_id, .. }) | Unreact({ room_id, .. }) | Retry({ room_id, .. }) | Stop({ room_id, .. }) => room_id
 		Join({ room_id }) | Leave({ room_id }) => room_id
 		Approve(_) | Drop(_) => ""
 	}
@@ -5832,6 +6008,7 @@ rooms_call! = |context, asked| {
 	match asked {
 		ListRooms => Ok(Ok(Rooms(kept_rooms!(context)?.concat(rooms))))
 		Approve(_) | Drop(_) => refused("a held reply is no room's to decide")
+		Retry(_) | Stop(_) => refused("the mock's agents answer at once")
 		Send(sending) =>
 			match room_of(sending.room_id) {
 				Err(error) => Ok(Err(error))

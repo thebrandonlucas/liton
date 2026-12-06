@@ -72,7 +72,13 @@ Rooms := [].{
 	Thread : { root : Str, replies : U32, last_reply : Try(Str, [Missing]), participants : List(Str) }
 
 	## What happens in a room's timeline: a message posted, edited, deleted
-	## or reacted to, a thread's summary changing, or a member typing.
+	## or reacted to, a thread's summary changing, a member typing, an agent
+	## working on a turn, or an agent's message saying why it couldn't
+	## answer. `Working` tells since when an agent works where it types and
+	## its latest steps, the latest last, each in plain words, such as
+	## "Reading prices.csv"; a client shows them until the agent posts
+	## there. `Failed` marks the message `id` as why its agent couldn't
+	## answer, which a client offers to `Retry`.
 	Event : [
 		Posted(Message),
 		Edited({ id : Str, text : Str }),
@@ -80,6 +86,8 @@ Rooms := [].{
 		Reacted({ id : Str, emoji : Str, by : Str, added : Bool }),
 		Threaded(Thread),
 		Typing({ member : Str, place : Place }),
+		Working({ member : Str, place : Place, since : Str, steps : List(Str) }),
+		Failed({ id : Str }),
 	]
 
 	## Sequences are the provider's, in the order events arrived, and only
@@ -96,7 +104,10 @@ Rooms := [].{
 	## any, the message carries, as the chat composer attaches them. `Send` answers
 	## `Sent` with the message's id, and the others `Accepted`, once the
 	## provider took it. `Approve` posts a held reply in its thread as its
-	## agent, as `text` says, edited or not; `Drop` throws it away.
+	## agent, as `text` says, edited or not; `Drop` throws it away. `Retry`
+	## asks the agent whose message `message_id` says why it couldn't answer
+	## (`Failed`) to answer its thread's last message again, and `Stop`
+	## stops the turn the agent `member` works on in the thread of `root`.
 	Request : [
 		ListRooms,
 		Send({ room_id : Str, text : Str, place : Place, mentions : List(Str), files : Try(List(Chat.Attachment), [Missing]) }),
@@ -106,6 +117,8 @@ Rooms := [].{
 		Leave({ room_id : Str }),
 		Approve({ held_id : Str, text : Str }),
 		Drop({ held_id : Str }),
+		Retry({ room_id : Str, message_id : Str }),
+		Stop({ room_id : Str, root : Str, member : Str }),
 	]
 
 	## What a request answers: the rooms, the id of a message sent, or whether
@@ -193,6 +206,26 @@ Rooms := [].{
 				},
 		)
 
+	## What each member working as the log ends last said it does
+	## (`Working`): since when, and its latest steps. Those who posted since
+	## work no more.
+	working : List(Entry) -> List({ member : Str, since : Str, steps : List(Str) })
+	working = |log|
+		log.fold(
+			[],
+			|so_far, entry|
+				match entry.event {
+					Working({ member, since, steps, .. }) => so_far.drop_if(|known| known.member == member).append({ member, since, steps })
+					Posted(posted) => so_far.drop_if(|known| known.member == posted.author)
+					_ => so_far
+				},
+		)
+
+	## Whether the message `id` says why its agent couldn't answer
+	## (`Failed`).
+	failed : List(Entry), Str -> Bool
+	failed = |log, id| log.any(|entry| entry.event == Failed({ id: id }))
+
 	## The thread a log's entry belongs to: "" for the room's top level,
 	## else its root. A reaction, edit or deletion belongs where its message
 	## does, among `posted`.
@@ -204,8 +237,9 @@ Rooms := [].{
 			Edited({ id, .. }) | Deleted({ id }) => of_message(id)
 			Reacted({ id, .. }) => of_message(id)
 			Threaded(_) => ""
-			Typing({ place: TopLevel, .. }) => ""
-			Typing({ place: Reply({ root, .. }), .. }) => root
+			Typing({ place: TopLevel, .. }) | Working({ place: TopLevel, .. }) => ""
+			Typing({ place: Reply({ root, .. }), .. }) | Working({ place: Reply({ root, .. }), .. }) => root
+			Failed({ id }) => of_message(id)
 		}
 	}
 }
@@ -230,6 +264,16 @@ expect {
 	Rooms.typing(log, TopLevel) == ["agent", "bo"] and Rooms.typing(log, Reply({ root: "m1", parent: "m1" })) == []
 }
 
+expect {
+	reply = Reply({ root: "m1", parent: "m1" })
+	working = |member, steps| Working({ member, place: reply, since: "2026-01-01T09:00:00.000Z", steps })
+	log = [working("ada", []), working("bo", ["Reading a.csv"]), working("ada", ["Searching the web: bolts"]), posted("m2", reply), Failed({ id: "m2" })].map_with_index(|event, index| { sequence: index.to_u64() + 1, event })
+	Rooms.working(log.take_first(3)) == [{ member: "bo", since: "2026-01-01T09:00:00.000Z", steps: ["Reading a.csv"] }, { member: "ada", since: "2026-01-01T09:00:00.000Z", steps: ["Searching the web: bolts"] }]
+		and Rooms.working(log).map(|shown| shown.member) == ["bo"]
+		and Rooms.failed(log, "m2") and !Rooms.failed(log, "m1")
+		and Rooms.place_of(Rooms.messages(log), Failed({ id: "m2" })) == "m1"
+}
+
 ## The golden fixture tests/rooms.json holds: the wire changes only on purpose.
 golden : { rooms : List(Rooms.Room), members : List(Rooms.Member), entries : List(Rooms.Entry), held : List(Rooms.Held), requests : List(Rooms.Request), responses : List(Rooms.Response) }
 golden = {
@@ -252,6 +296,8 @@ golden = {
 		{ sequence: 6, event: Edited({ id: "m2", text: "Found it: Auth.roc:42" }) },
 		{ sequence: 7, event: Deleted({ id: "m2" }) },
 		{ sequence: 8, event: Threaded({ root: "m3", replies: 0, last_reply: Err(Missing), participants: [] }) },
+		{ sequence: 9, event: Working({ member: "scout", place: Reply({ root: "m1", parent: "m1" }), since: "2026-01-01T09:00:01.000Z", steps: ["Reading estimate.xlsx", "Searching the web: bolt prices"] }) },
+		{ sequence: 10, event: Failed({ id: "m2" }) },
 	],
 	requests: [
 		ListRooms,
@@ -263,6 +309,8 @@ golden = {
 		Leave({ room_id: "ideas" }),
 		Approve({ held_id: "h1", text: "Found it: Auth.roc:42" }),
 		Drop({ held_id: "h1" }),
+		Retry({ room_id: "general", message_id: "m2" }),
+		Stop({ room_id: "general", root: "m1", member: "scout" }),
 	],
 	responses: [Rooms([]), Sent({ message_id: "m9" }), Accepted, Rejected("no room lounge")],
 }

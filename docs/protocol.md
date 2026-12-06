@@ -663,7 +663,12 @@ A room's `messages/<room_id>` and a thread's `thread/<room_id>/<root>` are
 append-only, each entry a `sequence` and an `event`: `{"Posted": Message}`,
 `{"Edited": {"id", "text"}}`, `{"Deleted": {"id"}}`, `{"Reacted": {"id",
 "emoji", "by", "added"}}`, `{"Threaded": {"root", "replies", "last_reply",
-"participants"}}`, a thread's summary, or `{"Typing": {"member", "place"}}`.
+"participants"}}`, a thread's summary, `{"Typing": {"member", "place"}}`,
+`{"Working": {"member", "place", "since", "steps"}}`, an agent working on a
+turn where it types, since `since`, and its latest steps in plain words,
+the latest last, which a client shows until it posts there, or
+`{"Failed": {"id"}}`, which marks an agent's message as why it couldn't
+answer.
 A message is `{"id", "room_id", "author", "text", "time", "place",
 "mentions", "reactions", "edited", "deleted", "files"}`, its `place` `"TopLevel"` or
 `{"Reply": {"root", "parent"}}`, its reactions `[{"emoji", "by"}]`, and
@@ -757,6 +762,28 @@ second, from the timelines it keeps, so it asks a provider such as Paseo
 nothing a poll of them wouldn't. A paused or removed agent answers no
 more. Each agent's `threads` lists `{"room_id", "root", "session_id"}`,
 the latest first.
+
+While a turn runs, its thread shows what the agent does: a `Working`
+entry once it starts and each time its steps change, its latest four,
+each a tool its session called in plain words, such as "Reading
+prices.csv", "Searching the web: bolt prices", "Fetching example.com…",
+liton's own tools by what they do, as "Filing a ticket", and a file it
+attaches by its name, as "Attaching quote.pdf". A turn that gives no
+answer is posted as why, in plain words, such as "Scout's session stopped
+before it answered" or "Scout couldn't reach its agent service, so it
+couldn't answer", marked `Failed`; when the agent service, such as Paseo
+while it restarts, couldn't be reached as the agent was told, it is told
+again once, 3 seconds later, typing meanwhile, before it says so.
+`{"Retry": {"room_id", "message_id"}}`, by a member, tells the agent of
+such a message again the thread's last message, in the thread's session,
+or a new one told the whole thread if that is gone, once per message.
+`{"Stop": {"room_id", "root", "member"}}`, by the person who asked the
+agent in the thread, a person of the role that approves its replies or an
+operator, stops the turn it works on there as chat.v1's `Cancel` does,
+and its retry, and posts "Stopped by" whom as the agent; what the stopped
+turn leaves isn't posted, and the next mention starts it again. Each
+answers `Accepted`, or `Rejected` with why, as for an agent that isn't
+working there.
 
 An agent with an `approver` holds its replies until a person of that role,
 or an operator, decides: the room sees nothing of the turn meanwhile, not
