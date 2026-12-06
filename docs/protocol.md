@@ -443,7 +443,7 @@ events when nothing changed:
 | `rooms.v1` | `messages/<room_id>` | append-only | `{"RoomEntry": {"sequence", "event"}}`: the room's top level and its threads' summaries |
 | `rooms.v1` | `thread/<room_id>/<root>` | append-only | `{"RoomEntry": {"sequence", "event"}}`: a thread's replies |
 | `rooms.v1` | `held` | snapshot | `{"Held": [Held]}`: the agents' replies held for the person asking to approve (see Rooms) |
-| `rooms.v1` | `inbox` | append-only | `{"RoomEntry": {"sequence", "event"}}`: the messages, by others, that mention the person asking, in the rooms they are a member of, each `Posted` |
+| `rooms.v1` | `inbox` | append-only | `{"RoomEntry": {"sequence", "event"}}`: the messages, by others, for the person asking in the rooms they are a member of, each `Posted`: those that mention them, and an agent's replies in a thread they started or mentioned it in (see Rooms) |
 | `tickets.v1` | `list` | snapshot | `{"Tickets": {"sources", "tickets"}}` |
 | `tickets.v1` | `ticket/<ticket_id>` | snapshot | `{"Ticket": {"summary", "body", "comments"}}` |
 | `tickets.v1` | `links` | snapshot | `{"Links": [{"session_id", "ticket_id", "inferred"}]}` |
@@ -652,7 +652,10 @@ event id and a public key.
 
 A room's `kind` is `Channel`, `Forum`, `Direct` or `Announce`; a forum's
 top-level messages are its posts, each with a thread of replies. `unread` is
-`{"Counted": {"messages", "mentions"}}` or `"Unknown"`, `links` the
+`{"Counted": {"messages", "mentions"}}` or `"Unknown"`: the messages at its
+top level you haven't seen, and those for you anywhere in it, which
+`unread_threads`, left out when unknown, counts by thread, `[{"root",
+"mentions"}]`; `links` the
 repositories or projects it discusses as clone URLs, and `me` your member id
 there, when the provider knows it. A member is a `Person` or an `Agent`, with
 its `owner` only when its provider verified it; its `role` is `Owner`,
@@ -707,6 +710,11 @@ announcements room only its admins post; a room is joined freely when it is
 open, else by its admins and operators, who add its members with people.v1's
 `AddMember`. A request the daemon refuses answers `Rejected` with why,
 such as "you aren't a member of this room: ask one of its admins to add you".
+It counts what is unread in the rooms you are a member of, since you
+joined: a room's `messages/<room_id>` or a thread's topic, followed, is seen
+through its latest message. A message is for you when it mentions you, or
+is an agent's reply in a thread you started or mentioned that agent in, as
+its answer to you is; those count as `mentions` and reach your `inbox`.
 It keeps a message's files, each of up to 10 MB, and `GET
 /liton/v1/room-files/<id>` answers one to whoever may see its room, as its
 type, which never changes: an image to show, anything else as a download by

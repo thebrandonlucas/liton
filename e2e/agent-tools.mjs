@@ -227,6 +227,23 @@ try {
     assert.ok(JSON.stringify(rows).length > 64 * 1024);
     assert.equal(big.result.content[0].text, outside.result.content[0].text);
   });
+  await step("an agent's reply in a thread you started reaches your inbox and counts for you in its room and its thread until you open the thread", async () => {
+    const root = await mention("@Scout send me a quote for 4 bolts");
+    // The owner watches for the reply, which leaves the staff member's unseen.
+    for (const begin = Date.now(); ; await new Promise((r) => setTimeout(r, 300))) {
+      const [entries] = await polled(owner, ["rooms.v1", `thread/front-desk/${root}`]);
+      if (entries.some((e) => e.RoomEntry?.event.Posted?.author === scout)) break;
+      if (Date.now() - begin > 20000) throw new Error("no answer from Scout after 20 s");
+    }
+    const front_desk = (events) => events.at(-1).Rooms.find((room) => room.id === "front-desk");
+    const [inbox, listed] = await polled(staff, ["rooms.v1", "inbox"], ["rooms.v1", "rooms"]);
+    assert.ok(inbox.some((e) => e.RoomEntry.event.Posted.author === scout && e.RoomEntry.event.Posted.place.Reply?.root === root));
+    assert.deepEqual(front_desk(listed).unread_threads.find((unread) => unread.root === root), { root, mentions: 1 });
+    assert.ok(front_desk(listed).unread.Counted.mentions >= 1);
+    assert.equal(front_desk((await polled(owner, ["rooms.v1", "rooms"]))[0]).unread_threads?.find((unread) => unread.root === root), undefined);
+    await thread(root);
+    assert.equal(front_desk((await polled(staff, ["rooms.v1", "rooms"]))[0]).unread_threads.find((unread) => unread.root === root), undefined);
+  });
 } catch (error) {
   fail(error);
 }
