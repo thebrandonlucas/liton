@@ -3748,12 +3748,6 @@ create_tables! = |db| {
 	# The thread a room agent's session answers in, by the device its token
 	# is of (`session_granted!`), which its files go to (`file_attached!`).
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS session_threads (device_id TEXT PRIMARY KEY, room_id TEXT NOT NULL, root TEXT NOT NULL);", params: {} })?
-	# A session from before session_threads, whose agent goes on answering in
-	# its thread, gets its thread too: the first the device's agent started in
-	# the room the device is named for ("Session in #general") within a
-	# minute after the device was made, as `agent_told!` makes the device
-	# just before the thread.
-	Sqlite.execute!({ db, query: "INSERT OR IGNORE INTO session_threads (device_id, room_id, root) SELECT devices.id, agent_threads.room_id, agent_threads.root FROM devices JOIN rooms ON devices.name = 'Session in #' || rooms.name JOIN agent_threads ON agent_threads.person_id = devices.person_id AND agent_threads.room_id = rooms.id AND agent_threads.created_at BETWEEN devices.created_at AND devices.created_at + 60000 WHERE devices.id NOT IN (SELECT device_id FROM session_threads) AND agent_threads.created_at = (SELECT min(earliest.created_at) FROM agent_threads AS earliest WHERE earliest.person_id = devices.person_id AND earliest.room_id = rooms.id AND earliest.created_at BETWEEN devices.created_at AND devices.created_at + 60000);", params: {} })?
 	# Who changed the people, their devices, the invites, the rooms and their
 	# members, and how, the latest last.
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, person_id TEXT NOT NULL, device_id TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL, detail TEXT NOT NULL);", params: {} })?
@@ -3778,6 +3772,13 @@ create_tables! = |db| {
 			Sqlite.execute!({ db, query: "ALTER TABLE ${table} ADD COLUMN ${column} ${definition};", params: {} })?
 		}
 	}
+	# A session from before session_threads, whose agent goes on answering in
+	# its thread, gets its thread too: the first the device's agent started in
+	# the room the device is named for ("Session in #general") within a
+	# minute after the device was made, as `agent_told!` makes the device
+	# just before the thread. After the columns above, which an older
+	# database gains only here (devices.person_id among them).
+	Sqlite.execute!({ db, query: "INSERT OR IGNORE INTO session_threads (device_id, room_id, root) SELECT devices.id, agent_threads.room_id, agent_threads.root FROM devices JOIN rooms ON devices.name = 'Session in #' || rooms.name JOIN agent_threads ON agent_threads.person_id = devices.person_id AND agent_threads.room_id = rooms.id AND agent_threads.created_at BETWEEN devices.created_at AND devices.created_at + 60000 WHERE devices.id NOT IN (SELECT device_id FROM session_threads) AND agent_threads.created_at = (SELECT min(earliest.created_at) FROM agent_threads AS earliest WHERE earliest.person_id = devices.person_id AND earliest.room_id = rooms.id AND earliest.created_at BETWEEN devices.created_at AND devices.created_at + 60000);", params: {} })?
 	Ok({})
 }
 
