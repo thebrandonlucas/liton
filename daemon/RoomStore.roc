@@ -139,7 +139,7 @@ RoomStore := [].{
 					ListRooms => Ok({})
 					Send(_) if !asker.member => Err(not_member)
 					Send(_) if kept.kind == "Announce" and !asker.admin => Err("only its admins post here")
-					React(_) | Unreact(_) | Retry(_) if !asker.member => Err(not_member)
+					React(_) | Unreact(_) | Retry(_) | SaveNote(_) if !asker.member => Err(not_member)
 					Join(_) if !(kept.open or asker.member or asker.operator or asker.admin) => Err("the room is closed and you weren't invited: ask one of its admins to add you")
 					_ => Ok({})
 				}
@@ -169,6 +169,8 @@ expect {
 	refused(room, asker, sent) == Err("only its admins post here")
 		and refused(room, { ..asker, admin: Bool.True }, sent) == Ok({})
 		and refused(room, { ..asker, member: Bool.False }, React({ room_id: "news", message_id: "m", emoji: "+" })) == Err("you aren't a member of this room: ask one of its admins to add you")
+		and refused(room, { ..asker, member: Bool.False, operator: Bool.True }, SaveNote({ room_id: "news", note_id: "", text: "x" })) == Err("you aren't a member of this room: ask one of its admins to add you")
+		and refused(room, asker, SaveNote({ room_id: "news", note_id: "", text: "x" })) == Ok({})
 		and refused(room, { ..asker, member: Bool.False }, Join({ room_id: "news" })) == Err("the room is closed and you weren't invited: ask one of its admins to add you")
 		and refused(room, { ..asker, member: Bool.False, operator: Bool.True }, Join({ room_id: "news" })) == Ok({})
 		and refused(room.map_ok(|kept| { ..kept, open: Bool.True }), { ..asker, member: Bool.False }, Join({ room_id: "news" })) == Ok({})

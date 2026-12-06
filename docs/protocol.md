@@ -443,6 +443,7 @@ events when nothing changed:
 | `rooms.v1` | `messages/<room_id>` | append-only | `{"RoomEntry": {"sequence", "event"}}`: the room's top level and its threads' summaries |
 | `rooms.v1` | `thread/<room_id>/<root>` | append-only | `{"RoomEntry": {"sequence", "event"}}`: a thread's replies |
 | `rooms.v1` | `held` | snapshot | `{"Held": [Held]}`: the agents' replies held for the person asking to approve (see Rooms) |
+| `rooms.v1` | `notes/<room_id>` | snapshot | `{"Notes": [Note]}`: the room's notes, the oldest first (see Rooms) |
 | `rooms.v1` | `inbox` | append-only | `{"RoomEntry": {"sequence", "event"}}`: the messages, by others, that mention the person asking, in the rooms they are a member of, each `Posted` |
 | `tickets.v1` | `list` | snapshot | `{"Tickets": {"sources", "tickets"}}` |
 | `tickets.v1` | `ticket/<ticket_id>` | snapshot | `{"Ticket": {"summary", "body", "comments"}}` |
@@ -741,7 +742,9 @@ Such an agent is chat routed by mentions. A message that mentions it in a
 room it is a member of goes to the session behind the message's thread,
 the message itself when it is at the top level: the first mention there
 starts one (chat.v1's `Create`) in the agent's workspace, its prompt the
-agent's name and room, its instructions, and the thread so far, each
+agent's name and room, its instructions, the room's notes, its five
+latest other threads in the room it answered in, each by its first
+message and the agent's last answer there, and the thread so far, each
 message by whom said it; a later one tells the session what was said
 since, steering the turn it works on if one runs (`SendMessage` with
 `while_running: "Steer"`) rather than starting another. In a thread the
@@ -800,6 +803,17 @@ message; attention.v1's item of the session shows them too. `{"Approve":
 {"held_id", "text"}}` posts one in its thread as its agent, as `text`
 says, edited or not, and `{"Drop": {"held_id"}}` throws it away, each
 answering `Accepted` or `Rejected` with why, and noted in the audit.
+
+Each thread being a session of its own, what a room decides is kept as
+the room's notes, which its agents save as decisions are made (Agents,
+`save_note`) and each new session of them is given. The topic
+`notes/<room_id>` lists them to whoever sees the room, each `{"id",
+"text", "by", "time", "root"}`: the member who last wrote it and when,
+and the root of the thread it was saved in, "" for none. A member keeps
+them too: `{"SaveNote": {"room_id", "note_id", "text"}}` adds a note
+when `note_id` is "", else rewrites that one, or deletes it when `text`
+is "", answering `Accepted` or `Rejected` with why. A note holds at most
+2,000 bytes. The mock's rooms keep none.
 
 ```json
 { "capability": "people.v1", "request": { "AddAgent": { "name": "Scout", "rooms": ["front-desk"], "answers": { "workspace": "main", "agent": "claude", "model": "", "instructions": "You answer the front desk." }, "approver": "", "role": "agent" } } }
@@ -1468,6 +1482,9 @@ Each call, and each refusal, is in the audit (`tool.called`,
 | `list_rooms` `{}` | rooms.v1 | `ListRooms` |
 | `read_file` `{"file_id"}` | rooms.v1 | none: a file a message carries, as `GET /liton/v1/room-files/<id>` serves it |
 | `attach_file` `{"name", "content"?, "sheets"?}` | rooms.v1 | none: a file for the reply of the session's thread |
+| `read_notes` `{}` | rooms.v1 | none: the notes of the room of the session's thread |
+| `save_note` `{"text", "note_id"?}` | rooms.v1 | `SaveNote` in the room of the session's thread |
+| `search_messages` `{"query", "room_id"?}` | rooms.v1 | none: the messages of the room of the session's thread, or `room_id`'s, that hold the words |
 | `send_message` `{"room_id", "text"}` | rooms.v1 | `Send`, at the top level |
 
 `read_file` reads a file of a room the person asking may see, by the id a
@@ -1495,6 +1512,20 @@ reads as a number, as `-12.5` but not `007`, is one, one starting with
 `=` a formula Excel works out on opening, and the first row is bold. A
 file holds at most 10 MB. Its token's device names the thread, so
 `attach_file` is an error outside a room agent's session.
+
+`read_notes` and `save_note` keep the notes (Rooms) of the room of the
+session's thread, an error outside a room agent's session, as is a
+`save_note` of an agent no longer a member there. `read_notes` answers
+them a line each, with its id, who wrote it, when and the first message
+of the thread it was saved in; `save_note` adds one, or with `note_id`
+rewrites or, with `text` "", deletes it, the thread it was saved in the
+session's. The session's first prompt asks the agent to save each
+decision, parameter and standing instruction as it is made, and to say
+where a note it relies on came from. `search_messages` answers the 20
+latest messages, not deleted, of that room, or of the room `room_id`
+names that the person asking sees, whose text and the names of the files
+they carry hold every word of `query`, whatever their case, each with its
+id, its thread, who wrote it and when, and its files' names and ids.
 
 A room agent's session (people.v1, `AddAgent`) is given the face: the
 daemon makes a token device of the agent's for each session it starts,

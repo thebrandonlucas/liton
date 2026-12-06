@@ -31,6 +31,9 @@ McpFace := [].{
 			{ name: "list_rooms", title: "List rooms", capability: "rooms.v1", posts: Bool.False, description: "Lists the rooms there are, with their ids.", schema: Json.to_str({ type: "object", properties: {} }) },
 			{ name: "read_file", title: "Read files in rooms", capability: "rooms.v1", posts: Bool.False, description: "Reads a file someone attached to a message in a room, by the file id the thread names: a text file's text, a Word document's (.docx) or a presentation's (.pptx) text in Markdown, a spreadsheet's (.xlsx) sheets as CSV with the formulas its cells hold, and a PDF or an image as itself.", schema: Json.to_str({ type: "object", properties: { file_id: text("The file's id, as the thread names it") }, required: ["file_id"] }) },
 			{ name: "attach_file", title: "Attach files to replies", capability: "rooms.v1", posts: Bool.False, description: "Makes a file and attaches it to your reply in this thread, for people to download: Markdown (.md), text (.txt) or CSV (.csv) as you write it in `content`; a Word document (.docx) or a PDF (.pdf) from Markdown in `content`, its headings, paragraphs, **bold**, *italic*, lists and tables; or a spreadsheet (.xlsx) from `sheets`, each a name and rows of cells, a cell that is a number kept as one and one starting with = a formula, the first row bold. Up to 10 MB. Say in your reply what you attached.", schema: Json.to_str({ type: "object", properties: { name: text("The file's name with its extension, as quote.pdf or estimate.xlsx"), content: text("The file's text, in Markdown for .md, .docx and .pdf"), sheets: { type: "array", description: "A spreadsheet's sheets, for .xlsx, or one sheet's rows for .csv", items: { type: "object", properties: { name: text("The sheet's name"), rows: { type: "array", items: { type: "array", items: { type: "string" } } } }, required: ["rows"] } } }, required: ["name"] }) },
+			{ name: "read_notes", title: "Read room notes", capability: "rooms.v1", posts: Bool.False, description: "Lists the notes of this thread's room: the decisions, parameters and standing instructions saved in its threads, each with its id, who saved it, when and in which thread.", schema: Json.to_str({ type: "object", properties: {} }) },
+			{ name: "save_note", title: "Save room notes", capability: "rooms.v1", posts: Bool.False, description: "Saves a note of this thread's room, which you are given in each of its threads: a decision, a parameter or a standing instruction, as it was agreed. With `note_id` it rewrites that note, and deletes it when `text` is \"\". Answers the note's id.", schema: Json.to_str({ type: "object", properties: { text: text("What was decided, on its own, as \"Quotes are in euros, VAT excluded\""), note_id: text("The id of a note to rewrite, which read_notes gives") }, required: ["text"] }) },
+			{ name: "search_messages", title: "Search rooms", capability: "rooms.v1", posts: Bool.False, description: "Searches the messages of this thread's room, or of another room you can see, for words they or the names of the files they carry hold, the latest first.", schema: Json.to_str({ type: "object", properties: { query: text("The words to look for"), room_id: text("Another room's id, which list_rooms gives") }, required: ["query"] }) },
 			{ name: "send_message", title: "Post in rooms", capability: "rooms.v1", posts: Bool.True, description: "Posts a message, in Markdown, at the top of a room you are a member of.", schema: Json.to_str({ type: "object", properties: { room_id: text("The room's id, which list_rooms gives"), text: text("The message, in Markdown") }, required: ["room_id", "text"] }) },
 		]
 	}
@@ -197,6 +200,45 @@ McpFace := [].{
 		}
 	}
 
+	## The note a `save_note` call asks to save, or why its arguments
+	## don't ask for one.
+	note_asked : Str -> Try({ text : Str, note_id : Str }, Str)
+	note_asked = |body| {
+		given : Try({ params : { arguments : { text : Str, note_id : Try(Str, [Missing]) } } }, _)
+		given = Json.parse(body)
+		given.map_ok(|asked| { text: asked.params.arguments.text, note_id: asked.params.arguments.note_id ?? "" }).map_err(|_| "save_note takes {\"text\", \"note_id\"?}")
+	}
+
+	## What a `search_messages` call looks for, and in which room, if not
+	## the thread's; or why its arguments don't say.
+	search_asked : Str -> Try({ query : Str, room_id : Str }, Str)
+	search_asked = |body| {
+		given : Try({ params : { arguments : { query : Str, room_id : Try(Str, [Missing]) } } }, _)
+		given = Json.parse(body)
+		match given {
+			Ok({ params: { arguments } }) if arguments.query.trim() != "" => Ok({ query: arguments.query.trim(), room_id: arguments.room_id ?? "" })
+			_ => Err("search_messages takes {\"query\", \"room_id\"?}, the words to look for")
+		}
+	}
+
+	## What a `search_messages` call answers: each message found in the room
+	## `room`, the latest first, where it is, by whom and when, with the
+	## files it carries.
+	found : Str, List({ id : Str, root : Str, by : Str, time : Str, text : Str, files : List(Str) }) -> Str
+	found = |room, messages|
+		if messages.is_empty() {
+			"Nothing in #${room} says that."
+		} else {
+			shown = messages.map(
+				|said| {
+					place = if (said.root == "") "at the top level" else "in the thread of ${said.root}"
+					carries = if (said.files.is_empty()) "" else " [files: ${Str.join_with(said.files, ", ")}]"
+					"- ${said.id}, ${place}, ${said.by} at ${said.time}: ${said.text}${carries}"
+				},
+			)
+			"In #${room}, the latest first:\n${Str.join_with(shown, "\n")}"
+		}
+
 	## What a `read_file` call of the file `name` answers: its text, or an
 	## image or a PDF as itself, for the model to read, beside its name; an
 	## error if it can't be read.
@@ -248,7 +290,7 @@ McpFace := [].{
 expect {
 	rooms_only = McpFace.offered(|capability| capability == "rooms.v1", Bool.False).map(|tool| tool.name)
 	held = McpFace.offered(|_| Bool.True, Bool.True).map(|tool| tool.name)
-	rooms_only == ["list_rooms", "read_file", "attach_file", "send_message"] and !held.contains("send_message") and held.contains("create_ticket") and McpFace.offered(|_| Bool.False, Bool.False) == []
+	rooms_only == ["list_rooms", "read_file", "attach_file", "read_notes", "save_note", "search_messages", "send_message"] and !held.contains("send_message") and held.contains("create_ticket") and McpFace.offered(|_| Bool.False, Bool.False) == []
 }
 
 expect McpFace.message("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\"}") == Ok(Request({ id: Number(3), method: "tools/list" }))
@@ -299,3 +341,12 @@ expect {
 
 expect McpFace.file_made(McpFace.request(1, "attach_file", "{\"name\":\"e.xlsx\",\"sheets\":[{\"rows\":[[\"Item\",\"Price\"]]}]}")) == Ok({ name: "e.xlsx", content: "", sheets: [{ name: "", rows: [["Item", "Price"]] }] })
 	and McpFace.file_made(McpFace.request(1, "attach_file", "{\"name\":\"e.xlsx\",\"sheets\":[{\"rows\":[[1]]}]}")).is_err()
+
+expect McpFace.note_asked(McpFace.request(1, "save_note", "{\"text\":\"In euros\"}")) == Ok({ text: "In euros", note_id: "" }) and McpFace.note_asked(McpFace.request(1, "save_note", "{\"note_id\":\"n1\"}")).is_err()
+
+expect {
+	asked = |arguments| McpFace.search_asked(McpFace.request(1, "search_messages", arguments))
+	asked("{\"query\":\" bolts \"}") == Ok({ query: "bolts", room_id: "" }) and asked("{\"query\":\"x\",\"room_id\":\"news\"}") == Ok({ query: "x", room_id: "news" }) and asked("{\"query\":\" \"}").is_err()
+		and McpFace.found("Front desk", []) == "Nothing in #Front desk says that."
+		and McpFace.found("Front desk", [{ id: "m2", root: "m1", by: "Dana", time: "2026-12-06T09:00:00.000Z", text: "Bolts are 0.25", files: ["prices.xlsx"] }]) == "In #Front desk, the latest first:\n- m2, in the thread of m1, Dana at 2026-12-06T09:00:00.000Z: Bolts are 0.25 [files: prices.xlsx]"
+}

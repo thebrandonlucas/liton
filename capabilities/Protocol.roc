@@ -48,7 +48,7 @@ Protocol := [].{
 	Poll : { topics : List(Wanted), cached : Try(Bool, [Missing]) }
 
 	## An event of a topic. A snapshot topic's one event is its whole value.
-	Event : [Sessions(List(Chat.Session)), Entry(Chat.Entry), Importable(List(Chat.Importable)), Agents(List(Chat.Agent)), Items(List(Attention.Item)), Listed(Workspaces.Listed), Changes(WorkspaceGit.Snapshot), File(WorkspaceGit.FileHunks), Tree(Files.Tree), Contents(Files.Contents), Status(Voice.Status), Threads(Review.Snapshot), Rooms(List(Rooms.Room)), Members(List(Rooms.Member)), RoomEntry(Rooms.Entry), Held(List(Rooms.Held)), Tickets(Tickets.Listing), Ticket(Tickets.Ticket), Links(List(Tickets.Link)), Triage(Tickets.Triage), Schedules(List(Schedules.Schedule)), Runs(List(Schedules.Run)), Hosts(List(Hosts.Host)), People(People.Listing), Audit(List(People.Audited)), Reports(List(Usage.Report)), Limits(Limits.Status)]
+	Event : [Sessions(List(Chat.Session)), Entry(Chat.Entry), Importable(List(Chat.Importable)), Agents(List(Chat.Agent)), Items(List(Attention.Item)), Listed(Workspaces.Listed), Changes(WorkspaceGit.Snapshot), File(WorkspaceGit.FileHunks), Tree(Files.Tree), Contents(Files.Contents), Status(Voice.Status), Threads(Review.Snapshot), Rooms(List(Rooms.Room)), Members(List(Rooms.Member)), RoomEntry(Rooms.Entry), Held(List(Rooms.Held)), Notes(List(Rooms.Note)), Tickets(Tickets.Listing), Ticket(Tickets.Ticket), Links(List(Tickets.Link)), Triage(Tickets.Triage), Schedules(List(Schedules.Schedule)), Runs(List(Schedules.Run)), Hosts(List(Hosts.Host)), People(People.Listing), Audit(List(People.Audited)), Reports(List(Usage.Report)), Limits(Limits.Status)]
 
 	## A topic's new events and the cursor to ask after next. A topic that
 	## can't be followed has no events, its cursor unchanged and an `error`.
@@ -90,6 +90,7 @@ Protocol := [].{
 		RoomThread({ room_id : Str, root : Str }),
 		RoomInbox,
 		RoomHeld,
+		RoomNotes(Str),
 		TicketList,
 		TicketDetail(Str),
 		TicketLinks,
@@ -113,7 +114,7 @@ Protocol := [].{
 		{ capability: Capability.files_v1, patterns: ["tree/<session_id>/<path>", "tree/workspace:<workspace_id>/<path>", "file/<session_id>/<path>", "file/workspace:<workspace_id>/<path>"] },
 		{ capability: Capability.voice_v1, patterns: ["status"] },
 		{ capability: Capability.review_v1, patterns: ["threads/<session_id>", "threads/workspace:<workspace_id>"] },
-		{ capability: Capability.rooms_v1, patterns: ["rooms", "members/<room_id>", "messages/<room_id>", "thread/<room_id>/<root>", "inbox", "held"] },
+		{ capability: Capability.rooms_v1, patterns: ["rooms", "members/<room_id>", "messages/<room_id>", "thread/<room_id>/<root>", "inbox", "held", "notes/<room_id>"] },
 		{ capability: Capability.tickets_v1, patterns: ["list", "ticket/<ticket_id>", "links", "triage"] },
 		{ capability: Capability.schedules_v1, patterns: ["schedules", "runs/<schedule_id>"] },
 		{ capability: Capability.hosts_v1, patterns: ["hosts"] },
@@ -210,6 +211,7 @@ Protocol := [].{
 			RoomThread({ room_id, root }) => { capability: "rooms.v1", topic: "thread/${room_id}/${root}" }
 			RoomInbox => { capability: "rooms.v1", topic: "inbox" }
 			RoomHeld => { capability: "rooms.v1", topic: "held" }
+			RoomNotes(room_id) => { capability: "rooms.v1", topic: "notes/${room_id}" }
 		}
 
 	## A snapshot topic's update: its value, cursored by its fingerprint,
@@ -260,6 +262,8 @@ room_subject = |topic| {
 		Ok(RoomHeld)
 	} else if topic.starts_with("members/") {
 		named("members/").map_ok(|room_id| RoomMembers(room_id))
+	} else if topic.starts_with("notes/") {
+		named("notes/").map_ok(|room_id| RoomNotes(room_id))
 	} else if topic.starts_with("messages/") {
 		named("messages/").map_ok(|room_id| RoomMessages(room_id))
 	} else {
@@ -362,7 +366,7 @@ expect Protocol.serves(Err(Missing), "mock") and Protocol.serves(Ok("mock"), "mo
 
 # Each subject's topic name reads back as it, a session id with slashes too.
 expect {
-	subjects = [Sessions, Timeline("fix-auth"), Importable, Agents, Items, Changes({ context: Session("import:a/b"), scope: Commit("c1") }), Changes({ context: Workspace("w1"), scope: AgainstBase }), File({ context: Session("import:a/b"), scope: Uncommitted, path: "src/100%2F/a b.roc" }), Tree({ context: Session("peer/fix-auth"), path: "." }), Contents({ context: Workspace("w1"), path: "src/100%2F/a b.roc" }), Threads(Session("import:a/b")), Threads(Workspace("w1")), RoomList, RoomMembers("general"), RoomMessages("team/general"), RoomThread({ room_id: "team/general", root: "m1" }), RoomInbox, RoomHeld, TicketList, TicketDetail("thebrandonlucas/liton#3"), TicketLinks, TicketTriage, ScheduleList, ScheduleRuns("h1"), HostList, PeopleList, PeopleAudit, UsageReports, LimitStatus]
+	subjects = [Sessions, Timeline("fix-auth"), Importable, Agents, Items, Changes({ context: Session("import:a/b"), scope: Commit("c1") }), Changes({ context: Workspace("w1"), scope: AgainstBase }), File({ context: Session("import:a/b"), scope: Uncommitted, path: "src/100%2F/a b.roc" }), Tree({ context: Session("peer/fix-auth"), path: "." }), Contents({ context: Workspace("w1"), path: "src/100%2F/a b.roc" }), Threads(Session("import:a/b")), Threads(Workspace("w1")), RoomList, RoomMembers("general"), RoomMessages("team/general"), RoomThread({ room_id: "team/general", root: "m1" }), RoomInbox, RoomHeld, RoomNotes("team/general"), TicketList, TicketDetail("thebrandonlucas/liton#3"), TicketLinks, TicketTriage, ScheduleList, ScheduleRuns("h1"), HostList, PeopleList, PeopleAudit, UsageReports, LimitStatus]
 	subjects.all(|followed| Protocol.subject(offered, { capability: Protocol.named(followed).capability, topic: Protocol.named(followed).topic, after: "" }) == Ok(followed))
 }
 

@@ -6,7 +6,9 @@
 // one whose role hasn't is refused. The face itself answers token devices
 // alone, each with the tools of its role. A spreadsheet attached to a
 // mention is named to the agent, which reads it as CSV with read_file, and
-// an agent asked for a quote attaches a PDF it makes to its reply.
+// an agent asked for a quote attaches a PDF it makes to its reply. What is
+// decided in one thread an agent saves as a note of the room, which it is
+// given in the room's next threads, and search_messages searches the room.
 import { execFile, spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -125,7 +127,7 @@ try {
     scout = (await people(owner, { AddAgent: { name: "Scout", rooms: ["front-desk"], answers, approver: "", role: "triage" } })).Ok.Added.person;
     desk = (await people(owner, { AddAgent: { name: "Desk", rooms: ["front-desk"], answers, approver: "staff", role: "agent" } })).Ok.Added.person;
     const [listed] = await polled(owner, ["people.v1", "people"]);
-    assert.deepEqual(listed.at(-1).People.agents.map((agent) => agent.can), [["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Read files in rooms", "Attach files to replies", "Post in rooms"], ["List rooms", "Read files in rooms", "Attach files to replies"]]);
+    assert.deepEqual(listed.at(-1).People.agents.map((agent) => agent.can), [["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Read files in rooms", "Attach files to replies", "Read room notes", "Save room notes", "Search rooms", "Post in rooms"], ["List rooms", "Read files in rooms", "Attach files to replies", "Read room notes", "Save room notes", "Search rooms"]]);
     assert.equal(listed.at(-1).People.people.find((person) => person.id === scout).role, "triage");
   });
   await step("the MCP face answers a token device alone, each with the tools of its role, and refuses the rest", async () => {
@@ -134,7 +136,7 @@ try {
     const hello = await mcp(staff, 1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });
     assert.deepEqual([hello.result.protocolVersion, hello.result.capabilities], ["2025-06-18", { tools: { listChanged: false } }]);
     assert.equal((await fetch(`${daemon}/liton/v1/mcp`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${staff}` }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) })).status, 202);
-    assert.deepEqual((await mcp(staff, 2, "tools/list")).result.tools.map((tool) => tool.name), ["list_rooms", "read_file", "attach_file", "send_message"]);
+    assert.deepEqual((await mcp(staff, 2, "tools/list")).result.tools.map((tool) => tool.name), ["list_rooms", "read_file", "attach_file", "read_notes", "save_note", "search_messages", "send_message"]);
     assert.ok((await mcp(owner, 2, "tools/list")).result.tools.some((tool) => tool.name === "create_ticket"));
     const refused = await mcp(staff, 3, "tools/call", { name: "create_ticket", arguments: { project: "tickets/x", title: "Sneaky" } });
     assert.equal(refused.error.code, -32602);
@@ -172,7 +174,7 @@ try {
     const session = (await call(owner, "chat.v1", "ListSessions")).Ok.Sessions.find((shown) => shown.title === "Scout in #Front desk");
     const [timeline] = await polled(owner, ["chat.v1", `timeline/${session.id}`]);
     assert.deepEqual(timeline.flatMap((e) => (e.Entry?.event.ToolCall ? [e.Entry.event.ToolCall.tool] : [])), ["mcp__liton__list_tickets", "mcp__liton__create_ticket"]);
-    assert.match(timeline.find((e) => e.Entry?.event.UserMessage).Entry.event.UserMessage.text, /Your liton tools act as you, as far as your role allows: list tickets, read a ticket, create tickets, comment on tickets, move tickets, list rooms, read files in rooms, attach files to replies, post in rooms\./);
+    assert.match(timeline.find((e) => e.Entry?.event.UserMessage).Entry.event.UserMessage.text, /Your liton tools act as you, as far as your role allows: list tickets, read a ticket, create tickets, comment on tickets, move tickets, list rooms, read files in rooms, attach files to replies, read room notes, save room notes, search rooms, post in rooms\./);
   });
   await step("an agent whose role hasn't tickets.v1, asked the same, is refused, and files nothing", async () => {
     await mention("@Desk the door sticks, file that as a ticket", desk);
@@ -183,7 +185,7 @@ try {
   await step("an operator changes an agent's role, and with it what it can do", async () => {
     assert.deepEqual(await people(owner, { SetAgent: { person: desk, answers, approver: "staff", role: "triage" } }), { Ok: "Accepted" });
     const [listed] = await polled(owner, ["people.v1", "people"]);
-    assert.deepEqual(listed.at(-1).People.agents.find((agent) => agent.person === desk).can, ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Read files in rooms", "Attach files to replies"]);
+    assert.deepEqual(listed.at(-1).People.agents.find((agent) => agent.person === desk).can, ["List tickets", "Read a ticket", "Create tickets", "Comment on tickets", "Move tickets", "List rooms", "Read files in rooms", "Attach files to replies", "Read room notes", "Save room notes", "Search rooms"]);
   });
   await step("a spreadsheet attached to a mention is named to the agent by its id, which reads it as CSV, and downloads by its name", async () => {
     const sent = await call(staff, "rooms.v1", { Send: { room_id: "front-desk", text: "@Scout update the prices", place: "TopLevel", mentions: [scout], files: [{ File: { name: "prices.xlsx", mime_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data: spreadsheet.toString("base64") } }] } });
@@ -219,6 +221,41 @@ try {
     const big = await mcp(staff, 9, "tools/call", { name: "attach_file", arguments: { name: "leads.xlsx", sheets: [{ name: "Leads", rows }] } });
     assert.ok(JSON.stringify(rows).length > 64 * 1024);
     assert.equal(big.result.content[0].text, outside.result.content[0].text);
+  });
+  await step("an agent saves what was decided in one thread as a note of the room, and asked in a new thread for what was already set, lists it and where it came from", async () => {
+    const decided = await mention("@Scout remember: bolts are 0.25 each, prices in euros");
+    assert.equal(await answered(decided), "Noted.");
+    const [[notes]] = (await polled(staff, ["rooms.v1", "notes/front-desk"])).map((events) => events.map((e) => e.Notes));
+    assert.deepEqual(notes.map((note) => [note.text, note.by, note.root]), [["bolts are 0.25 each, prices in euros", scout, decided]]);
+    const asked = await mention("@Scout list the bolts with the parameters we have already set");
+    assert.match(await answered(asked), new RegExp(`^From the room's notes, saved in its other threads:\\nThe notes kept in #Front desk, each with its note_id:\\n- bolts are 0\\.25 each, prices in euros \\[note_id ${notes[0].id}\\] \\(Scout, \\d{4}-\\d\\d-\\d\\d, in the thread "@Scout remember: bolts are 0\\.25 each, prices in euros"\\)$`));
+    const prompts = [];
+    for (const shown of (await call(owner, "chat.v1", "ListSessions")).Ok.Sessions.filter((shown) => shown.title === "Scout in #Front desk")) {
+      const [timeline] = await polled(owner, ["chat.v1", `timeline/${shown.id}`]);
+      prompts.push(...timeline.flatMap((e) => (e.Entry?.event.UserMessage ? [e.Entry.event.UserMessage.text] : [])));
+    }
+    const opening = prompts.find((prompt) => prompt.endsWith("Dana: @Scout list the bolts with the parameters we have already set"));
+    assert.match(opening, /save each decision, parameter and standing instruction agreed here as a note of the room with save_note/);
+    assert.match(opening, /\n\nThe notes kept in #Front desk:\n- bolts are 0\.25 each, prices in euros \(Scout, [-\d]+, in the thread "@Scout remember: bolts are 0\.25 each, prices in euros"\)\n\nYour latest other threads in #Front desk, the latest first:\n- Asked: @Scout remember: bolts are 0\.25 each, prices in euros\n  You answered: Noted\.\n/);
+  });
+  await step("the room's members see and keep its notes too, and search_messages finds what was said and the files carried", async () => {
+    assert.deepEqual(await call(staff, "rooms.v1", { SaveNote: { room_id: "front-desk", note_id: "", text: "Closed on Sundays" } }), { Ok: "Accepted" });
+    const notes = async () => (await polled(staff, ["rooms.v1", "notes/front-desk"]))[0].at(-1).Notes;
+    const added = (await notes()).find((note) => note.text === "Closed on Sundays");
+    assert.equal(added.root, "");
+    assert.deepEqual(await call(staff, "rooms.v1", { SaveNote: { room_id: "front-desk", note_id: added.id, text: "Closed on Sundays and Mondays" } }), { Ok: "Accepted" });
+    assert.deepEqual((await notes()).map((note) => note.text), ["bolts are 0.25 each, prices in euros", "Closed on Sundays and Mondays"]);
+    assert.deepEqual(await call(staff, "rooms.v1", { SaveNote: { room_id: "front-desk", note_id: added.id, text: "" } }), { Ok: "Accepted" });
+    assert.deepEqual(await call(staff, "rooms.v1", { SaveNote: { room_id: "front-desk", note_id: added.id, text: "" } }), { Ok: { Rejected: `there is no note ${added.id} in this room` } });
+    assert.deepEqual((await notes()).map((note) => note.text), ["bolts are 0.25 each, prices in euros"]);
+    const searched = async (id, args) => (await mcp(staff, id, "tools/call", { name: "search_messages", arguments: args })).result;
+    const bolts = await searched(10, { query: "Bolts EUROS", room_id: "front-desk" });
+    assert.deepEqual([bolts.isError, bolts.content[0].text.split("\n")[0]], [false, "In #Front desk, the latest first:"]);
+    assert.match(bolts.content[0].text, /, at the top level, Dana at [-\dT:.Z]+: @Scout remember: bolts are 0\.25 each, prices in euros$/m);
+    assert.match((await searched(11, { query: "prices.xlsx", room_id: "front-desk" })).content[0].text, /@Scout update the prices \[files: prices\.xlsx, file_id \w+\]$/m);
+    assert.deepEqual((await searched(12, { query: "nothing like this" , room_id: "front-desk" })).content[0].text, "Nothing in #Front desk says that.");
+    assert.deepEqual([(await searched(13, { query: "bolts" })).isError, (await searched(14, { query: "bolts", room_id: "nowhere" })).content[0].text], [true, "there is no room nowhere"]);
+    assert.equal((await mcp(staff, 15, "tools/call", { name: "read_notes", arguments: {} })).result.isError, true);
   });
 } catch (error) {
   fail(error);

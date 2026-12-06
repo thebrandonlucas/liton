@@ -6161,6 +6161,7 @@ Model := [].{
 			React({ room_id, .. }) | Unreact({ room_id, .. }) => room_id
 			Join({ room_id }) | Leave({ room_id }) | Retry({ room_id, .. }) | Stop({ room_id, .. }) => room_id
 			Approve(_) | Drop(_) => ""
+			SaveNote({ room_id, .. }) => room_id
 		}
 
 	## The replies of an Inbox item's session held for approval, but those
