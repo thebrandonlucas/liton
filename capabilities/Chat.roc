@@ -122,13 +122,25 @@ Chat := [].{
 	## A file sent with a message: an image, its bytes in base64, a text
 	## file's text, or another file, such as a PDF or a spreadsheet, its
 	## bytes in base64, each with its file's name. A chat message takes
-	## images and text files alone; a room's (rooms.v1) takes any.
+	## images, text files and the files `takes_file` names; a room's
+	## (rooms.v1) takes any.
 	Attachment : [Image({ name : Str, mime_type : Str, data : Str }), Text({ name : Str, text : Str }), File({ name : Str, mime_type : Str, data : Str })]
 
-	## A file a timeline's message was sent with: an image or a text file, by
-	## its name, and the `id` the daemon serves its bytes at, as
-	## `GET /liton/v1/attachments/<id>`, so a timeline holds no file.
-	Attached : [Image({ id : Str, name : Str, mime_type : Str }), Text({ id : Str, name : Str })]
+	## A file a timeline's message was sent with: an image, a text file or
+	## another file, such as a PDF, by its name, and the `id` the daemon
+	## serves its bytes at, as `GET /liton/v1/attachments/<id>`, so a
+	## timeline holds no file.
+	Attached : [Image({ id : Str, name : Str, mime_type : Str }), Text({ id : Str, name : Str }), File({ id : Str, name : Str, mime_type : Str })]
+
+	## Whether a chat message takes the file `name` of the type `mime_type`
+	## that is neither an image nor a text file: a PDF, or a Word document, a
+	## spreadsheet or a presentation, which its agent gets as its text.
+	takes_file : Str, Str -> Bool
+	takes_file = |name, mime_type| {
+		lowered = name.with_ascii_lowercased()
+		documents = ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.openxmlformats-officedocument.presentationml.presentation"]
+		documents.contains(mime_type) or [".pdf", ".docx", ".xlsx", ".xlsm", ".pptx"].any(|extension| lowered.ends_with(extension))
+	}
 
 	## A user's message sent with no files.
 	user_message : Str -> Event
@@ -237,3 +249,6 @@ expect {
 }
 
 expect [0, 951_782_400_000, 1_767_258_000_123, 1_709_210_096_789].map(Chat.timestamp) == ["1970-01-01T00:00:00.000Z", "2000-02-29T00:00:00.000Z", "2026-01-01T09:00:00.123Z", "2024-02-29T12:34:56.789Z"]
+
+expect Chat.takes_file("Brief.PDF", "") and Chat.takes_file("prices", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") and Chat.takes_file("deck.pptx", "application/octet-stream")
+expect !Chat.takes_file("setup.exe", "application/x-msdownload") and !Chat.takes_file("old.doc", "application/msword")

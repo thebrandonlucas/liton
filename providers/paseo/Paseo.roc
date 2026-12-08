@@ -138,6 +138,10 @@ Paseo := [].{
 	## timeline keeps a message's text alone, so the daemon keeps its files.
 	Sent : { message_id : Str, attached : Chat.Attached }
 
+	## A file Paseo keeps for its agents (`upload_request`), at `path` on
+	## Paseo's machine.
+	Uploaded : { id : Str, file_name : Str, mime_type : Str, size : U64, path : Str }
+
 	## A session's state before its first fetch.
 	initial : State
 	initial = { epoch: "", cursor: 0, emitted_through: 0, open_calls: [], permissions: [], status: Idle, turn: Err(Missing) }
@@ -145,13 +149,15 @@ Paseo := [].{
 	## Prompts an agent, interrupting it if it is running, as Paseo's own app
 	## does, or steering its turn as `while_running` asks (Paseo's
 	## `activeTurnBehavior`, from 0.5), with its attachments: images as its
-	## `images`, text files as `text` attachments titled by their names.
+	## `images`, text files as `text` attachments titled by their names, and
+	## the files it keeps (`upload_request`) as `uploaded_file` attachments,
+	## which tell the agent their paths.
 	## Paseo answers once the agent took the prompt (see `sent`). The
 	## request's id is the message's `messageId` too: Paseo records a message
 	## that steers a turn only when it has one, and names its user_message
 	## entry by it (`clientMessageId`).
-	send_request : Str, Str, Try([Interrupt, Steer], [Missing]), List(Chat.Attachment), Str -> Str
-	send_request = |agent_id, text, while_running, attachments, request_id| {
+	send_request : Str, Str, Try([Interrupt, Steer], [Missing]), List(Chat.Attachment), List(Uploaded), Str -> Str
+	send_request = |agent_id, text, while_running, attachments, kept_files, request_id| {
 		behavior : Try(Str, [Missing])
 		behavior = while_running.map_ok(|asked| if (asked == Steer) "steer" else "interrupt")
 		images = attachments.keep_oks(
@@ -161,19 +167,48 @@ Paseo := [].{
 					Text(_) | File(_) => Err(NotImage)
 				},
 		)
+		attachment_of = |type, mime_type| { type, mimeType: mime_type, title: Err(Missing), text: Err(Missing), id: Err(Missing), fileName: Err(Missing), size: Err(Missing), path: Err(Missing) }
 		texts = attachments.keep_oks(
 			|attachment|
 				match attachment {
-					Text({ name, text: content }) => Ok({ type: "text", mimeType: "text/plain", title: name, text: content })
+					Text({ name, text: content }) => Ok({ ..attachment_of("text", "text/plain"), title: Ok(name), text: Ok(content) })
 					Image(_) | File(_) => Err(NotText)
 				},
 		)
+		files = kept_files.map(|file| { ..attachment_of("uploaded_file", file.mime_type), id: Ok(file.id), fileName: Ok(file.file_name), size: Ok(file.size), path: Ok(file.path) })
 		sent_images : Try(List({ data : Str, mimeType : Str }), [Missing])
 		sent_images = if (images.is_empty()) Err(Missing) else Ok(images)
-		sent_texts : Try(List({ type : Str, mimeType : Str, title : Str, text : Str }), [Missing])
-		sent_texts = if (texts.is_empty()) Err(Missing) else Ok(texts)
-		asked = { type: "send_agent_message_request", requestId: request_id, messageId: request_id, agentId: agent_id, text, activeTurnBehavior: behavior, images: sent_images, attachments: sent_texts }
+		sent_files : Try(List({ type : Str, mimeType : Str, title : Try(Str, [Missing]), text : Try(Str, [Missing]), id : Try(Str, [Missing]), fileName : Try(Str, [Missing]), size : Try(U64, [Missing]), path : Try(Str, [Missing]) }), [Missing])
+		sent_files = if (texts.is_empty() and files.is_empty()) Err(Missing) else Ok(texts.concat(files))
+		asked = { type: "send_agent_message_request", requestId: request_id, messageId: request_id, agentId: agent_id, text, activeTurnBehavior: behavior, images: sent_images, attachments: sent_files }
 		Json.to_str({ type: "session", message: asked })
+	}
+
+	## Asks Paseo to keep a file for its agents, as its own app (0.16) does
+	## with a file attached to a prompt: its bytes follow in `upload_frames`,
+	## and Paseo answers where it keeps it (`uploaded`).
+	upload_request : { name : Str, mime_type : Str, size : U64 }, Str, Str -> Str
+	upload_request = |file, modified_at, request_id| Json.to_str({ type: "session", message: { type: "file.upload.request", fileName: file.name, mimeType: file.mime_type, size: file.size, modifiedAt: modified_at, requestId: request_id } })
+
+	## The binary messages that carry a file to Paseo after its
+	## `upload_request`: its begin, with its metadata's length in two bytes,
+	## its bytes and its end (Paseo's FileBegin, FileChunk and FileEnd), each
+	## with the request's id after its length in a byte.
+	upload_frames : { name : Str, mime_type : Str, bytes : List(U8) }, Str, Str -> List(List(U8))
+	upload_frames = |file, modified_at, request_id| {
+		id = request_id.to_utf8()
+		framed = |opcode| [opcode, id.len().to_u8_wrap()].concat(id)
+		metadata = Json.to_str({ mime: file.mime_type, size: file.bytes.len(), encoding: "binary", modifiedAt: modified_at, fileName: file.name }).to_utf8()
+		[framed(0x10).concat([(metadata.len() // 256).to_u8_wrap(), (metadata.len() % 256).to_u8_wrap()]).concat(metadata), framed(0x11).concat(file.bytes), framed(0x12)]
+	}
+
+	## Where Paseo keeps a file it took (`upload_request`), or why it didn't.
+	uploaded : Str, Str -> Try(Uploaded, [OtherMessage, Refused(Str), InvalidJson(Str), MissingRequiredField(Str)])
+	uploaded = |text, request_id| {
+		answered : Try({ message : { payload : { file : Try(Uploaded, [Null]), error : Try(Str, [Null]) } } }, _)
+		answered = Json.parser_camel()(Paseo.write_answer(text, "file.upload.response", request_id)?)
+		payload = answered?.message.payload
+		payload.file.map_err(|_| Refused(payload.error ?? "Paseo did not keep the file"))
 	}
 
 	## Whether a `send_agent_message_response` says the agent took the prompt.
@@ -1115,11 +1150,27 @@ request = |message| "{\"message\":${message},\"type\":\"session\"}"
 
 expect Paseo.permission_answer("a1", "p1", Bool.False, Err(Missing)) == request("{\"agentId\":\"a1\",\"requestId\":\"p1\",\"response\":{\"behavior\":\"deny\"},\"type\":\"agent_permission_response\"}")
 expect Paseo.permission_answer("a1", "p1", Bool.True, Ok("implement")) == request("{\"agentId\":\"a1\",\"requestId\":\"p1\",\"response\":{\"behavior\":\"allow\",\"selectedActionId\":\"implement\"},\"type\":\"agent_permission_response\"}")
-expect Paseo.send_request("a1", "Go on", Err(Missing), [], "w1") == request("{\"agentId\":\"a1\",\"messageId\":\"w1\",\"requestId\":\"w1\",\"text\":\"Go on\",\"type\":\"send_agent_message_request\"}")
-expect Paseo.send_request("a1", "Also the docs", Ok(Steer), [], "w1") == request("{\"activeTurnBehavior\":\"steer\",\"agentId\":\"a1\",\"messageId\":\"w1\",\"requestId\":\"w1\",\"text\":\"Also the docs\",\"type\":\"send_agent_message_request\"}")
+expect Paseo.send_request("a1", "Go on", Err(Missing), [], [], "w1") == request("{\"agentId\":\"a1\",\"messageId\":\"w1\",\"requestId\":\"w1\",\"text\":\"Go on\",\"type\":\"send_agent_message_request\"}")
+expect Paseo.send_request("a1", "Also the docs", Ok(Steer), [], [], "w1") == request("{\"activeTurnBehavior\":\"steer\",\"agentId\":\"a1\",\"messageId\":\"w1\",\"requestId\":\"w1\",\"text\":\"Also the docs\",\"type\":\"send_agent_message_request\"}")
 expect {
-	sent = Paseo.send_request("a1", "See", Err(Missing), [Image({ name: "shot.png", mime_type: "image/png", data: "aGk=" }), Text({ name: "notes.md", text: "# Notes" })], "w1")
+	sent = Paseo.send_request("a1", "See", Err(Missing), [Image({ name: "shot.png", mime_type: "image/png", data: "aGk=" }), Text({ name: "notes.md", text: "# Notes" })], [], "w1")
 	sent.contains("\"images\":[{\"data\":\"aGk=\",\"mimeType\":\"image/png\"}]") and sent.contains("\"attachments\":[{\"mimeType\":\"text/plain\",\"text\":\"# Notes\",\"title\":\"notes.md\",\"type\":\"text\"}]")
+}
+
+# A PDF goes to Paseo to keep, and the message names where it is.
+expect {
+	kept = "{\"type\":\"uploaded_file\",\"id\":\"upload_1\",\"fileName\":\"brief.pdf\",\"mimeType\":\"application/pdf\",\"size\":8,\"path\":\"/srv/paseo/uploads/upload_1/brief.pdf\"}"
+	file = { id: "upload_1", file_name: "brief.pdf", mime_type: "application/pdf", size: 8, path: "/srv/paseo/uploads/upload_1/brief.pdf" }
+	Paseo.upload_request({ name: "brief.pdf", mime_type: "application/pdf", size: 8 }, "2026-01-01T00:00:00.000Z", "u1") == request("{\"fileName\":\"brief.pdf\",\"mimeType\":\"application/pdf\",\"modifiedAt\":\"2026-01-01T00:00:00.000Z\",\"requestId\":\"u1\",\"size\":8,\"type\":\"file.upload.request\"}")
+		and Paseo.uploaded(session("{\"type\":\"file.upload.response\",\"payload\":{\"requestId\":\"u1\",\"file\":${kept},\"error\":null}}"), "u1") == Ok(file)
+		and Paseo.uploaded(session("{\"type\":\"file.upload.response\",\"payload\":{\"requestId\":\"u1\",\"file\":null,\"error\":\"disk full\"}}"), "u1") == Err(Refused("disk full"))
+		and Paseo.uploaded(session("{\"type\":\"rpc_error\",\"payload\":{\"requestId\":\"u1\",\"error\":\"Unknown request\"}}"), "u1") == Err(Refused("Unknown request"))
+		and Paseo.send_request("a1", "Read it", Err(Missing), [], [file], "w1").contains("\"attachments\":[{\"fileName\":\"brief.pdf\",\"id\":\"upload_1\",\"mimeType\":\"application/pdf\",\"path\":\"/srv/paseo/uploads/upload_1/brief.pdf\",\"size\":8,\"type\":\"uploaded_file\"}]")
+}
+
+expect {
+	metadata = "{\"encoding\":\"binary\",\"fileName\":\"a.pdf\",\"mime\":\"application/pdf\",\"modifiedAt\":\"t\",\"size\":2}".to_utf8()
+	Paseo.upload_frames({ name: "a.pdf", mime_type: "application/pdf", bytes: [7, 8] }, "t", "u1") == [[0x10, 2, 'u', '1', 0, metadata.len().to_u8_wrap()].concat(metadata), [0x11, 2, 'u', '1', 7, 8], [0x12, 2, 'u', '1']]
 }
 
 expect {

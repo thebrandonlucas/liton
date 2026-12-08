@@ -1,3 +1,6 @@
+import Base64
+import cap.Chat
+import RoomStore
 import Zip
 
 ## Files people share in rooms as an agent reads them: a text file as its
@@ -37,6 +40,30 @@ Documents := [].{
 				}
 		}
 	}
+
+	## A file sent with a chat message as its session takes it: a Word
+	## document, a spreadsheet or a presentation as its text (`read`), named
+	## for its file, and a PDF as itself, for its agent to read. Or why it
+	## isn't taken: its bytes not base64, over 10 MB, unreadable, or of
+	## another kind.
+	for_chat : Chat.Attachment -> Try(Chat.Attachment, Str)
+	for_chat = |attachment|
+		match attachment {
+			Image(_) | Text(_) => Ok(attachment)
+			File({ data, .. }) => {
+				file = RoomStore.upload(attachment)?
+				match Documents.kind_of(file.name, file.mime_type) {
+					Pdf => Ok(File({ name: file.name, mime_type: "application/pdf", data }))
+					Word | Excel | PowerPoint =>
+						match Documents.read(file) {
+							Text(text) => Ok(Text({ name: file.name, text }))
+							Unreadable(why) => Err(why)
+							Image | Pdf => Err("${file.name} can't be read")
+						}
+					Image | Other => Err("a chat message takes images, text files, PDFs, and Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files, and ${file.name} is none of these")
+				}
+			}
+		}
 
 	## How a file shows in place: a PDF or an image as itself, in the
 	## browser's viewer; a spreadsheet's first sheet as a table, its first
@@ -481,3 +508,16 @@ expect {
 expect Documents.read({ name: "a.pdf", mime_type: "application/pdf", bytes: [] }) == Pdf and Documents.read({ name: "notes.md", mime_type: "text/markdown", bytes: "# Hi".to_utf8() }) == Text("# Hi")
 expect Documents.read({ name: "x.bin", mime_type: "", bytes: [0xff, 0xfe] }) == Unreadable("liton reads text, PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files and images, and x.bin is none of these")
 expect Documents.read({ name: "a.xlsx", mime_type: "", bytes: [1, 2] }) == Unreadable("a.xlsx can't be read: it isn't a ZIP archive")
+
+# A chat message's spreadsheet goes as its text, named for it, a PDF as itself; another file, or one unread, is refused.
+expect {
+	sheet = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>4</v></c><c r=\"B1\"><f>A1*2</f><v>8</v></c></row></sheetData></worksheet>"
+	archive = Zip.zipped([{ name: "xl/workbook.xml", bytes: "<workbook><sheets><sheet name=\"Prices\" r:id=\"rId1\"/></sheets></workbook>".to_utf8() }, { name: "xl/_rels/workbook.xml.rels", bytes: "<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>".to_utf8() }, { name: "xl/worksheets/sheet1.xml", bytes: sheet.to_utf8() }])
+	file = |name, bytes| File({ name, mime_type: "", data: Base64.encoded(bytes) })
+	Documents.for_chat(file("prices.xlsx", archive)) == Ok(Text({ name: "prices.xlsx", text: "## Sheet Prices\n4,8\n\nFormulas:\nB1: =A1*2" }))
+		and Documents.for_chat(file("brief.pdf", "%PDF-1.4".to_utf8())) == Ok(File({ name: "brief.pdf", mime_type: "application/pdf", data: Base64.encoded("%PDF-1.4".to_utf8()) }))
+		and Documents.for_chat(file("setup.exe", [0x4d, 0x5a])) == Err("a chat message takes images, text files, PDFs, and Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files, and setup.exe is none of these")
+		and Documents.for_chat(file("a.docx", [1, 2])) == Err("a.docx can't be read: it isn't a ZIP archive")
+		and Documents.for_chat(File({ name: "b.pdf", mime_type: "application/pdf", data: "not base64!" })) == Err("b.pdf isn't base64")
+		and Documents.for_chat(Text({ name: "notes.md", text: "# Notes" })) == Ok(Text({ name: "notes.md", text: "# Notes" }))
+}

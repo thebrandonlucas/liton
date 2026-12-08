@@ -6,7 +6,8 @@
 // one whose role hasn't is refused. The face itself answers token devices
 // alone, each with the tools of its role. A spreadsheet attached to a
 // mention is named to the agent, which reads it as CSV with read_file, and
-// an agent asked for a quote attaches a PDF it makes to its reply. What is
+// an agent asked for a quote attaches a PDF it makes to its reply. A chat
+// message takes a PDF as itself and a spreadsheet as its text. What is
 // decided in one thread an agent saves as a note of the room, which it is
 // given in the room's next threads, and search_messages searches the room.
 import { execFile, spawn } from "node:child_process";
@@ -208,6 +209,24 @@ try {
     const page = await preview.text();
     assert.deepEqual([preview.status, preview.headers.get("content-type"), preview.headers.get("content-disposition"), preview.headers.get("content-security-policy")], [200, "text/html; charset=utf-8", "inline", "default-src 'none'; style-src 'unsafe-inline'; sandbox"]);
     assert.ok(page.endsWith("<table><caption>Prices</caption><tr><th>Item</th><th>Price</th></tr><tr><td>Bolt</td><td>0.25</td></tr></table>"), page);
+  });
+  await step("a chat message takes a PDF and a spreadsheet: the session gets the spreadsheet as its text, named for it, and the PDF as itself, which downloads by its name; another file is refused", async () => {
+    const session_id = (await call(owner, "chat.v1", { Create: { place: { Workspace: "main" }, agent: "claude", prompt: "" } })).Ok.Started.session_id;
+    const pdf = Buffer.from("%PDF-1.4\n%%EOF\n");
+    const attachments = [{ File: { name: "brief.pdf", mime_type: "application/pdf", data: pdf.toString("base64") } }, { File: { name: "prices.xlsx", mime_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data: spreadsheet.toString("base64") } }];
+    assert.deepEqual(await call(owner, "chat.v1", { SendMessage: { session_id, text: "Check the prices", attachments } }), { Ok: "Accepted" });
+    let sent;
+    for (const begin = Date.now(); !(sent = (await call(owner, "chat.v1", { WatchSession: { session_id, after: 0 } })).Ok.Entries.map((e) => e.event.UserMessage).find((m) => m?.text === "Check the prices")); await new Promise((r) => setTimeout(r, 200))) {
+      if (Date.now() - begin > 5000) throw new Error("no message Check the prices");
+    }
+    assert.deepEqual(sent.attachments.map((a) => Object.keys(a)[0] + " " + (a.File ?? a.Text).name), ["File brief.pdf", "Text prices.xlsx"]);
+    const fetched = (id) => fetch(`${daemon}/liton/v1/attachments/${id}`, { headers: { Authorization: `Bearer ${owner}` } });
+    const text = await fetched(sent.attachments[1].Text.id);
+    assert.deepEqual([text.headers.get("content-type"), await text.text()], ["text/plain; charset=utf-8", "## Sheet Prices\nItem,Price\nBolt,0.25"]);
+    const download = await fetched(sent.attachments[0].File.id);
+    assert.deepEqual([download.status, download.headers.get("content-type"), download.headers.get("content-disposition"), Buffer.from(await download.arrayBuffer()).equals(pdf)], [200, "application/pdf", 'attachment; filename="brief.pdf"', true]);
+    const refused = await call(owner, "chat.v1", { SendMessage: { session_id, text: "Run it", attachments: [{ File: { name: "setup.exe", mime_type: "application/x-msdownload", data: "TVo=" } }] } });
+    assert.deepEqual(refused.Err, { code: "BadRequest", message: "a chat message takes images, text files, PDFs, and Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files, and setup.exe is none of these" });
   });
   await step("an agent asked for a quote makes a PDF and attaches it to its reply, which downloads from the thread; outside a session's thread attach_file says why", async () => {
     const root = await mention("@Scout send me a quote for 4 bolts");
