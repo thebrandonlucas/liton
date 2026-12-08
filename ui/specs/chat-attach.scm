@@ -5,11 +5,11 @@
     (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"chat.v1\",\"topic\":\"sessions\",\"cursor\":\"c1\",\"events\":[{\"Sessions\":[{\"agent\":\"claude\",\"id\":\"s1\",\"provider\":\"mock\",\"status\":\"Idle\",\"title\":\"Fix tests\",\"model\":\"claude-opus-4\",\"workspace\":{\"directory\":\"/src/liton\"},\"branch\":\"main\"}]}]}]}")
     (run-effect 2)
     (expect-visible (text "Attach"))
-    ; The page read a screenshot, a text file and a PDF, which a chat doesn't take, and refused an archive too large.
-    (emit-port "liton/attach" "\"{\\\"pane\\\":\\\"pane-2\\\",\\\"attachments\\\":[{\\\"Image\\\":{\\\"name\\\":\\\"shot.png\\\",\\\"mime_type\\\":\\\"image/png\\\",\\\"data\\\":\\\"iVBORw0KGgo=\\\"}},{\\\"Text\\\":{\\\"name\\\":\\\"notes.md\\\",\\\"text\\\":\\\"# Notes\\\"}},{\\\"File\\\":{\\\"name\\\":\\\"quote.pdf\\\",\\\"mime_type\\\":\\\"application/pdf\\\",\\\"data\\\":\\\"JVBERg==\\\"}}],\\\"refused\\\":[\\\"big.zip\\\"]}\"")
+    ; The page read a screenshot, a text file and a program, which a chat doesn't take, and refused an archive too large.
+    (emit-port "liton/attach" "\"{\\\"pane\\\":\\\"pane-2\\\",\\\"attachments\\\":[{\\\"Image\\\":{\\\"name\\\":\\\"shot.png\\\",\\\"mime_type\\\":\\\"image/png\\\",\\\"data\\\":\\\"iVBORw0KGgo=\\\"}},{\\\"Text\\\":{\\\"name\\\":\\\"notes.md\\\",\\\"text\\\":\\\"# Notes\\\"}},{\\\"File\\\":{\\\"name\\\":\\\"setup.exe\\\",\\\"mime_type\\\":\\\"application/x-msdownload\\\",\\\"data\\\":\\\"TVo=\\\"}}],\\\"refused\\\":[\\\"big.zip\\\"]}\"")
     (expect-visible (role button :name "Remove shot.png"))
     (expect-visible (text "notes.md"))
-    (expect-visible (text "Only images and text files of up to 10 MB attach: big.zip, quote.pdf."))
+    (expect-visible (text "Only images, text files, PDFs, and Word, Excel and PowerPoint files of up to 10 MB attach: big.zip, setup.exe."))
     (click (role button :name "Remove notes.md"))
     (expect-absent (text "notes.md"))
     ; Sent, the message shows its attachment as it sends, and the composer is empty.

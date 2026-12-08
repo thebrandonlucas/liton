@@ -243,19 +243,32 @@ it works on a turn, the message interrupts it, or with `"while_running":
 sends `"Interrupt"` as `interrupt`, and the mock takes a steer as a word that
 it goes on.
 Its `attachments`, if any, go with it: `{"Image": {"name", "mime_type",
-"data"}}`, the bytes in base64, or `{"Text": {"name", "text"}}`, a text
-file's text. Paseo gets images as its `images` and text files as `text`
-attachments titled by their names. A call holds at most 16 MB, answered
-`413` beyond, and an image whose `data` isn't base64 is `BadRequest`.
+"data"}}`, the bytes in base64, `{"Text": {"name", "text"}}`, a text
+file's text, or `{"File": {"name", "mime_type", "data"}}`, a PDF or a Word
+(.docx), Excel (.xlsx) or PowerPoint (.pptx) file, by its type or else its
+name, its bytes in base64, of up to 10 MB as a room's files are. The daemon
+sends a Word document, a spreadsheet or a presentation as its text, as a
+room agent's `read_file` reads it (Agents, below), a `Text` named for
+the file, and a PDF as itself. Paseo gets images as its `images`, text
+files as `text` attachments titled by their names, and a PDF as Paseo's
+own app sends a file (Paseo 0.16): the daemon gives Paseo the file to keep
+(`file.upload.request` and its binary frames), and the message's
+`uploaded_file` attachment tells the agent where it is, for it to read as
+it reads any file, as Claude Code reads a PDF's pages. A call holds at
+most 16 MB, answered `413` beyond; an image whose `data` isn't base64, or
+a file of another kind, too large or that can't be read, is `BadRequest`,
+saying why.
 
 The daemon keeps a message's files, and its timeline's `{"UserMessage":
 {"text", "attachments"}}` names them: `{"Image": {"id", "name",
-"mime_type"}}` or `{"Text": {"id", "name"}}`, `attachments` left out for a
-message sent with none. `GET /liton/v1/attachments/<id>` answers a file's
-bytes as its type, which never change, so a client fetches them only to show
-them and no poll carries them. Paseo's timeline keeps a message's text
-alone, so a message sent from elsewhere, as from Paseo's own app, names no
-files: the daemon sends each message with a `messageId` of its own, and
+"mime_type"}}`, `{"Text": {"id", "name"}}` (a document sent as its text
+too) or `{"File": {"id", "name", "mime_type"}}` (a PDF), `attachments` left
+out for a message sent with none. `GET /liton/v1/attachments/<id>` answers
+a file's bytes as its type, a `File` as a download by its name
+(`Content-Disposition: attachment`), which never change, so a client
+fetches them only to show them and no poll carries them. Paseo's timeline
+keeps a message's text alone, so a message sent from elsewhere, as from
+Paseo's own app, names no files: the daemon sends each message with a `messageId` of its own, and
 knows the user message Paseo records by it (its `clientMessageId`). The same
 id lets Paseo record a message that steers a turn, which joins that turn
 rather than ending it.

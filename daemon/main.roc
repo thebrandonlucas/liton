@@ -2239,13 +2239,15 @@ chat_call! = |context, provider, asked| {
 		SendMessage({ session_id, text: message, while_running, attachments }) => {
 			request_id = "liton-send-${now_ms!().to_str()}"
 			routed = routed_provider!(context, provider, session_id)?
+			taken = (attachments ?? []).map_try(Documents.for_chat)
 			kept =
-				match routed {
-					NoSession => Ok([])
-					_ => attachments_kept!(db, session_id, request_id, attachments ?? [])?
+				match (routed, taken) {
+					(NoSession, _) => Ok([])
+					(_, Ok(files)) => attachments_kept!(db, session_id, request_id, files)?.map_err(|Invalid| "a chat message's images are their bytes in base64")
+					(_, Err(why)) => Err(why)
 				}
 			match (routed, kept) {
-				(_, Err(Invalid)) => Ok(Err({ code: BadRequest, message: "a chat message takes images, their data their bytes in base64, and text files alone" }))
+				(_, Err(why)) => Ok(Err({ code: BadRequest, message: why }))
 				(MockSession, Ok(attached)) => {
 					timeline = visible!(db, session_id, 0)?
 					with_files = |event|
@@ -2257,7 +2259,12 @@ chat_call! = |context, provider, asked| {
 					Ok(Ok(Accepted))
 				}
 				(PaseoSession(daemon), Ok(_)) => {
-					outcome = written!(daemon, Paseo.send_request(session_id, message, while_running, attachments ?? [], request_id), request_id, Paseo.sent)
+					files = taken ?? []
+					outcome =
+						match uploads!(daemon, files, request_id) {
+							Ok(kept_files) => written!(daemon, Paseo.send_request(session_id, message, while_running, files, kept_files, request_id), request_id, Paseo.sent)
+							Err(err) => Err(err)
+						}
 					if outcome.is_err() {
 						Sqlite.execute!({ db, query: "DELETE FROM attachments WHERE message_id = :request_id;", params: { request_id } })?
 					}
@@ -3944,17 +3951,18 @@ schedule! = |db, session_id, plan| {
 	insert_events!(db, session_id, next, Mock.ended(Mock.turn_started(timed!(db, session_id, start)?), start, plan(next)), start)
 }
 
-## Keeps the files a message is sent with, under the id it is sent by, for
-## its timeline to name (`files_sent!`) and /liton/v1/attachments to serve;
-## `Invalid` when an image's bytes aren't base64.
+## Keeps the files a message is sent with (`Documents.for_chat`), under the
+## id it is sent by, for its timeline to name (`files_sent!`) and
+## /liton/v1/attachments to serve; `Invalid` when an image's bytes aren't
+## base64.
 attachments_kept! : Sqlite.Db, Str, Str, List(Chat.Attachment) => Try(Try(List(Chat.Attached), [Invalid]), _)
 attachments_kept! = |db, session_id, message_id, attachments| {
 	files = attachments.map(
 		|attachment|
 			match attachment {
-				Image({ name, mime_type, data }) => Base64.decoded(data).map_ok(|bytes| { name, mime_type, bytes, image: Bool.True })
-				Text({ name, text: content }) => Ok({ name, mime_type: "text/plain; charset=utf-8", bytes: content.to_utf8(), image: Bool.False })
-				File(_) => Err(Invalid)
+				Image({ name, mime_type, data }) => Base64.decoded(data).map_ok(|bytes| { name, mime_type, bytes })
+				Text({ name, text: content }) => Ok({ name, mime_type: "text/plain; charset=utf-8", bytes: content.to_utf8() })
+				File({ name, mime_type, data }) => Base64.decoded(data).map_ok(|bytes| { name, mime_type, bytes })
 			},
 	)
 	if files.any(|file| file.is_err()) {
@@ -3966,7 +3974,7 @@ attachments_kept! = |db, session_id, message_id, attachments| {
 		made : { id : Str }
 		made = Sqlite.query!({ db, query: "SELECT lower(hex(randomblob(16))) AS id;", params: {}, limits: Sqlite.default_query_limits })?
 		Sqlite.execute!({ db, query: "INSERT INTO attachments (id, session_id, message_id, position, name, mime_type, bytes, created_at) VALUES (:id, :session_id, :message_id, :position, :name, :mime_type, :bytes, :now);", params: { id: made.id, session_id, message_id, position: $kept.len().to_i64_wrap(), name: file.name, mime_type: file.mime_type, bytes: Sqlite.Blob.from_bytes(file.bytes), now } })?
-		$kept = $kept.append(if (file.image) Image({ id: made.id, name: file.name, mime_type: file.mime_type }) else Text({ id: made.id, name: file.name }))
+		$kept = $kept.append(attached_as({ id: made.id, name: file.name, mime_type: file.mime_type }))
 	}
 	Ok(Ok($kept))
 }
@@ -3976,17 +3984,69 @@ files_sent! : Sqlite.Db, Str => Try(List(Paseo.Sent), _)
 files_sent! = |db, session_id| {
 	rows : List({ id : Str, message_id : Str, name : Str, mime_type : Str })
 	rows = Sqlite.query_many!({ db, query: "SELECT id, message_id, name, mime_type FROM attachments WHERE session_id = :session_id ORDER BY created_at, position;", params: { session_id }, limits: Sqlite.default_query_limits })?
-	Ok(rows.map(|row| { message_id: row.message_id, attached: if (row.mime_type.starts_with("image/")) Image({ id: row.id, name: row.name, mime_type: row.mime_type }) else Text({ id: row.id, name: row.name }) }))
+	Ok(rows.map(|row| { message_id: row.message_id, attached: attached_as({ id: row.id, name: row.name, mime_type: row.mime_type }) }))
+}
+
+## A file a message was sent with as its timeline names it, by its type: an
+## image, a text file, or another file, such as a PDF.
+attached_as : { id : Str, name : Str, mime_type : Str } -> Chat.Attached
+attached_as = |{ id, name, mime_type }|
+	if mime_type.starts_with("image/") {
+		Image({ id, name, mime_type })
+	} else if mime_type.starts_with("text/") {
+		Text({ id, name })
+	} else {
+		File({ id, name, mime_type })
+	}
+
+expect attached_as({ id: "a", name: "brief.pdf", mime_type: "application/pdf" }) == File({ id: "a", name: "brief.pdf", mime_type: "application/pdf" }) and attached_as({ id: "b", name: "prices.xlsx", mime_type: "text/plain; charset=utf-8" }) == Text({ id: "b", name: "prices.xlsx" })
+
+## Gives Paseo the PDFs a message is sent with (`File`s, see
+## `Documents.for_chat`) to keep for its agent, over a connection of its
+## own, and answers where it keeps them, for the message to name.
+uploads! : PaseoDaemon, List(Chat.Attachment), Str => Try(List(Paseo.Uploaded), _)
+uploads! = |daemon, attachments, request_id| {
+	files = attachments.keep_oks(
+		|attachment|
+			match attachment {
+				File({ name, mime_type, data }) => Base64.decoded(data).map_ok(|bytes| { name, mime_type, bytes })
+				Image(_) | Text(_) => Err(NotFile)
+			},
+	)
+	if files.is_empty() {
+		return Ok([])
+	}
+	{ connection, .. } = connected!(daemon, "liton-daemon-writes")?
+	modified_at = Chat.timestamp(now_ms!())
+	sent! = |file, upload_id| {
+		connection.write!(WebSocket.text(Paseo.upload_request({ name: file.name, mime_type: file.mime_type, size: file.bytes.len() }, modified_at, upload_id), websocket_mask)).map_err(|err| ConnectionLost(Str.inspect(err)))?
+		for frame in Paseo.upload_frames(file, modified_at, upload_id) {
+			connection.write!(WebSocket.frame(Binary, frame, websocket_mask)).map_err(|err| ConnectionLost(Str.inspect(err)))?
+		}
+		Paseo.uploaded(reply!(connection, upload_id)?, upload_id)
+	}
+	kept = files.map_with_index(|file, index| (file, index)).map_try!(|(file, index)| sent!(file, "${request_id}-file-${index.to_str()}"))
+	_ = connection.write!(WebSocket.close(websocket_mask))
+	kept
 }
 
 ## Answers GET /liton/v1/attachments/<id>: a file a message was sent with,
-## as its type, which never changes. Its own scripts, as an SVG's, don't run.
+## as its type, which never changes: an image or a text file to show,
+## another, such as a PDF, to download by its name. Its own scripts, as an
+## SVG's, don't run.
 attachment! : Context, Str => Try(Response, _)
 attachment! = |context, id| {
-	rows : List({ mime_type : Str, bytes : Sqlite.Blob })
-	rows = Sqlite.query_many!({ db: context.db, query: "SELECT mime_type, bytes FROM attachments WHERE id = :id;", params: { id }, limits: { ..Sqlite.default_query_limits, max_bytes: call_limit_bytes } })?
+	rows : List({ name : Str, mime_type : Str, bytes : Sqlite.Blob })
+	rows = Sqlite.query_many!({ db: context.db, query: "SELECT name, mime_type, bytes FROM attachments WHERE id = :id;", params: { id }, limits: { ..Sqlite.default_query_limits, max_bytes: call_limit_bytes } })?
 	match rows {
-		[file] => Ok(Response.from_status(200).with_headers([{ name: "Content-Type", value: file.mime_type }, { name: "Cache-Control", value: "private, max-age=31536000, immutable" }, { name: "X-Content-Type-Options", value: "nosniff" }, { name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; sandbox" }]).with_body(file.bytes.to_bytes()))
+		[file] => {
+			download =
+				match attached_as({ id, name: file.name, mime_type: file.mime_type }) {
+					File(_) => [{ name: "Content-Disposition", value: "attachment; filename=\"${header_file_name(file.name)}\"" }]
+					Image(_) | Text(_) => []
+				}
+			Ok(Response.from_status(200).with_headers([{ name: "Content-Type", value: file.mime_type }, { name: "Cache-Control", value: "private, max-age=31536000, immutable" }, { name: "X-Content-Type-Options", value: "nosniff" }, { name: "Content-Security-Policy", value: "default-src 'none'; style-src 'unsafe-inline'; sandbox" }].concat(download)).with_body(file.bytes.to_bytes()))
+		}
 		_ => Ok(text(404, "no attachment ${id}"))
 	}
 }

@@ -5911,11 +5911,12 @@ Liton := [].{
 	file_facts = |file|
 		match file {
 			Image({ id, name, .. }) => { id, name, image: Bool.True }
-			Text({ id, name }) => { id, name, image: Bool.False }
+			Text({ id, name }) | File({ id, name, .. }) => { id, name, image: Bool.False }
 		}
 
-	## The files a message was sent with, each an image's thumbnail or a text
-	## file's name, which opens the file, full size, in a new tab.
+	## The files a message was sent with, each an image's thumbnail or another
+	## file's name, which opens the file, full size, in a new tab, or downloads
+	## a PDF.
 	sent_files : Signal(ctx, List(Chat.Attached)) -> Elem(ctx)
 	sent_files = |files| Liton.files_shown(files.map(|shown| shown.map(Liton.file_facts).map(|file| { key: file.id, name: file.name, href: "/liton/v1/attachments/${file.id}", image: file.image })))
 
