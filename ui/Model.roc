@@ -449,9 +449,11 @@ Model := [].{
 		people : PeopleDesk.State,
 
 		## The report of a problem with liton being written (ui/ReportDesk.roc),
-		## and the last few messages the UI showed (`notice`), which it attaches.
+		## and the last few messages the UI showed (`notice`), which it attaches;
+		## the project the setup files reports in, "" for the one it picks.
 		report : ReportDesk.Report,
 		shown_notices : List(Str),
+		report_project : Str,
 
 		## The version of liton this page runs, as the manifest first told
 		## it, and the one the daemon serves now, as its polls tell it, each
@@ -704,6 +706,7 @@ Model := [].{
 				people: PeopleDesk.initial,
 				report: ReportDesk.closed,
 				shown_notices: [],
+				report_project: "",
 				version: { running: "", served: "" },
 				reloads: 0,
 			},
@@ -1126,9 +1129,11 @@ Model := [].{
 
 	## Offers the presets and themes the daemon's setup offers, if any, and
 	## shows the preset it starts with, in its theme or else the setup's
-	## default, unless the layout is the one the browser kept.
+	## default, unless the layout is the one the browser kept; and keeps the
+	## project it files reports in.
 	set_up : State, Setup.Offered -> State
-	set_up = |state0, offered| {
+	set_up = |state1, offered| {
+		state0 = { ..state1, report_project: offered.report_project }
 		state = if (offered.themes.is_empty()) state0 else { ..state0, themes: offered.themes, default_theme: offered.default_theme }
 		match Setup.starting(offered) {
 			Err(NoPresets) => state
@@ -4395,7 +4400,7 @@ Model := [].{
 	send_report : State -> State
 	send_report = |state| {
 		report = state.report
-		match ReportDesk.request(report, TicketDesk.listing_shown(state.tickets).sources) {
+		match ReportDesk.request(report, TicketDesk.listing_shown(state.tickets).sources, state.report_project) {
 			Err(why) => { ..state, report: { ..report, failed: why } }
 			Ok(request) => {
 				serial = state.call_outbox.serial + 1

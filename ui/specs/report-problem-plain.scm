@@ -1,4 +1,4 @@
-(test "Liton — a message shown offers Report a problem, which attaches it; with every item of context removed, nothing else is sent, and with no Feedback project it says why"
+(test "Liton — a message shown offers Report a problem, which attaches it; with every item of context removed, nothing else is sent, and with no project to report to it says why"
   (steps
     (stub-http "manifest" :url "/liton/v1/manifest" :status 500 :body "")
     (run-effect 1)
@@ -11,6 +11,6 @@
     (expect-visible (text "Nothing else is sent."))
     (fill (label "What went wrong") "It lost the connection")
     (click (role button :name "Send report"))
-    (expect-visible (text "This box has no Feedback project to report to."))
+    (expect-visible (text "This liton has no project to report to: make one named Feedback, or name one as its setup's report_project."))
   )
 )

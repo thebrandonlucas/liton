@@ -1,7 +1,7 @@
-## Report a problem with liton: a ticket filed in the box's Feedback
-## project (tickets.v1), its title and description the person's, with the
-## context the UI attaches, each item of which they see and may remove
-## before sending.
+## Report a problem with liton: a ticket filed in the daemon's own project
+## that keeps its reports (tickets.v1), its title and description the
+## person's, with the context the UI attaches, each item of which they see
+## and may remove before sending.
 import cap.Tickets
 
 ReportDesk := [].{
@@ -18,13 +18,22 @@ ReportDesk := [].{
 	closed : Report
 	closed = { open: Bool.False, title: "", body: "", context: [], serial: 0, sending: Bool.False, failed: "", filed: Err(Missing) }
 
-	## The name of the project reports are filed in.
+	## The project reports are filed in unless the setup names another, the
+	## one a box's builders' liton follows.
 	project : Str
 	project = "Feedback"
 
-	## The source of the daemon's own project named Feedback, if it has one.
-	source_of : List(Tickets.Source) -> Try(Str, [NoFeedback])
-	source_of = |sources| sources.find_first(|source| source.provider == "tickets" and source.name == ReportDesk.project).map_ok(|source| source.id).map_err(|_| NoFeedback)
+	## The source of the daemon's own project a report is filed in: the one
+	## `named` (the setup's `report_project`), else the one named Feedback,
+	## else its only project, else its only project linked to a repo, as on
+	## a liton that keeps liton's own tickets.
+	source_of : List(Tickets.Source), Str -> Try(Str, [NoProject])
+	source_of = |sources, named| {
+		own = sources.keep_if(|source| source.provider == "tickets")
+		called = |name| own.find_first(|source| !name.is_empty() and source.name == name)
+		only = |kept| if (kept.len() == 1) kept.first().map_err(|_| NotFound) else Err(NotFound)
+		called(named).on_err(|_| called(ReportDesk.project)).on_err(|_| only(own)).on_err(|_| only(own.keep_if(|source| source.repo.is_ok()))).map_ok(|source| source.id).map_err(|_| NoProject)
+	}
 
 	## A report opened, with the context the UI knows: the version of liton
 	## it runs, where the person was, and the errors it showed last.
@@ -56,11 +65,12 @@ ReportDesk := [].{
 		}
 	}
 
-	## The CreateTicket a report sends among `sources`, or why it can't.
-	request : Report, List(Tickets.Source) -> Try(Tickets.Request, Str)
-	request = |report, sources|
-		match ReportDesk.source_of(sources) {
-			Err(NoFeedback) => Err("This box has no Feedback project to report to.")
+	## The CreateTicket a report sends among `sources`, into the project
+	## `source_of` picks for the one `named`, or why it can't.
+	request : Report, List(Tickets.Source), Str -> Try(Tickets.Request, Str)
+	request = |report, sources, named|
+		match ReportDesk.source_of(sources, named) {
+			Err(NoProject) => Err("This liton has no project to report to: make one named Feedback, or name one as its setup's report_project.")
 			Ok(_) if report.title.trim().is_empty() => Err("Say what went wrong in a few words.")
 			Ok(source) => Ok(CreateTicket({ source, title: report.title.trim(), body: ReportDesk.body(report), labels: [] }))
 		}
@@ -74,14 +84,28 @@ feedback = { id: "tickets/p1", provider: "tickets", name: "Feedback", url: "", m
 expect {
 	report = ReportDesk.with_browser(ReportDesk.opened({ version: "0.3.0 (4250da7)", place: "Rooms, pane room", errors: ["Could not read the daemon's manifest."] }), "Firefox")
 	written = { ..report, title: " Search hangs ", body: "It spins forever.\n" }
-	ReportDesk.request(written, [feedback]) == Ok(CreateTicket({ source: "tickets/p1", title: "Search hangs", body: "It spins forever.\n\n---\n\nSent with Report a problem, with:\n- **liton:** 0.3.0 (4250da7)\n- **Where:** Rooms, pane room\n- **Error:** Could not read the daemon's manifest.\n- **Browser:** Firefox", labels: [] }))
-		and ReportDesk.request({ ..written, context: [] }, [feedback]) == Ok(CreateTicket({ source: "tickets/p1", title: "Search hangs", body: "It spins forever.", labels: [] }))
+	ReportDesk.request(written, [feedback], "") == Ok(CreateTicket({ source: "tickets/p1", title: "Search hangs", body: "It spins forever.\n\n---\n\nSent with Report a problem, with:\n- **liton:** 0.3.0 (4250da7)\n- **Where:** Rooms, pane room\n- **Error:** Could not read the daemon's manifest.\n- **Browser:** Firefox", labels: [] }))
+		and ReportDesk.request({ ..written, context: [] }, [feedback], "") == Ok(CreateTicket({ source: "tickets/p1", title: "Search hangs", body: "It spins forever.", labels: [] }))
 }
 
-# An item removed is left out; a report needs a title and a Feedback project.
+# An item removed is left out; a report needs a title and a project.
 expect {
 	report = { ..ReportDesk.opened({ version: "0.3.0", place: "Settings", errors: [] }), title: "Hi" }
 	ReportDesk.body(ReportDesk.without(report, 0)) == "---\n\nSent with Report a problem, with:\n- **Where:** Settings"
-		and ReportDesk.request({ ..report, title: " " }, [feedback]) == Err("Say what went wrong in a few words.")
-		and ReportDesk.request(report, [{ ..feedback, name: "Office" }]) == Err("This box has no Feedback project to report to.")
+		and ReportDesk.request({ ..report, title: " " }, [feedback], "") == Err("Say what went wrong in a few words.")
+		and ReportDesk.request(report, [{ ..feedback, name: "Office" }, { ..feedback, id: "tickets/p2", name: "Home" }], "") == Err("This liton has no project to report to: make one named Feedback, or name one as its setup's report_project.")
+}
+
+# A report goes into the project the setup names, else Feedback, else the
+# only project, else the only one linked to a repo; never a host's.
+expect {
+	liton = { ..feedback, id: "tickets/p2", name: "liton" }
+	office = { ..feedback, id: "tickets/p3", name: "Office" }
+	hosts = { ..feedback, id: "box/tickets/p1", provider: "box/tickets" }
+	ReportDesk.source_of([liton, feedback], "liton") == Ok("tickets/p2")
+		and ReportDesk.source_of([liton, feedback], "Gone") == Ok("tickets/p1")
+		and ReportDesk.source_of([hosts, liton], "") == Ok("tickets/p2")
+		and ReportDesk.source_of([office, { ..liton, repo: Ok("liton") }], "") == Ok("tickets/p2")
+		and ReportDesk.source_of([office, liton], "") == Err(NoProject)
+		and ReportDesk.source_of([hosts], "Feedback") == Err(NoProject)
 }
