@@ -173,8 +173,8 @@ const swipe = (_, { emit }) => {
 // `data-attach` names the composer's pane. Images are read as base64, text
 // files (text/*, JSON and the like, or a name such files have) as text, and
 // any other file as base64, a `File`, which a room's composer takes and a
-// chat's refuses (ui/Model.roc, `attached`); each of up to 10 MB, larger
-// ones refused by name. A box marked
+// chat's takes when it is a PDF or an Office document (ui/Model.roc,
+// `attached`); each of up to 10 MB, larger ones refused by name. A box marked
 // `data-attach-to`, such as a ticket's description, takes them as well,
 // named by that.
 const text_types = /^(text\/|application\/(json|xml|javascript|toml|yaml|x-sh))/;

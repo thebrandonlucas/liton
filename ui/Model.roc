@@ -3026,8 +3026,9 @@ Model := [].{
 	## that fits under `attachments_limit` with those there joins them at
 	## once; those the page refused, or that don't fit, say why. A ticket's
 	## editor's, as `ticket:<pane>`, go to its description (`attach_to_ticket`).
-	## A chat's composer takes images and text files alone, and a room's, as
-	## `room:<draft key>`, any file.
+	## A chat's composer takes images, text files and the documents its agent
+	## reads (`Chat.takes_file`), and a room's, as `room:<draft key>`, any
+	## file.
 	attached : State, Str -> State
 	attached = |state, text| {
 		given : Try({ pane : Str, attachments : List(Chat.Attachment), refused : List(Str) }, _)
@@ -3053,7 +3054,7 @@ Model := [].{
 				)
 				why = Str.join_with(
 					[
-						if (not_taken.is_empty()) "" else if (any_file) "Only files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}." else "Only images and text files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}.",
+						if (not_taken.is_empty()) "" else if (any_file) "Only files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}." else "Only images, text files, PDFs, and Word, Excel and PowerPoint files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}.",
 						if (added.left_out.is_empty()) "" else "A message's attachments hold 10 MB together: ${Str.join_with(added.left_out, ", ")} didn't fit.",
 					].drop_if(Str.is_empty),
 					" ",
@@ -3063,12 +3064,12 @@ Model := [].{
 		}
 	}
 
-	## Whether an attachment is a file other than an image or a text file,
-	## which a chat message doesn't take.
+	## Whether an attachment is a file a chat message doesn't take: neither an
+	## image, a text file, nor a document its agent reads (`Chat.takes_file`).
 	is_other_file : Chat.Attachment -> Bool
 	is_other_file = |attachment|
 		match attachment {
-			File(_) => Bool.True
+			File({ name, mime_type, .. }) => !Chat.takes_file(name, mime_type)
 			_ => Bool.False
 		}
 
