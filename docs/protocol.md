@@ -189,7 +189,9 @@ It is left out when the daemon serves no `version.json`.
 `setup` holds what the daemon's setup (design.md, Setups) offers its
 clients: its presets, each a layout as a client saves it, a snapshot, with a
 name, and the one a client starts with; and its themes (`Setup.Theme`) and the
-one a snapshot naming none shows. Its types are `Setup.Offered`, `Setup.Preset`
+one a snapshot naming none shows; and `report_project`, the project Report a
+problem with liton files in, "" for the one the UI picks (Sharing a
+project). Its types are `Setup.Offered`, `Setup.Preset`
 and `Setup.Theme` in the `setup` package. A daemon may leave it out, and a
 client then offers presets and themes of its own.
 
@@ -999,6 +1001,15 @@ message the UI shows, files a ticket in the box's project named Feedback,
 with their title and description and the context they keep of what it
 attaches: the version of liton (the manifest's `version`), the surface and
 pane they were on, the browser, and the last messages the UI showed.
+
+A liton that keeps liton's own tickets, such as the builders', has no
+Feedback to report to: a report there goes straight into its own tickets.
+The UI files it in the daemon's own project (never a host's) that the
+setup names as `report_project`, which the manifest's `setup` offers, as
+in `report_project: "liton"`; else in the one named Feedback; else in its
+only project; else in its only project linked to a repo. With none of
+these, it says to make a project named Feedback or name one as
+`report_project`.
 
 The subscriber turns a host's ticket into work of its own, and tells the
 host how it goes. `FileIn` makes a ticket in one of its own projects from a
