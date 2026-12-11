@@ -543,6 +543,28 @@ path. Paseo answers both from its `file_explorer_request`, asked when a topic
 is first polled and again only while polls watch it and what was read is 10 s
 old, in the daemon's cycle of Paseo requests.
 
+A file's bytes travel apart from the topics, as attachments' do: `GET
+/liton/v1/workspace-files/<context>/<path>` answers the file at `path` of
+the context's workspace, to whoever may use `files.v1`, as a download by
+its name (`Content-Disposition: attachment`), with its type. Its context and
+path are percent-encoded, the path's `/` as `%2F`, so `assets/deck.html` of
+the session `fix-auth` is `/liton/v1/workspace-files/fix-auth/assets%2Fdeck.html`
+(`Files.address`). With `?open` it is shown in place where a browser shows
+such a file itself, by its extension (`Files.shown`): an HTML page sandboxed
+(`Content-Security-Policy: sandbox allow-scripts allow-popups
+allow-modals`), in an origin of its own, so its scripts run but reach
+nothing of liton's, its cookie or its API; a PDF in the browser's viewer,
+framed by liton's pages alone; an image or a text file as itself, with no
+script run. Another file still downloads. The path is relative to the
+workspace and never `..` or absolute, answered `404` otherwise, as a path
+that isn't there is. A file larger than `LITON_FILE_LIMIT_MB` (default 50)
+is `413`. Paseo reads it, refusing a path that leaves the workspace through
+a link as well: the daemon asks for a token (`file_download_token_request`),
+then the file from Paseo's `GET /api/files/download?token=…`, wherever
+Paseo runs. A remote's workspace's file is fetched from the remote, as it
+serves it. Clients show it from liton's own address, so it needs nothing
+of the agent's.
+
 A cursor is opaque to the client: for an append-only topic the last sequence
 number, for a snapshot topic a fingerprint of its value, whose one event is the
 whole new value. A client asks again with the cursors it was given. A topic the

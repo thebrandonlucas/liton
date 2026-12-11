@@ -128,6 +128,10 @@ try {
       return topics[0].events.length && topics;
     });
     assert.ok(tree.events[0].Tree.listing.Listed.some((e) => e.name === "README.md"));
+    // A peer's workspace's file comes from the peer, as it serves it.
+    const deck = await fetch(`${base}/workspace-files/peer/fix-auth/assets%2Fdeck.html?open`);
+    assert.deepEqual([deck.status, deck.headers.get("content-security-policy")], [200, "sandbox allow-scripts allow-popups allow-modals"]);
+    assert.ok((await deck.text()).includes("The login redirect, fixed"));
     assert.equal((await poll([{ capability: "files.v1", topic: "file/echo/echo/README.md", after: "" }]))[0].error.code, "Unsupported");
     assert.ok((await call("attention.v1", "ListItems")).Ok.Items.some((item) => item.session_id === "echo/echo"));
   });

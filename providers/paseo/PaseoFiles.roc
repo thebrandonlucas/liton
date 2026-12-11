@@ -31,6 +31,27 @@ PaseoFiles := [].{
 	contents_request : Str, Str, Str -> Str
 	contents_request = |directory, path, request_id| Json.to_str({ type: "session", message: { type: "file_explorer_request", cwd: directory, path, mode: "file", maxBytes: PaseoFiles.read_limit, requestId: request_id } })
 
+	## Asks for a token to download the file at `path` in `directory` once,
+	## within a minute, from Paseo's `GET /api/files/download?token=<token>`
+	## (see `download_answer`). Paseo refuses a path out of the directory,
+	## through `..` or a link.
+	download_request : Str, Str, Str -> Str
+	download_request = |directory, path, request_id| Json.to_str({ type: "session", message: { type: "file_download_token_request", cwd: directory, path, requestId: request_id } })
+
+	## The token, the file's name, type and size in bytes in a
+	## `file_download_token_response`, or why Paseo gave none.
+	download_answer : Str, Str -> Try({ token : Str, name : Str, mime_type : Str, size : U64 }, [OtherMessage, Refused(Str), InvalidJson(Str), MissingRequiredField(Str)])
+	download_answer = |text, request_id| {
+		answered : Try({ message : { payload : { token : Try(Str, [Null]), file_name : Try(Str, [Null]), mime_type : Try(Str, [Null]), size : Try(U64, [Null]), error : Try(Str, [Null]) } } }, _)
+		answered = Json.parser_camel()(Paseo.write_answer(text, "file_download_token_response", request_id)?)
+		payload = answered?.message.payload
+		match (payload.error, payload.token) {
+			(Ok(reason), _) => Err(Refused(reason))
+			(_, Ok(token)) => Ok({ token, name: payload.file_name ?? "file", mime_type: payload.mime_type ?? "application/octet-stream", size: payload.size ?? 0 })
+			_ => Err(Refused("Paseo gave no download"))
+		}
+	}
+
 	## The listing of `path` in a `file_explorer_response`, or why Paseo
 	## couldn't list it.
 	tree_answer : Str, Str, Str -> Try(Files.Tree, [OtherMessage, Refused(Str), InvalidJson(Str), MissingRequiredField(Str)])
@@ -93,4 +114,13 @@ expect {
 		and read(file("\"kind\":\"image\",\"encoding\":\"base64\",\"content\":\"aGk=\",\"mimeType\":\"image/png\"")) == Ok(Binary({ size: 5, modified: "2026-01-01T00:00:00.000Z" }))
 		and read(explored("file", "\"directory\":null,\"file\":null,\"error\":\"File is too large to display\"")) == Ok(TooLarge)
 		and read(explored("file", "\"directory\":null,\"file\":null,\"error\":\"ENOENT: no such file\"")) == Ok(Unreadable("ENOENT: no such file"))
+}
+
+expect PaseoFiles.download_request("/work/app", "pitch/deck.html", "d1") == "{\"message\":{\"cwd\":\"/work/app\",\"path\":\"pitch/deck.html\",\"requestId\":\"d1\",\"type\":\"file_download_token_request\"},\"type\":\"session\"}"
+
+expect {
+	answer = |fields| "{\"type\":\"session\",\"message\":{\"type\":\"file_download_token_response\",\"payload\":{\"cwd\":\"/work/app\",\"path\":\"pitch/deck.html\",\"requestId\":\"d1\",${fields}}}}"
+	PaseoFiles.download_answer(answer("\"token\":\"t0k\",\"fileName\":\"deck.html\",\"mimeType\":\"text/html\",\"size\":12,\"error\":null"), "d1") == Ok({ token: "t0k", name: "deck.html", mime_type: "text/html", size: 12 })
+		and PaseoFiles.download_answer(answer("\"token\":null,\"fileName\":null,\"mimeType\":null,\"size\":null,\"error\":\"Access outside of workspace is not allowed\""), "d1") == Err(Refused("Access outside of workspace is not allowed"))
+		and PaseoFiles.download_answer(answer("\"token\":\"t0k\",\"fileName\":\"deck.html\",\"mimeType\":\"text/html\",\"size\":12,\"error\":null"), "d2").map_ok(|_| {}) == Err(OtherMessage)
 }
