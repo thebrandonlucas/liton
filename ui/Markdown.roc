@@ -61,7 +61,20 @@ Markdown := [].{
 	## would tell that site who reads it.
 	shown_image : Str -> Bool
 	shown_image = |url| url.starts_with("/liton/v1/tickets/images/") and !url.contains("..")
+
+	## The targets of the links of `source`, `[text](target)`, without
+	## parsing it whole: a quick look for the files a reply links, which
+	## shows as a link only if it is a URL.
+	link_targets : Str -> List(Str)
+	link_targets = |source|
+		if !source.contains("](") {
+			[]
+		} else {
+			source.split_on("](").drop_first(1).keep_oks(|after| after.split_first(")").map_ok(|parts| parts.before.trim())).map(|target| (target.split_first(" ").map_ok(|parts| parts.before) ?? target).drop_prefix("<").drop_suffix(">"))
+		}
 }
+
+expect Markdown.link_targets("See [the deck](pitch/deck.html \"Deck\") and [site](https://example.com), not [this]") == ["pitch/deck.html", "https://example.com"] and Markdown.link_targets("plain") == []
 
 ## A span split where it mentions one of `names`, the first first.
 mentioned : Markdown.Span, List({ name : Str, class : Str }) -> List(Markdown.Span)

@@ -3781,6 +3781,7 @@ Liton := [].{
 											},
 									),
 									Liton.sent_files(row.field(|entry| Liton.files_of(entry.event))),
+									Liton.linked_files(row.field(|entry| entry.event).map2(shown.lift_row(), |event, { pane, state }| Model.linked_files(state, Model.session_of(state, pane), event))),
 								],
 							),
 					),
@@ -5958,6 +5959,42 @@ Liton := [].{
 													],
 												),
 										),
+									],
+								)
+							},
+						),
+					],
+				),
+			|| Engine.text(""),
+		)
+
+	## The files of its session's workspace an agent's reply links
+	## (`Model.linked_files`), each by its name and size, with Open where a
+	## browser shows it, in a new tab, and Download.
+	linked_files : Signal(ctx, List({ path : Str, name : Str, size : Str, download : Str, open : Str })) -> Elem(ctx)
+	linked_files = |files|
+		Engine.when(
+			files.map(|shown| !shown.is_empty()),
+			||
+				Html.div(
+					"linked-files",
+					[
+						Engine.each(
+							files,
+							|file| file.path,
+							|row| {
+								name = row.field(|file| file.name)
+								Html.div_attrs(
+									[Engine.class("linked-file"), Engine.test_id("linked-file")],
+									[
+										Html.span_s(name.map(|shown| "📄 ${shown}"), [Engine.class("linked-file-name"), Engine.attr_s("title", row.field(|file| file.path))]),
+										Html.span_s(row.field(|file| file.size), [Engine.class("linked-file-size")]),
+										Engine.when(
+											row.field(|file| !file.open.is_empty()),
+											|| Engine.element("a", [Engine.attr_s("href", row.field(|file| file.open)), Engine.attr("target", "_blank"), Engine.attr("rel", "noopener"), Engine.class("linked-file-action"), Html.aria_label_s(name.map(|shown| "Open ${shown}"))], [Engine.text("Open")]),
+											|| Engine.text(""),
+										),
+										Engine.element("a", [Engine.attr_s("href", row.field(|file| file.download)), Engine.attr_s("download", name), Engine.class("linked-file-action"), Html.aria_label_s(name.map(|shown| "Download ${shown}"))], [Engine.text("Download")]),
 									],
 								)
 							},

@@ -2317,6 +2317,35 @@ Model := [].{
 	entries = |state, session_id|
 		state.timelines.find_first(|timeline| timeline.session_id == session_id).map_ok(|timeline| timeline.entries) ?? []
 
+	## The paths of its session's workspace an agent's reply links
+	## (`Files.linked`), each once.
+	linked_paths : Chat.Event -> List(Str)
+	linked_paths = |event|
+		match event {
+			AgentMessage({ text }) => Markdown.link_targets(text).keep_oks(Files.linked).fold([], |found, path| if (found.contains(path)) found else found.append(path))
+			_ => []
+		}
+
+	## The files of its session's workspace an agent's reply links, as
+	## files.v1 lists their directories: each by its name and size, where it
+	## downloads, and where it opens if a browser shows it (`Files.shown`),
+	## else "". A link to no file the workspace has names none.
+	linked_files : State, Str, Chat.Event -> List({ path : Str, name : Str, size : Str, download : Str, open : Str })
+	linked_files = |state, session_id, event|
+		Model.linked_paths(event).keep_oks(
+			|path| {
+				{ folder, name } = folder_and_name(path)
+				listing = state.trees.find_first(|known| known.context == Session(session_id) and known.tree.path == folder).map_ok(|known| known.tree.listing)
+				entry =
+					match listing {
+						Ok(Listed(listed_entries)) => listed_entries.find_first(|listed| listed.name == name and listed.kind != Directory)
+						_ => Err(NotFound)
+					}
+				download = Files.address(Session(session_id), path)
+				entry.map_ok(|listed| { path, name, size: size_text(listed.size), download, open: if (Files.shown(name) == Download) "" else "${download}?open" })
+			},
+		)
+
 	## A known session, one starting, one History lists, or one named by its
 	## id until the daemon lists it.
 	session : State, Str -> Chat.Session
@@ -2588,7 +2617,8 @@ Model := [].{
 	## a chat pane shows; the attention items, which the title counts; of
 	## each Changes pane on screen, its scope's changes and the hunks of the
 	## file it shows, and of each Review pane every file's; of each Files pane on screen, its root, the directories
-	## open and the file it shows; the workspaces, while a pane lists them
+	## open and the file it shows, and of each chat pane's session the directories
+	## of the files its agent's replies link; the workspaces, while a pane lists them
 	## or an inbox's filters, Pin and New agent use them;
 	## the review of the context of each, Files, Changes or Review, on screen; and
 	## of Tickets panes on screen, the tickets, the links and the ticket each
@@ -2615,7 +2645,14 @@ Model := [].{
 			{ folders, file, .. } = Model.file_pane(state, shown.id)
 			folders.prepend(".").map(|path| Tree({ context, path })).concat(if (file.is_empty()) [] else [Contents({ context, path: file })])
 		}
-		explored = if (offered(Capability.files_v1)) showing("files").join_map(files) else []
+		# And the directories of the files agents' replies link in each chat
+		# pane's session, to show those there (`linked_files`).
+		linked = |subject|
+			match subject {
+				Timeline(session_id) => Model.entries(state, session_id).join_map(|entry| Model.linked_paths(entry.event)).map(|path| Tree({ context: Session(session_id), path: folder_and_name(path).folder }))
+				_ => []
+			}
+		explored = if (offered(Capability.files_v1)) showing("files").join_map(files).concat(timelines.join_map(linked)) else []
 		# The tickets and their sessions' links, and the ticket each Ticket
 		# pane shows.
 		desks = laid_out.keep_if(|shown| ["tickets", "ticket", "ticket-scopes", "board", "ticket-properties"].contains(shown.widget) and Model.pane_visible(state, shown.id))
@@ -6826,6 +6863,17 @@ changed_rows = |files, folded, folder, depth| {
 	)
 	folders.concat(inside.keep_if(|file| rest(file).split_first("/").is_err()).map(|file| { path: file.path, folder: Bool.False, folded: Bool.False, depth, file }))
 }
+
+## The directory a workspace's path is in, "." for the workspace's own, and
+## its name.
+folder_and_name : Str -> { folder : Str, name : Str }
+folder_and_name = |path|
+	match path.split_last("/") {
+		Ok({ before, after }) => { folder: before, name: after }
+		Err(_) => { folder: ".", name: path }
+	}
+
+expect folder_and_name("pitch/a/deck.html") == { folder: "pitch/a", name: "deck.html" } and folder_and_name("deck.html") == { folder: ".", name: "deck.html" }
 
 ## A size in bytes, as "4 KB" or "1.2 MB".
 size_text : U64 -> Str
