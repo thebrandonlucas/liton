@@ -1,0 +1,26 @@
+(test "Liton — an agent's reply that links a file of its workspace shows it under the reply by its name and size, to open in a new tab or download from the daemon; a link to a file that isn't there stays text"
+  (steps
+    (stub-http "manifest" :url "/liton/v1/manifest" :status 200 :body "{\"protocol\":1,\"daemon\":{\"id\":\"liton\",\"name\":\"liton\"},\"providers\":[{\"capabilities\":[{\"name\":\"chat\",\"version\":1},{\"name\":\"files\",\"version\":1}],\"id\":\"mock\",\"name\":\"Mock\"}],\"transformers\":[],\"topics\":[]}")
+    (run-effect 1)
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"chat.v1\",\"topic\":\"sessions\",\"cursor\":\"c1\",\"events\":[{\"Sessions\":[{\"agent\":\"claude\",\"id\":\"s1\",\"provider\":\"mock\",\"status\":\"Idle\",\"title\":\"Pitch\"}]}]}]}")
+    (run-effect 2)
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"chat.v1\",\"topic\":\"sessions\",\"cursor\":\"c1\",\"events\":[]},{\"capability\":\"chat.v1\",\"topic\":\"timeline/s1\",\"cursor\":\"1\",\"events\":[{\"Entry\":{\"event\":{\"AgentMessage\":{\"text\":\"Here is [the deck](pitch/ambient-deck.html), the [numbers](./numbers.xlsx) and [an old one](pitch/old.html).\"}},\"sequence\":1}}]}]}")
+    (run-effect 3)
+    (expect-visible (text "Here is the deck, the numbers and an old one."))
+    (expect-absent (role link :name "Download ambient-deck.html"))
+    ; The next poll follows the directories the reply links.
+    (expect-pending-effects 1)
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"chat.v1\",\"topic\":\"sessions\",\"cursor\":\"c1\",\"events\":[]},{\"capability\":\"chat.v1\",\"topic\":\"timeline/s1\",\"cursor\":\"1\",\"events\":[]},{\"capability\":\"files.v1\",\"topic\":\"tree/s1/pitch\",\"cursor\":\"t1\",\"events\":[{\"Tree\":{\"path\":\"pitch\",\"listing\":{\"Listed\":[{\"name\":\"ambient-deck.html\",\"kind\":\"File\",\"size\":24000,\"modified\":\"\"}]}}}]},{\"capability\":\"files.v1\",\"topic\":\"tree/s1/.\",\"cursor\":\"t2\",\"events\":[{\"Tree\":{\"path\":\".\",\"listing\":{\"Listed\":[{\"name\":\"numbers.xlsx\",\"kind\":\"File\",\"size\":512,\"modified\":\"\"}]}}}]}]}")
+    (run-effect 4)
+    (expect-visible (text "📄 ambient-deck.html"))
+    (expect-visible (text "24 KB"))
+    (expect-attr (role link :name "Open ambient-deck.html") href "/liton/v1/workspace-files/s1/pitch%2Fambient-deck.html?open")
+    (expect-attr (role link :name "Download ambient-deck.html") href "/liton/v1/workspace-files/s1/pitch%2Fambient-deck.html")
+    ; A spreadsheet only downloads; a link to no file stays text.
+    (expect-visible (text "512 bytes"))
+    (expect-attr (role link :name "Download numbers.xlsx") href "/liton/v1/workspace-files/s1/numbers.xlsx")
+    (expect-absent (role link :name "Open numbers.xlsx") :never-drawn)
+    (expect-absent (role link :name "Download old.html") :never-drawn)
+    (expect-visible (text "Here is the deck, the numbers and an old one."))
+  )
+)

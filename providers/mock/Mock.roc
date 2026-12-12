@@ -116,7 +116,8 @@ Mock := [].{
 
 	## What follows a message. `next` is the timeline's next sequence number,
 	## which makes the ids of the calls and requests unique. A message that
-	## asks for a plan gets one to approve, in Markdown with its own choices.
+	## asks for a plan gets one to approve, in Markdown with its own choices;
+	## one that asks for the deck, a link to it in the workspace.
 	on_message : Str, U64 -> List(Scheduled)
 	on_message = |text, next| {
 		if Mock.compacts(text) {
@@ -124,6 +125,14 @@ Mock := [].{
 				{ delay_ms: 0, event: Chat.user_message(text) },
 				{ delay_ms: 400, event: StatusChanged(Running) },
 				{ delay_ms: 1200, event: AgentMessage({ text: "Compacted the conversation into a summary." }) },
+				{ delay_ms: 1200, event: StatusChanged(Idle) },
+			]
+		}
+		if text.with_ascii_lowercased().contains("deck") {
+			return [
+				{ delay_ms: 0, event: Chat.user_message(text) },
+				{ delay_ms: 400, event: StatusChanged(Running) },
+				{ delay_ms: 1200, event: AgentMessage({ text: "Here it is: [the deck](assets/deck.html). The [old one](assets/old-deck.html) is gone." }) },
 				{ delay_ms: 1200, event: StatusChanged(Idle) },
 			]
 		}
@@ -632,8 +641,8 @@ Mock := [].{
 	}
 
 	## The files of each mock workspace: a README and a link to it, the login
-	## code, a generated file longer than a client is sent, and a logo,
-	## binary.
+	## code, a generated file longer than a client is sent, a logo, binary,
+	## and a deck, a page an agent made.
 	files : List({ path : Str, body : [Text(Str), Binary(U64), LinkTo(Str)] })
 	files = [
 		{ path: "README.md", body: Text("# liton\n\nThe mock provider's project, to try liton without a real one.\n") },
@@ -641,7 +650,19 @@ Mock := [].{
 		{ path: "src/Auth.roc", body: Text("login = |request|\n\tredirect_to = request.came_from\n\tSession.start(redirect_to)\n") },
 		{ path: "src/Generated.roc", body: Text(Str.repeat("# A generated line, of a file too long to send whole.\n", 6_000)) },
 		{ path: "assets/logo.png", body: Binary(4_096) },
+		{ path: "assets/deck.html", body: Text("<!doctype html>\n<title>Login fix</title>\n<h1>The login redirect, fixed</h1>\n") },
 	]
+
+	## The bytes of a mock workspace's file at `path`, a link's target's; a
+	## binary file's are zeros.
+	bytes : Str -> Try(List(U8), [NoFile])
+	bytes = |path|
+		match Mock.files.find_first(|file| file.path == path).map_ok(|file| file.body) {
+			Ok(LinkTo(target)) => Mock.bytes(target)
+			Ok(Text(text)) => Ok(text.to_utf8())
+			Ok(Binary(size)) => Ok(List.repeat(0, size))
+			Err(_) => Err(NoFile)
+		}
 
 	## A mock workspace's directory at `path`, "." for its own.
 	tree : Str -> Files.Tree
@@ -799,6 +820,8 @@ expect {
 		}
 	cut_short and read("AGENTS.md") == read("README.md") and read("assets/logo.png") == Binary({ size: 4_096, modified: changed_at }) and read("src") == Unreadable("no file src")
 }
+
+expect Mock.bytes("AGENTS.md") == Ok("# liton\n\nThe mock provider's project, to try liton without a real one.\n".to_utf8()) and Mock.bytes("assets/logo.png").map_ok(List.len) == Ok(4_096) and Mock.bytes("src") == Err(NoFile)
 
 expect Mock.on_create("").map(|scheduled| scheduled.event) == [StatusChanged(Idle)] and Mock.on_create("Hi").take_first(2) == [{ delay_ms: 0, event: Chat.user_message("Hi") }, { delay_ms: 0, event: StatusChanged(Running) }]
 expect {

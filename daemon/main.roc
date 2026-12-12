@@ -34,6 +34,9 @@
 ## 127.0.0.1 for 0.0.0.0): set it where Paseo runs elsewhere, as a name
 ## LITON_ALLOWED_HOSTS lists.
 ##
+## LITON_FILE_LIMIT_MB (default 50) is the largest file of a workspace the
+## daemon serves at /liton/v1/workspace-files/ (`workspace_file!`).
+##
 ## LITON_SETUP names the setup a Litonfile evaluates to (`liton setup`), by
 ## default liton.setup.json if there is one, or else liton's own
 ## (setup/Default.roc). It declares the remotes, the transformers and the
@@ -105,6 +108,7 @@ import cap.Capability
 import cap.Chat
 import cap.Connections
 import cap.Context as Focus
+import cap.Files
 import cap.Hosts
 import cap.People
 import cap.Manifest
@@ -159,8 +163,11 @@ import WebAuthn
 ## the owner's id, the person asking (the owner where no device
 ## need be), and what their role lets them do (`Access`), of the setup's
 ## roles; where an agent's session reaches the MCP face (`LITON_MCP_URL`);
-## and the directory the UI is served from.
-Context : { db : Sqlite.Db, allowed_hosts : List(Str), auth : Auth.Mode, mock : Mock.Parts, paseo : Try(PaseoDaemon, [Disabled]), summary_model : Try(Str, [Off]), speech : Try(LocalSpeech.Engine, [Disabled]), remotes : List(Remote.Endpoint), remote_interval_ms : I64, tickets_interval_ms : I64, transformers : List(Transformer.Part), setup : Setup.Offered, upstream : [Ask, Cached], asking : [Device(Str), Open], owner : Str, person : Str, rp_id : Str, verify : Str, roles : List(Setup.Role), access : Access, mcp_url : Str, ui_path : Str, claude : Try(Claude, [Disabled]) }
+## the directory the UI is served from; and the most bytes a file of a
+## workspace may hold to be served (`LITON_FILE_LIMIT_MB`, `workspace_file!`).
+## Where the daemon manages its machine's MCP servers, if it does
+## (`LITON_CLAUDE`), is `claude`.
+Context : { db : Sqlite.Db, allowed_hosts : List(Str), auth : Auth.Mode, mock : Mock.Parts, paseo : Try(PaseoDaemon, [Disabled]), summary_model : Try(Str, [Off]), speech : Try(LocalSpeech.Engine, [Disabled]), remotes : List(Remote.Endpoint), remote_interval_ms : I64, tickets_interval_ms : I64, transformers : List(Transformer.Part), setup : Setup.Offered, upstream : [Ask, Cached], asking : [Device(Str), Open], owner : Str, person : Str, rp_id : Str, verify : Str, roles : List(Setup.Role), access : Access, mcp_url : Str, ui_path : Str, file_limit_bytes : U64, claude : Try(Claude, [Disabled]) }
 
 ## Where the Paseo daemon is, and its password.
 PaseoDaemon : { host : Str, port : U16, password : Str }
@@ -241,7 +248,7 @@ init! = || {
 	mcp_host = if (["0.0.0.0", ""].contains(host)) "127.0.0.1" else if (host == "::") "[::1]" else if (host.contains(":")) "[${host}]" else host
 	mcp_url = env_or!("LITON_MCP_URL", "http://${mcp_host}:${port.to_str()}/liton/v1/mcp")
 	claude = checked!(claude_kept!(env_or!("LITON_CLAUDE", ""), env_or!("LITON_CONNECTIONS_DIR", "${db_path}.connections")))?
-	context = hosted!({ db, allowed_hosts, auth, mock, paseo, summary_model, speech, remotes, remote_interval_ms, tickets_interval_ms, transformers, setup: Setup.offered(setup), upstream: Ask, asking: Open, owner, person: owner, rp_id: env_or!("LITON_RP_ID", "").trim(), verify: env_or!("LITON_VERIFY", verify_beside!()), roles: setup.roles, access: Operator, mcp_url, ui_path, claude }) ? |_| Exit(3)
+	context = hosted!({ db, allowed_hosts, auth, mock, paseo, summary_model, speech, remotes, remote_interval_ms, tickets_interval_ms, transformers, setup: Setup.offered(setup), upstream: Ask, asking: Open, owner, person: owner, rp_id: env_or!("LITON_RP_ID", "").trim(), verify: env_or!("LITON_VERIFY", verify_beside!()), roles: setup.roles, access: Operator, mcp_url, ui_path, file_limit_bytes: (U64.from_str(env_or!("LITON_FILE_LIMIT_MB", "50")) ?? 50) * 1024 * 1024, claude }) ? |_| Exit(3)
 	# Each remote starts unasked, and its manifest is asked for at once.
 	Sqlite.execute!({ db, query: "DELETE FROM remotes;", params: {} }) ? |_| Exit(3)
 	Sqlite.execute!({ db, query: "INSERT INTO remotes (name) SELECT name FROM hosts WHERE kind = 'Liton';", params: {} }) ? |_| Exit(3)
@@ -405,6 +412,12 @@ routed! = |started, request, headers| {
 			Resource({ raw_path, .. }) => raw_path
 			_ => ""
 		}
+	# `?open`: a workspace's file to show in place (`workspace_file!`).
+	opened =
+		match request.target() {
+			Resource({ raw_query: Present(query), .. }) => query.split_on("&").contains("open")
+			_ => Bool.False
+		}
 	if path == "/liton/v1/tick" {
 		return ticked!(served, request, headers)
 	}
@@ -439,6 +452,7 @@ routed! = |started, request, headers| {
 		(_, GET, _) if path.starts_with(connections_route) => sign_in_page!(context, request, headers, path.drop_prefix(connections_route))
 		(_, GET, _) if path.starts_with(attachments_route) => attachment!(context, path.drop_prefix(attachments_route))
 		(_, GET, _) if path.starts_with(room_files_route) => room_file!(context, path.drop_prefix(room_files_route))
+		(_, GET, _) if path.starts_with(Files.route) => workspace_file!(context, path.drop_prefix(Files.route), opened)
 		(_, GET, _) if path.starts_with(TicketStore.image_route) => ticket_image!(context.db, path.drop_prefix(TicketStore.image_route))
 		_ => Ok(text(404, "Not found"))
 	}
@@ -1484,6 +1498,8 @@ route_allowed = |access, path|
 		allows(access, "rooms.v1")
 	} else if path.starts_with(TicketStore.image_route) {
 		allows(access, "tickets.v1")
+	} else if path.starts_with(Files.route) {
+		allows(access, "files.v1")
 	} else {
 		Bool.True
 	}
@@ -5023,16 +5039,8 @@ forwarded_workspaces! = |db, endpoint, provider, asked| {
 ## `remote_timeout_ms`, asked with the token its host keeps.
 remote_asked! : Sqlite.Db, Remote.Endpoint, [GET, POST], Str, Str => Try(Str, _)
 remote_asked! = |db, endpoint, method, what, body| {
-	kept : List({ secret : Str })
-	kept = Sqlite.query_many!({ db, query: "SELECT secret FROM hosts WHERE name = :name;", params: { name: endpoint.name }, limits: Sqlite.default_query_limits })?
 	asked = Request.from_method(if (method == GET) GET else POST).with_uri("${endpoint.url}/liton/v1/${what}").with_body(body.to_utf8()).with_timeout(TimeoutMilliseconds(remote_timeout_ms.to_u64_wrap()))
-	typed = if (method == GET) asked else asked.add_header("Content-Type", "application/json")
-	response = Http.send!(
-		match kept.first() {
-			Ok({ secret }) if secret != "" => typed.add_header("Authorization", "Bearer ${secret}")
-			_ => typed
-		},
-	)?
+	response = Http.send!(remote_signed!(db, endpoint, if (method == GET) asked else asked.add_header("Content-Type", "application/json"))?)?
 	if response.status() != 200 {
 		return Err(AnsweredStatus(response.status()))
 	}
@@ -5908,6 +5916,128 @@ header_file_name = |name| {
 }
 
 expect header_file_name("quote \"final\".pdf") == "quote final.pdf" and header_file_name("a\r\nSet-Cookie: x.txt") == "aSet-Cookie: x.txt" and header_file_name("\"") == "file" and header_file_name("Präsentation.pptx") == "Präsentation.pptx"
+
+## Answers GET /liton/v1/workspace-files/<context>/<path> (`Files.address`):
+## a file of a context's workspace as its provider reads it, within the
+## workspace, of `file_limit_bytes` at most, to download by its name; with
+## `?open`, as a browser shows it (`workspace_file_served`). A remote's
+## workspace's comes from the remote.
+workspace_file! : Context, Str, Bool => Try(Response, _)
+workspace_file! = |context, asked, opened|
+	match Files.addressed(asked) {
+		Err(NotAddress) => Ok(text(404, "no such file"))
+		Ok({ path, .. }) if Files.linked(path) != Ok(path) => Ok(text(404, "${path} is not a path within a workspace"))
+		Ok({ context: focus, path }) =>
+			match Remote.routed(context.remotes, Contents({ context: focus, path })) {
+				Ok({ endpoint, subject: Contents(theirs) }) => remote_file!(context, endpoint, "${Files.address(theirs.context, theirs.path)}${if (opened) "?open" else ""}")
+				_ =>
+					match workspace_bytes!(context, focus, path)? {
+						Ok(file) if file.bytes.len() <= context.file_limit_bytes => Ok(workspace_file_served(file, opened))
+						Ok(file) => Ok(text(413, "${path} holds ${file.bytes.len().to_str()} bytes, more than the ${context.file_limit_bytes.to_str()} the daemon serves"))
+						Err(TooLarge(size)) => Ok(text(413, "${path} holds ${size.to_str()} bytes, more than the ${context.file_limit_bytes.to_str()} the daemon serves"))
+						Err(Unreadable(why)) => Ok(text(404, why))
+					}
+			}
+	}
+
+## The file at `path` of a context's workspace, its name, type and bytes:
+## the mock's, or Paseo's, which refuses a path out of the workspace,
+## through `..` or a link, and is asked for no more than `file_limit_bytes`.
+workspace_bytes! : Context, Focus.Id, Str => Try(Try({ name : Str, mime_type : Str, bytes : List(U8) }, [TooLarge(U64), Unreadable(Str)]), _)
+workspace_bytes! = |context, focus, path| {
+	name = path.split_last("/").map_ok(|parts| parts.after) ?? path
+	match (located!(context, focus)?, context.paseo) {
+		(MockWorkspace(_), _) => Ok(Mock.bytes(path).map_ok(|bytes| { name, mime_type: workspace_file_type(name), bytes }).map_err(|_| Unreadable("no file ${path}")))
+		(PaseoDirectory(directory), Ok(daemon)) => {
+			{ connection, .. } = connected!(daemon, "liton-daemon-writes")?
+			request_id = "download-${now_ms!().to_str()}"
+			given = PaseoFiles.download_answer(exchange!(connection, PaseoFiles.download_request(directory, path, request_id), request_id)?, request_id)
+			_ = connection.write!(WebSocket.close(websocket_mask))
+			match given {
+				Err(Refused(why)) => Ok(Err(Unreadable(why)))
+				Err(err) => Err(err)
+				Ok({ size, .. }) if size > context.file_limit_bytes => Ok(Err(TooLarge(size)))
+				Ok({ token, name: kept_name, mime_type, .. }) => {
+					host = if (daemon.host.contains(":")) "[${daemon.host}]" else daemon.host
+					response = Http.send_with!(Request.from_method(GET).with_uri("http://${host}:${daemon.port.to_str()}/api/files/download?token=${token}").with_timeout(TimeoutMilliseconds(60_000)), Http.default_config.with_max_response_bytes(context.file_limit_bytes))?
+					Ok(if (response.status() == 200) Ok({ name: kept_name, mime_type, bytes: response.body() }) else Err(Unreadable("Paseo answered ${response.status().to_str()} for ${path}")))
+				}
+			}
+		}
+		_ => Ok(Err(Unreadable("${Focus.to_str(focus)} has no workspace here")))
+	}
+}
+
+## A file as a remote serves it at `address`, with the headers that say
+## how to show it, the remote asked with the token its host keeps.
+remote_file! : Context, Remote.Endpoint, Str => Try(Response, _)
+remote_file! = |context, endpoint, address| {
+	asked = Request.from_method(GET).with_uri("${endpoint.url}${address}").with_timeout(TimeoutMilliseconds(60_000))
+	match Http.send_with!(remote_signed!(context.db, endpoint, asked)?, Http.default_config.with_max_response_bytes(context.file_limit_bytes)) {
+		Ok(response) => {
+			kept = response.headers().keep_if(|header| ["content-type", "content-disposition", "content-security-policy", "x-content-type-options", "cache-control"].contains(header.name.with_ascii_lowercased()))
+			Ok(Response.from_status(response.status()).with_headers(kept).with_body(response.body()))
+		}
+		Err(err) => Ok(text(502, "the provider ${endpoint.name} didn't send the file: ${Str.inspect(err)}"))
+	}
+}
+
+## `asked` with the token the remote's host keeps, if any.
+remote_signed! : Sqlite.Db, Remote.Endpoint, Request => Try(Request, _)
+remote_signed! = |db, endpoint, asked| {
+	kept : List({ secret : Str })
+	kept = Sqlite.query_many!({ db, query: "SELECT secret FROM hosts WHERE name = :name;", params: { name: endpoint.name }, limits: Sqlite.default_query_limits })?
+	Ok(
+		match kept.first() {
+			Ok({ secret }) if secret != "" => asked.add_header("Authorization", "Bearer ${secret}")
+			_ => asked
+		},
+	)
+}
+
+## A workspace's file's type by its name, where its provider tells none.
+workspace_file_type : Str -> Str
+workspace_file_type = |name|
+	match Files.shown(name) {
+		Page => "text/html"
+		Pdf => "application/pdf"
+		Image(type) => type
+		Text => "text/plain; charset=utf-8"
+		Download => "application/octet-stream"
+	}
+
+## A workspace's file as `workspace_file!` answers it: to download by its
+## name, or `opened` as a browser shows it (`Files.shown`), else still to
+## download. A page runs sandboxed, in an origin of its own, so its scripts
+## reach nothing of liton's; a PDF shows in the browser's viewer, which
+## won't open sandboxed; an image or text shows as itself, no script run.
+## Never cached, as a workspace's files change.
+workspace_file_served : { name : Str, mime_type : Str, bytes : List(U8) }, Bool -> Response
+workspace_file_served = |{ name, mime_type, bytes }, opened| {
+	strict = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+	shown = if (opened) Files.shown(name) else Download
+	(type, disposition, policy) =
+		match shown {
+			Page => ("text/html", "inline", "sandbox allow-scripts allow-popups allow-modals")
+			Pdf => ("application/pdf", "inline", "frame-ancestors 'self'")
+			Image(image_type) => (image_type, "inline", strict)
+			Text => ("text/plain; charset=utf-8", "inline", strict)
+			Download => (mime_type, "attachment; filename=\"${header_file_name(name)}\"", strict)
+		}
+	Response.from_status(200).with_headers([{ name: "Content-Type", value: type }, { name: "Content-Disposition", value: disposition }, { name: "Cache-Control", value: "private, no-cache" }, { name: "X-Content-Type-Options", value: "nosniff" }, { name: "Content-Security-Policy", value: policy }]).with_body(bytes)
+}
+
+expect {
+	header = |response, name| response.headers().find_first(|kept| kept.name == name).map_ok(|kept| kept.value) ?? ""
+	deck = { name: "deck.html", mime_type: "text/html", bytes: [] }
+	downloaded = workspace_file_served(deck, Bool.False)
+	opened = workspace_file_served(deck, Bool.True)
+	header(downloaded, "Content-Disposition") == "attachment; filename=\"deck.html\""
+		and header(opened, "Content-Disposition") == "inline"
+		and header(opened, "Content-Security-Policy") == "sandbox allow-scripts allow-popups allow-modals"
+		and header(workspace_file_served({ name: "book.xlsx", mime_type: "application/zip", bytes: [] }, Bool.True), "Content-Disposition") == "attachment; filename=\"book.xlsx\""
+		and header(workspace_file_served({ name: "logo.svg", mime_type: "image/svg+xml", bytes: [] }, Bool.True), "Content-Security-Policy") == "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+}
 
 ## Adds to a room's messages topic the entry of `event`, in the thread
 ## `RoomStore.thread_of` says, of a message in the thread of `root`.
