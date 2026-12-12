@@ -62,6 +62,10 @@ Capability := [].{
 	limits_v1 : Id
 	limits_v1 = { name: "limits", version: 1 }
 
+	## The MCP servers set up for every agent on a host, and their sign-ins.
+	connections_v1 : Id
+	connections_v1 = { name: "connections", version: 1 }
+
 	## `chat.v1`, as the docs and errors name it.
 	to_str : Id -> Str
 	to_str = |id| "${id.name}.v${id.version.to_str()}"

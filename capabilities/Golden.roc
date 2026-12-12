@@ -1,6 +1,7 @@
 ## Golden tests: each fixture encodes to exactly its file in tests/, and the
 ## file decodes back to the fixture, so the wire format changes only on purpose.
 import Chat
+import Connections
 import Fixtures
 import Hosts
 import Limits
@@ -18,6 +19,7 @@ import "tests/schedules.json" as schedules_json : Str
 import "tests/hosts.json" as hosts_json : Str
 import "tests/usage.json" as usage_json : Str
 import "tests/limits.json" as limits_json : Str
+import "tests/connections.json" as connections_json : Str
 
 Golden := [].{}
 
@@ -86,3 +88,12 @@ expect {
 	decoded = Json.parse(limits_json)
 	Json.to_str(limits) == limits_json.trim() and decoded == Ok(limits)
 }
+
+expect {
+	connections = { requests: Fixtures.connection_requests, responses: Fixtures.connection_responses, connections: Fixtures.connections }
+	decoded : Try({ requests : List(Connections.Request), responses : List(Connections.Response), connections : List(Connections.Connection) }, _)
+	decoded = Json.parse(connections_json)
+	Json.to_str(connections) == connections_json.trim() and decoded == Ok(connections)
+}
+
+expect !Json.to_str(Fixtures.connection_responses).contains("s3cret") and !Json.to_str(Fixtures.connections).contains("s3cret")

@@ -7,7 +7,7 @@ and the UI speaks.
 ## Capabilities
 
 A capability is a named, versioned interface: `chat.v1`, `workspace.git.v1`,
-`attention.v1`, `workspaces.v1`, `files.v1`, `review.v1`, `rooms.v1`, `tickets.v1`, `schedules.v1`, `hosts.v1`, `usage.v1`, `limits.v1`. Its types live in the `capabilities` Roc package,
+`attention.v1`, `workspaces.v1`, `files.v1`, `review.v1`, `rooms.v1`, `tickets.v1`, `schedules.v1`, `hosts.v1`, `usage.v1`, `limits.v1`, `connections.v1`. Its types live in the `capabilities` Roc package,
 which the daemon, the UI and the CLI all import, so a wire mismatch is a compile
 error. Each capability defines:
 
@@ -1283,6 +1283,76 @@ wait until it resets"`. A turn already running is never stopped: it ends as
 it would. A session's account is the report of its provider whose `source`
 is its agent. A provider's own limits, such as a hard cap within a turn or
 when it compacts, are beyond liton's reach.
+
+### Connections
+
+`connections.v1` lists the MCP servers set up for every agent on a host,
+each with its state, and adds, removes, signs in to and signs out of them.
+A host's agents keep them, Claude Code in its user-scope servers and its own
+store of sign-ins, so one sign-in on a host serves every agent and every
+workspace there, new sessions and those reconnected. The topic
+`connections` holds them:
+
+```json
+{ "Connections": [
+  { "provider": "connections", "name": "stripe", "transport": "http", "target": "https://mcp.stripe.com/", "scope": "user", "state": "Connected" },
+  { "provider": "connections", "name": "gmail", "transport": "http", "target": "https://gmailmcp.googleapis.com/mcp/v1", "scope": "user", "state": "NeedsSignIn" },
+  { "provider": "connections", "name": "notes", "transport": "stdio", "target": "notes-mcp", "scope": "user", "state": { "Failed": "spawn notes-mcp ENOENT" } },
+  { "provider": "connections", "name": "claude.ai Google Drive", "transport": "http", "target": "https://drive.mcp.claude.com/mcp", "scope": "claudeai", "state": "Off" } ] }
+```
+
+`provider` names the host's provider, so a client groups servers by host.
+`transport` is `http`, `sse` or `stdio`; `target` a server's URL without its
+query, or a command without its arguments. `scope` is `user` for a server
+set up for every folder, or the agent's name for where else it comes from,
+such as `claudeai` for a claude.ai connector, which is added and removed in
+claude.ai. `state` is `Connected`, `NeedsSignIn`, `Connecting`,
+`{"Failed": why}` or `Off`. A server's headers, environment, OAuth client
+and tokens never travel: only its state.
+
+```json
+{ "capability": "connections.v1", "provider": "connections", "request": { "Add": { "name": "stripe", "url": "https://mcp.stripe.com/" } } }
+{ "capability": "connections.v1", "provider": "connections", "request": { "Add": { "name": "gmail", "url": "https://gmailmcp.googleapis.com/mcp/v1", "client_id": "1234.apps.googleusercontent.com", "client_secret": "…" } } }
+{ "capability": "connections.v1", "provider": "connections", "request": { "Remove": { "name": "gmail" } } }
+{ "capability": "connections.v1", "provider": "connections", "request": { "SignOut": { "name": "stripe" } } }
+{ "capability": "connections.v1", "provider": "connections", "request": "Refresh" }
+{ "Ok": "Accepted" }
+{ "Ok": { "Rejected": "No MCP server named \"nosuch\"" } }
+```
+
+`Add` sets a server up for every folder, reached over HTTP at an `https://`
+URL, or an `http://` one to the host itself; a name is 1 to 64 letters,
+digits, `-` and `_`. `client_id` and `client_secret` are the OAuth client to
+sign in with, for a server that registers none itself, as Google's and
+GitHub's need; the secret is written only. `Remove` takes a server away and
+`SignOut` forgets its sign-in. Each answers once done, and the next poll of
+`connections` that shows it may come seconds later, while the agent
+reaches the servers again.
+
+Signing in is OAuth in the person's browser, which comes back to the daemon
+the browser reached, wherever the agent's host is:
+
+```json
+{ "capability": "connections.v1", "provider": "connections", "request": { "SignIn": { "name": "stripe", "redirect_uri": "https://liton.example/liton/v1/connections/callback" } } }
+{ "Ok": { "SignInAt": { "url": "https://access.stripe.com/mcp/oauth2/authorize?…&state=…" } } }
+{ "capability": "connections.v1", "provider": "connections", "request": { "FinishSignIn": { "callback_url": "https://liton.example/liton/v1/connections/callback?code=…&state=…" } } }
+{ "Ok": "Accepted" }
+```
+
+`SignIn` starts a sign-in on the host and answers the server's page to sign
+in at, which sends the browser to `redirect_uri` when done; `FinishSignIn`
+hands the URL it came back to, with its code and state, to the sign-in
+waiting for it, whose agent keeps the sign-in. A sign-in waits 10 minutes.
+
+A browser needn't make these calls. `GET /liton/v1/connections/sign-in/<provider>/<name>`,
+opened by a device that may use `connections.v1`, starts a sign-in whose
+`redirect_uri` is the daemon's own `/liton/v1/connections/callback`, at the
+address the browser reached it, and redirects to the page to sign in at.
+That callback, `GET /liton/v1/connections/callback?code=…&state=…`, answers
+any browser, as the server's page sends it there without the daemon's
+cookie: it finishes the sign-in whose `state` it carries, wherever that
+sign-in started, and shows whether it worked. A state no sign-in is waiting
+for is refused.
 
 ### Audio
 

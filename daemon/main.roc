@@ -2144,7 +2144,7 @@ update! = |context, wanted, subject| {
 				Err(error) => Ok(Protocol.failed(wanted, error))
 			}
 		# A transformer offers attention.v1 and limits.v1 (see `topic_update!`), never a provider.
-		Items | LimitStatus => Ok(Protocol.failed(wanted, { code: Unsupported, message: "no provider offers ${wanted.capability}" }))
+		Items | LimitStatus | ConnectionList => Ok(Protocol.failed(wanted, { code: Unsupported, message: "no provider offers ${wanted.capability}" }))
 		WorkspaceList => Ok(Protocol.snapshot(wanted, Listed(workspaces!(context)?)))
 		Importable => Ok(Protocol.snapshot(wanted, Importable(importable!(context)?)))
 		Agents => Ok(Protocol.snapshot(wanted, Agents(agents!(context)?)))
