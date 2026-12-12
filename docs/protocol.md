@@ -1350,9 +1350,24 @@ opened by a device that may use `connections.v1`, starts a sign-in whose
 address the browser reached it, and redirects to the page to sign in at.
 That callback, `GET /liton/v1/connections/callback?code=…&state=…`, answers
 any browser, as the server's page sends it there without the daemon's
-cookie: it finishes the sign-in whose `state` it carries, wherever that
-sign-in started, and shows whether it worked. A state no sign-in is waiting
+cookie: it finishes the sign-in whose `state` it carries and shows whether
+it worked. A state no sign-in is waiting
 for is refused.
+
+The daemon offers `connections.v1` itself, as provider `connections`
+(Claude Code), for its own machine, where `LITON_CLAUDE` names Claude Code's
+command. It reads the servers from Claude Code's control requests
+(`claude -p --input-format stream-json`, `mcp_status`), in the background
+and in the daemon's home, at most once a minute while a poll follows
+`connections` and at once after a change, so the topic shows a change
+within seconds, and is refreshing until it first answered. `Add`,
+`Remove` and `SignOut` are `claude mcp add --scope user`, `remove` and
+`logout`, a client secret passed in Claude Code's environment alone. A
+sign-in is Claude Code's `mcp_authenticate`, kept running in the
+background until its callback comes, whose `mcp_oauth_callback_url` keeps
+the tokens in Claude Code's own store: the same sign-in `claude mcp login`
+makes, which every session on the machine uses. A session already running
+keeps the servers it found when it started until it is reconnected.
 
 ### Audio
 

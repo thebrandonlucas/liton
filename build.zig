@@ -552,6 +552,10 @@ pub fn build(b: *std.Build) void {
     run_federation.step.dependOn(&install_daemon.step);
     run_federation.step.dependOn(&install_example.step);
     e2e_step.dependOn(&run_federation.step);
+    const run_connections = b.addSystemCommand(&.{ "node", "e2e/connections.mjs" });
+    run_connections.has_side_effects = true;
+    run_connections.step.dependOn(&install_daemon.step);
+    e2e_step.dependOn(&run_connections.step);
     // A box shares one ticket project with another liton.
     const run_shared_tickets = b.addSystemCommand(&.{ "node", "e2e/shared-tickets.mjs" });
     run_shared_tickets.addFileArg(b.dependency("roc_signals_source", .{}).path("tests/browser/cdp.mjs"));
