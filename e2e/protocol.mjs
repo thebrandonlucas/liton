@@ -84,6 +84,7 @@ try {
     assert.ok((await call("attention.v1", "ListItems")).Ok.Items.length > 0);
     assert.ok((await call("workspaces.v1", "ListWorkspaces")).Ok.Listed.workspaces.length > 0);
     assert.deepEqual(await call("chat.v1", { SendMessage: { session_id: "notes", text: "hi" } }), { Ok: "Accepted" });
+    assert.deepEqual(await call("chat.v1", { Reconnect: { session_id: "fix-auth" } }), { Ok: "Accepted" });
   });
   await step("the mock's sessions carry a Goal / Done / Now summary once a turn ended", async () => {
     const sessions = async () => (await call("chat.v1", "ListSessions")).Ok.Sessions;

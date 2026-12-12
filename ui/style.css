@@ -539,6 +539,7 @@ kbd:empty { display: none; }
 .item-delete { --icon: var(--icon-archive); color: var(--fail); }
 .menu-group { display: contents; }
 .item-heartbeat { --icon: var(--icon-clock); }
+.item-reconnect { --icon: var(--icon-plug); }
 .item-link { --icon: var(--icon-link); }
 .item-leave { --icon: var(--icon-log-out); }
 .item-join { --icon: var(--icon-log-in); }

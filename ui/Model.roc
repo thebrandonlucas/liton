@@ -1212,9 +1212,9 @@ Model := [].{
 	## renaming it; on a workspace, a new agent there, and renaming, pinning
 	## or unpinning and archiving it with its agents; on a session, a new agent beside it,
 	## stopping it while it works, marking it read or unread unless it works,
-	## renaming it, pinning or unpinning its workspace, copying its id and
-	## archiving it. Each edit is offered where its capability is.
-	RowAction : [NewWorkspace, NewAgent, Stop, MarkRead, MarkUnread, Rename, Pin, CopyId, Heartbeat, Archive]
+	## renaming it, pinning or unpinning its workspace, copying its id,
+	## reconnecting its MCP servers and archiving it. Each edit is offered where its capability is.
+	RowAction : [NewWorkspace, NewAgent, Stop, MarkRead, MarkUnread, Rename, Pin, CopyId, Heartbeat, Reconnect, Archive]
 
 	## The ⋮ menu of the row `key` (see `RowAction`).
 	row_menu : State, Str -> List({ label : Str, action : RowAction })
@@ -1235,6 +1235,7 @@ Model := [].{
 					.concat(pin)
 					.append({ label: "Copy id", action: CopyId })
 					.concat(offered(Capability.schedules_v1, [{ label: "Heartbeat…", action: Heartbeat }]))
+					.concat(offered(Capability.chat_v1, [{ label: "Reconnect MCP servers", action: Reconnect }]))
 					.concat(offered(Capability.chat_v1, [{ label: "Archive", action: Archive }]))
 			}
 			_ => []
@@ -1258,6 +1259,7 @@ Model := [].{
 			MarkUnread => Model.mark_seen(state, [key], Bool.False)
 			CopyId => Model.copy(state, { key: "id:${key}", text: key })
 			Heartbeat => Model.new_schedule(state, Ok(key))
+			Reconnect => Model.reconnect(state, key)
 			Rename => { ..state, renaming: { pane: pane_id, key, text: Model.row_name(state, key) }, jump: { serial: state.jump.serial + 1, panel: "rename", replace: "", push: "" } }
 			Pin => Model.row_workspace(state, key).map_ok(|workspace| Model.edit(state, Workspaces(Pin({ workspace_id: workspace.id, pinned: !workspace.pinned })))) ?? state
 			Archive =>
@@ -2384,6 +2386,11 @@ Model := [].{
 			"" => ""
 			said => "${said} ago"
 		}
+
+	## Starts a session's agent again on its conversation, so it reads its
+	## MCP servers and their sign-ins anew, saying so at once.
+	reconnect : State, Str -> State
+	reconnect = |state, session_id| { ..Model.edit(state, Chat(Reconnect({ session_id: session_id }))), notice: "Reconnecting ${Model.session(state, session_id).title}: it reads its MCP servers and sign-ins anew, and keeps its conversation." }
 
 	## Lists an archived session again, shown unarchiving until the sessions
 	## list it.

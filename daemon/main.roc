@@ -2387,7 +2387,19 @@ chat_call! = |context, provider, asked| {
 				}
 				PaseoSession(daemon) => {
 					request_id = "liton-unarchive-${now_ms!().to_str()}"
-					outcome = written!(daemon, Paseo.unarchive_request(session_id, request_id), request_id, Paseo.refreshed)
+					outcome = written!(daemon, Paseo.refresh_request(session_id, request_id), request_id, Paseo.refreshed)
+					forget_check!(db, "cycle")?
+					Ok(paseo_answer(outcome))
+				}
+				NoSession => Ok(no_session(session_id))
+			}
+		Reconnect({ session_id }) =>
+			match routed_provider!(context, provider, session_id)? {
+				# The mock's agents have no MCP servers to read again.
+				MockSession => Ok(Ok(Accepted))
+				PaseoSession(daemon) => {
+					request_id = "liton-reconnect-${now_ms!().to_str()}"
+					outcome = written!(daemon, Paseo.refresh_request(session_id, request_id), request_id, Paseo.refreshed)
 					forget_check!(db, "cycle")?
 					Ok(paseo_answer(outcome))
 				}

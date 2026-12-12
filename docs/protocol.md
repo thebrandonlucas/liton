@@ -226,7 +226,7 @@ Error codes are a closed set shared by all capabilities:
 
 The calls: `chat.v1`'s `ListSessions`, `WatchSession`, `SendMessage`,
 `AnswerPermission`, `Cancel`, `Create`, `Rename`, `Archive`, `Configure`,
-`ListHistory` and `Unarchive`;
+`ListHistory`, `Unarchive` and `Reconnect`;
 `attention.v1`'s `ListItems`, `Settle`, `Snooze`, `Unsettle` and `Seen`;
 `workspaces.v1`'s `ListWorkspaces`, `Create`, `Rename`, `Pin`, `Archive`,
 `RenameProject` and `OpenProject`; `review.v1`'s `AddComment`, `EditComment`, `DeleteComment`,
@@ -279,6 +279,13 @@ rather than ending it.
 own stop button does, and is `Accepted` once the provider stopped it (from
 Paseo, its `cancel_agent_request`). A session that isn't running is left as
 it is, and accepted too.
+
+`{"Reconnect": {"session_id"}}` starts a session's agent again on the
+conversation it kept, so it reads its MCP servers and their sign-ins anew,
+such as one signed in to since it started (connections.v1), and is
+`Accepted` once its provider did. It stops a running turn. From Paseo, it is
+`refresh_agent_request`, which resumes the agent's own session in a new
+process; the mock's agents have no MCP servers, and it accepts it.
 
 `{"AnswerPermission": {"session_id", "request_id", "allowed"}}` answers a
 timeline's `PermissionRequested`. A request is `{"request_id", "tool",

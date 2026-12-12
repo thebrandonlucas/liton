@@ -30,6 +30,7 @@ Fixtures := [].{
 		ListHistory({ search: "", cursor: Err(Missing), limit: 50 }),
 		ListHistory({ search: "login", cursor: Ok("c2"), limit: 50 }),
 		Unarchive({ session_id: "s1" }),
+		Reconnect({ session_id: "s1" }),
 	]
 
 	responses : List(Chat.Response)

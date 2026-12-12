@@ -3826,6 +3826,7 @@ Liton := [].{
 			CopyId => "copy"
 			Archive => "archive"
 			Heartbeat => "heartbeat"
+			Reconnect => "reconnect"
 		}
 
 	## A Workspaces pane's form, while open in it: an agent to start in a

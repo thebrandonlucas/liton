@@ -105,6 +105,8 @@ Chat := [].{
 	## `ListHistory` lists sessions, archived ones too, the latest first: those
 	## whose title, agent or directory holds `search`, at most `limit` of them
 	## from `cursor` on (left out for the first); `Unarchive` lists one again.
+	## `Reconnect` starts a session's agent again on its conversation, so it
+	## reads its MCP servers and their sign-ins anew, stopping a running turn.
 	Request : [
 		ListSessions,
 		WatchSession({ session_id : Str, after : U64 }),
@@ -117,6 +119,7 @@ Chat := [].{
 		Configure({ session_id : Str, model : Try(Str, [Missing]), mode : Try(Str, [Missing]), thinking : Try(Str, [Missing]) }),
 		ListHistory({ search : Str, cursor : Try(Str, [Missing]), limit : U64 }),
 		Unarchive({ session_id : Str }),
+		Reconnect({ session_id : Str }),
 	]
 
 	## A file sent with a message: an image, its bytes in base64, a text
