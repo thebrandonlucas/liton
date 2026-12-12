@@ -3,6 +3,7 @@
 import cap.Attention
 import cap.Capability
 import cap.Chat
+import cap.Connections
 import cap.Context
 import cap.Files
 import cap.Hosts
@@ -21,6 +22,7 @@ import setup.Default
 import setup.Grid
 import setup.Setup
 import ChannelDesk
+import ConnectionDesk
 import Highlight
 import History
 import HostDesk
@@ -444,6 +446,10 @@ Model := [].{
 		## `call_outbox`).
 		limits : LimitDesk.State,
 
+		## What Settings' Connections shows (ui/ConnectionDesk.roc), and the
+		## connections.v1 requests on their way (sent as `call_outbox`).
+		connections : ConnectionDesk.State,
+
 		## What Settings' People shows (ui/PeopleDesk.roc), and the people.v1
 		## requests on their way (sent as `call_outbox`).
 		people : PeopleDesk.State,
@@ -703,6 +709,7 @@ Model := [].{
 				schedules: ScheduleDesk.initial,
 				hosts: HostDesk.initial,
 				limits: LimitDesk.initial,
+				connections: ConnectionDesk.initial,
 				people: PeopleDesk.initial,
 				report: ReportDesk.closed,
 				shown_notices: [],
@@ -2652,10 +2659,12 @@ Model := [].{
 		accounts_shown = (state.show_settings and state.settings_page.section == "usage") or state.menu == "connection"
 		usage = if (state.capabilities.contains(Capability.usage_v1) and accounts_shown) [UsageReports] else []
 		limits = if (state.capabilities.contains(Capability.limits_v1)) [LimitStatus] else []
+		# The MCP servers while Settings' Connections shows them.
+		connections = if (state.capabilities.contains(Capability.connections_v1) and state.show_settings and state.settings_page.section == "connections") [ConnectionList] else []
 		# The messages for you in the rooms, to notify you of, while rooms
 		# are on screen, followed last.
 		room_inbox = if (rooms.is_empty()) [] else [RoomInbox]
-		all = (if (offered(Capability.chat_v1)) [Sessions] else []).concat(hosts).concat(people).concat(usage).concat(limits).concat(schedules).concat(timelines).concat(items).concat(changes).concat(explored).concat(listing).concat(voice).concat(threads).concat(tickets).concat(rooms).concat(agent_choices).concat(room_inbox)
+		all = (if (offered(Capability.chat_v1)) [Sessions] else []).concat(hosts).concat(people).concat(usage).concat(limits).concat(connections).concat(schedules).concat(timelines).concat(items).concat(changes).concat(explored).concat(listing).concat(voice).concat(threads).concat(tickets).concat(rooms).concat(agent_choices).concat(room_inbox)
 		all.fold([], |found, subject| if (found.contains(subject)) found else found.append(subject))
 	}
 
@@ -2734,13 +2743,14 @@ Model := [].{
 			|so_far, (subject, update)|
 				match subject {
 					Ok(followed) if Protocol.named(followed).topic == update.topic and update.error.is_err() => Model.updated(so_far, sent.serial, followed, update)
+					Ok(ConnectionList) if update.topic == "connections" => { ..so_far, connections: { ..so_far.connections, problem: update.error.map_ok(|error| error.message) ?? "" } }
 					_ => so_far
 				},
 		)
 		edits_left = answered_topics.editing.drop_if(|asked| asked.accepted > 0 and asked.accepted <= sent.serial)
 		applied = if (edits_left.len() == answered_topics.editing.len()) answered_topics else Model.relisted({ ..answered_topics, editing: edits_left })
 		on_tab = Model.focus_latest(applied)
-		settled = { ..on_tab, polling: Bool.False, poll_again: Bool.False, tickets: TicketDesk.settled(applied.tickets, sent.serial), schedules: ScheduleDesk.settled(applied.schedules, sent.serial), hosts: HostDesk.settled(applied.hosts, sent.serial), people: PeopleDesk.settled(applied.people, sent.serial), limits: LimitDesk.settled(applied.limits, sent.serial) }
+		settled = { ..on_tab, polling: Bool.False, poll_again: Bool.False, tickets: TicketDesk.settled(applied.tickets, sent.serial), schedules: ScheduleDesk.settled(applied.schedules, sent.serial), hosts: HostDesk.settled(applied.hosts, sent.serial), people: PeopleDesk.settled(applied.people, sent.serial), limits: LimitDesk.settled(applied.limits, sent.serial), connections: ConnectionDesk.settled(applied.connections, sent.serial) }
 		answered0 = { ..settled, sent: settled.sent.drop_if(|sent_request| Model.confirmed(settled, sent_request)), creating: settled.creating.drop_if(|creating| Model.made_listed(settled, creating)), room_asks: Model.posted_sent(settled).room_asks.drop_if(|asked| asked.message_id.is_empty() and asked.accepted > 0 and asked.accepted <= sent.serial) }
 		# A timeline the daemon has yet to fetch is asked for at once.
 		answered = if (answered0.refresh.offered and !answered0.refresh.on_its_way and answered0.refreshing.any(|session_id| !state.refreshing.contains(session_id))) Model.refreshed_again(answered0) else answered0
@@ -2823,6 +2833,7 @@ Model := [].{
 			(_, Schedules(listed)) => { ..state, schedules: ScheduleDesk.received(state.schedules, Listed(listed)) }
 			(ScheduleRuns(schedule_id), Runs(runs)) => { ..state, schedules: ScheduleDesk.received(state.schedules, Ran(schedule_id, runs)) }
 			(_, Hosts(listed)) => { ..state, hosts: { ..state.hosts, listed } }
+			(_, Connections(listed)) => { ..state, connections: { ..state.connections, listed, problem: "" } }
 			(_, Reports(reports)) => { ..state, limits: { ..state.limits, reports } }
 			(_, Limits(status)) => { ..state, limits: { ..state.limits, status } }
 			(_, People(listed)) => { ..state, people: { ..state.people, listed } }
@@ -4621,6 +4632,77 @@ Model := [].{
 			_ => Clear
 		}
 	}
+
+	## Sends a connections.v1 request to `provider`, shown at once
+	## (`ConnectionDesk`) until the daemon answers.
+	ask_connections : State, Str, Connections.Request -> State
+	ask_connections = |state, provider, request| {
+		serial = state.call_outbox.serial + 1
+		{ ..state, call_outbox: { serial, key: "connections.v1", text: Json.to_str({ capability: "connections.v1", provider, request }) }, connections: ConnectionDesk.asking(state.connections, serial, provider, request), notice: "" }
+	}
+
+	## Takes the daemon's answer to a connections.v1 request: accepted, it
+	## holds until a poll shows it done; refused, it is undone, with why.
+	connections_answered : State, U64, Str -> State
+	connections_answered = |state, serial, text| {
+		answered : Try(Protocol.Answer(Connections.Response), _)
+		answered = Json.parse(text)
+		undone = |reason| { ..state, connections: ConnectionDesk.answered(state.connections, serial, Refused), notice: reason }
+		match answered {
+			Ok(Ok(Rejected(reason))) => undone(reason)
+			Ok(Ok(_)) => Model.poll({ ..state, connections: ConnectionDesk.answered(state.connections, serial, Accepted(state.poll.serial + 1)) })
+			Ok(Err({ message, .. })) => undone(message)
+			Err(_) => undone("The daemon did not answer.")
+		}
+	}
+
+	## Settings' Connections changed by `change`: the removal it asks to
+	## confirm, or its dialog.
+	with_connections : State, (ConnectionDesk.State -> ConnectionDesk.State) -> State
+	with_connections = |state, change| { ..state, connections: change(state.connections) }
+
+	## Opens the dialog adding a server to `provider`, from the known server
+	## `known` ("" for one typed).
+	add_connection : State, Str, Str -> State
+	add_connection = |state, provider, known| Model.with_connections(state, |desk| { ..desk, adder: ConnectionDesk.add(provider, known), removing: "" })
+
+	## Sends what the dialog holds, shown at once, and closes it; or says
+	## why it can't.
+	save_connection : State -> State
+	save_connection = |state| {
+		adder = state.connections.adder
+		match ConnectionDesk.request_of(adder, ConnectionDesk.shown(state.connections)) {
+			Err(reason) => Model.with_connections(state, |desk| { ..desk, adder: { ..desk.adder, failed: reason } })
+			Ok(request) => Model.ask_connections(Model.with_connections(state, |desk| { ..desk, adder: ConnectionDesk.closed }), adder.provider, request)
+		}
+	}
+
+	## Asks to confirm removing the server `key`, or, `sure`, removes it,
+	## gone at once.
+	remove_connection : State, Str, Bool -> State
+	remove_connection = |state, key, sure|
+		match ConnectionDesk.shown(state.connections).find_first(|kept| ConnectionDesk.key(kept) == key) {
+			Ok(kept) if sure => Model.ask_connections(state, kept.provider, Remove({ name: kept.name }))
+			Ok(_) => Model.with_connections(state, |desk| { ..desk, removing: key })
+			Err(_) => state
+		}
+
+	## Forgets the sign-in of the server `key`, shown at once.
+	sign_out_connection : State, Str -> State
+	sign_out_connection = |state, key|
+		match ConnectionDesk.shown(state.connections).find_first(|kept| ConnectionDesk.key(kept) == key) {
+			Ok(kept) => Model.ask_connections(state, kept.provider, SignOut({ name: kept.name }))
+			Err(_) => state
+		}
+
+	## Notes that the sign-in of the server `key` opened in another tab,
+	## shown as signing in until a poll shows it connected.
+	signing_in_connection : State, Str -> State
+	signing_in_connection = |state, key| Model.with_connections(state, |desk| { ..desk, signing_in: desk.signing_in.drop_if(|kept| kept == key).append(key) })
+
+	## Asks the states of the servers of `provider` again at once.
+	refresh_connections : State, Str -> State
+	refresh_connections = |state, provider| Model.ask_connections(state, provider, Refresh)
 
 	## Settings' Hosts changed by `change`: its menu, the removal it asks
 	## to confirm, or its dialog.

@@ -1636,6 +1636,11 @@ tbody tr:last-child > .md-cell { border-bottom: 0; }
 .host-badge.empty { display: none; }
 .tree-row .host-badge { flex: none; align-self: center; }
 .host-row .row-menu-toggle { --icon: var(--icon-ellipsis-vertical); --icon-size: 14px; padding: 2px 3px; border-color: transparent; background: none; color: var(--muted); }
+/* Settings' Connections: a row per MCP server, with Sign in or out and Remove beside it. */
+.settings-row.connection-row { grid-template-columns: auto 1fr auto auto; }
+.connection-row a.button { color: inherit; text-decoration: none; background: var(--field); border: 1px solid var(--edge); border-radius: var(--small-radius); padding: 3px 10px; }
+.connection-row a.button:hover { border-color: var(--edge-active); }
+.connection-known { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* Usage & limits: an account's windows, each a bar of how much is used. */
 .usage-window, .usage-summary { display: grid; grid-template-columns: minmax(5ch, auto) 1fr auto; align-items: center; gap: 10px; }
