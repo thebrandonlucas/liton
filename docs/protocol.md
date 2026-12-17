@@ -1224,7 +1224,13 @@ feature (0.11 and later), or else its `provider.usage.list.request`'s, from
 one that lists `providerUsageList`; one that lists neither tells none. An
 account whose report fails keeps the windows it last had, `Unavailable`
 with why. The daemon asks in its cycle at most once a minute while a poll
-follows `reports`, and at once after a `Refresh`.
+follows `reports`, which Paseo answers from the reports it keeps five
+minutes; after a `Refresh`, or a chat.v1 call refused as an account is over
+a limit, it asks at once with `forceRefresh`, for reports fresh from each
+provider, at most every 15 seconds, so an account's limit reset shows within
+a poll. A window whose `resets_at` has passed reads as reset, `used_pct` 0
+and its next reset untold, until a report tells it again, so no account
+stays over a limit past the time it said it would reset.
 
 The mock has an account for each kind of agent it starts, whose 5-hour and
 weekly windows fill with each message its sessions are sent. Its sessions'

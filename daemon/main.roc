@@ -1575,6 +1575,12 @@ called! = |context, body| {
 		}
 		Ok((capability, _)) =>
 			match guarded!(context, manifest, capability, body)? {
+				Err(why) if LimitsTransformer.account_refusal(why) => {
+					# The account's limit may have been reset since the report
+					# kept: ask again, fresh, so a send after it goes through.
+					fresh_usage_wanted!(context.db)?
+					return Ok(Json.to_str(call_failed({ code: Refused, message: "${why} (liton is asking for the account's usage again, so if it was reset, send again in a few seconds)" })))
+				}
 				Err(why) => return Ok(Json.to_str(call_failed({ code: Refused, message: why })))
 				Ok({}) => {}
 			}
@@ -1674,8 +1680,7 @@ called! = |context, body| {
 				answer : Protocol.Answer(Usage.Response)
 				answer = match decoded {
 					Ok({ request: Refresh, .. }) => {
-						forget_check!(context.db, "usage")?
-						forget_check!(context.db, "cycle")?
+						fresh_usage_wanted!(context.db)?
 						Ok(Accepted)
 					}
 					Err(_) => Err(unanswered("usage.v1"))
@@ -3651,7 +3656,8 @@ usage_reports! = |context| {
 	rows = Sqlite.query_many!({ db: context.db, query: "SELECT value FROM paseo_listings WHERE what = 'usage';", params: {}, limits: Sqlite.default_query_limits })?
 	paseo : Try(List(Usage.Report), _)
 	paseo = Json.parse(rows.first().map_ok(|row| row.value) ?? "")
-	Ok(mock.concat(if (context.paseo.is_ok()) paseo ?? [] else []))
+	# A window past the reset time its report told has reset since.
+	Ok(Usage.reset_by(mock.concat(if (context.paseo.is_ok()) paseo ?? [] else []), now_ms!()))
 }
 
 ## How often, at most, the daemon asks Paseo for its usage reports while a
@@ -3659,12 +3665,13 @@ usage_reports! = |context| {
 usage_interval_ms : I64
 usage_interval_ms = 60_000
 
-## Asks Paseo for its accounts' usage reports, if it tells them, and keeps
-## them; what it last told is kept when asking fails.
-usage_fetched! : Sqlite.Db, Tcp.Connection, Paseo.Features => Try({}, _)
-usage_fetched! = |db, connection, features| {
+## Asks Paseo for its accounts' usage reports, if it tells them, `fresh`
+## from each provider or as Paseo kept them, and keeps them; what it last
+## told is kept when asking fails.
+usage_fetched! : Sqlite.Db, Tcp.Connection, Paseo.Features, Bool => Try({}, _)
+usage_fetched! = |db, connection, features, fresh| {
 	request_id = "liton-usage-${now_ms!().to_str()}"
-	match PaseoUsage.request(features, request_id) {
+	match PaseoUsage.request(features, request_id, fresh) {
 		Err(NoUsage) => Ok({})
 		Ok(request) => {
 			connection.write!(WebSocket.text(request, websocket_mask)).map_err(|err| ConnectionLost(Str.inspect(err)))?
@@ -4240,6 +4247,22 @@ recently_checked! = |db, what, interval_ms| {
 forget_check! : Sqlite.Db, Str => Try({}, _)
 forget_check! = |db, what| Sqlite.execute!({ db, query: "DELETE FROM paseo_checks WHERE what = :what;", params: { what } })
 
+## Has the next cycle ask Paseo for its usage reports at once and fresh from
+## each provider, past the five minutes Paseo keeps one: after Refresh, or a
+## call refused as an account is over a limit, which may have been reset
+## since the report kept.
+fresh_usage_wanted! : Sqlite.Db => Try({}, _)
+fresh_usage_wanted! = |db| {
+	forget_check!(db, "usage")?
+	forget_check!(db, "cycle")?
+	Sqlite.execute!({ db, query: "INSERT INTO paseo_checks (what, checked_at) VALUES ('usage_fresh', 0) ON CONFLICT (what) DO NOTHING;", params: {} })
+}
+
+## How often, at most, the daemon asks Paseo for usage fresh from each
+## provider, so refused sends don't each ask the provider again.
+fresh_usage_interval_ms : I64
+fresh_usage_interval_ms = 15_000
+
 ## Writes `line` to stderr.
 logged! : Str => {}
 logged! = |line| {
@@ -4395,9 +4418,15 @@ paseo_cycle! = |{ db, paseo, summary_model, upstream, .. }|
 							pending = Sqlite.query_many!({ db, query: "SELECT kind, subject FROM paseo_pending;", params: {}, limits: Sqlite.default_query_limits })?
 							by_kind = ["agent_list", "workspace_list", "importable", "agent_kinds", "schedules", "schedule_runs", "timeline", "workspace", "uncommitted", "base", "commit_file", "tree", "file"].fold([], |so_far, kind| so_far.concat(wanted.keep_if(|item| item.kind == kind)))
 							asked_each!(db, connection, by_kind.keep_if(|item| pending.contains(item)).concat(by_kind.drop_if(|item| pending.contains(item))), 1, began)
-							if watched.any(|item| item.kind == "usage") and !recently_checked!(db, "usage", usage_interval_ms)? {
-								match usage_fetched!(db, connection, features) {
-									Ok({}) => {}
+							# Fresh from each provider when asked for (`fresh_usage_wanted!`),
+							# at most every fresh_usage_interval_ms; else Paseo's, kept five minutes.
+							marked : List({ what : Str })
+							marked = Sqlite.query_many!({ db, query: "SELECT what FROM paseo_checks WHERE what = 'usage_fresh';", params: {}, limits: Sqlite.default_query_limits })?
+							fresh = !marked.is_empty() and !recently_checked!(db, "usage_forced", fresh_usage_interval_ms)?
+							due = fresh or !recently_checked!(db, "usage", usage_interval_ms)?
+							if watched.any(|item| item.kind == "usage") and due {
+								match usage_fetched!(db, connection, features, fresh) {
+									Ok({}) => if (fresh) forget_check!(db, "usage_fresh")? else {}
 									Err(err) => logged!("Paseo: asking for its usage failed: ${Str.inspect(err)}")
 								}
 							}
