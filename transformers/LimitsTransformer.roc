@@ -64,6 +64,11 @@ LimitsTransformer := [].{
 		{ limits, sessions: session_rows, weeks: window_rows(Usage.weekly_id, Week), five_hours: window_rows(Usage.five_hour_id, FiveHour) }
 	}
 
+	## Whether `refusal` says an account is over its weekly or 5-hour limit,
+	## which a reset of the account's limit may have ended since its report.
+	account_refusal : Str -> Bool
+	account_refusal = |why| why.starts_with("the ") and why.contains(" account is over its ")
+
 	## Why a chat.v1 request is refused, if it is: a message to a session
 	## over its context limit, other than `/compact`, which makes room; a
 	## message to a session whose account is over its weekly or 5-hour
@@ -207,3 +212,6 @@ expect {
 }
 
 expect called("", "{\"SetLimit\":{\"scope\":\"Week\",\"percent\":0}}").answer.contains("Rejected") and called("", "\"Bogus\"").answer.contains("BadRequest")
+
+# An account's refusal is told apart from a session's, so a refused send asks for fresh usage.
+expect LimitsTransformer.account_refusal("the codex account is over its weekly limit (92% of 90%): raise the limit or wait until it resets") and LimitsTransformer.account_refusal("the claude account is over its 5-hour limit (100% of 100%): raise the limit or wait until it resets") and !LimitsTransformer.account_refusal("the session is over its context limit (85% of 80%): compact or start fresh")

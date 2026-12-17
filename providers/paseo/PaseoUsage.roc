@@ -31,11 +31,14 @@ PaseoUsage := [].{
 	Listed : { provider_id : Str, status : Str, plan_label : Try(Paseo.Loose, [Missing]), windows : List(Window), balances : Try(List(Balance), [Missing]), error : Try(Paseo.Loose, [Missing]) }
 
 	## The request of the reports, as `request_id`, of a Paseo with
-	## `features`, or `NoUsage` from one that tells none.
-	request : Paseo.Features, Str -> Try(Str, [NoUsage])
-	request = |features, request_id|
+	## `features`, or `NoUsage` from one that tells none. `fresh` asks
+	## Paseo to fetch them from each provider now, past the five minutes it
+	## otherwise keeps a report (`forceRefresh`), as after an account's limit
+	## was reset.
+	request : Paseo.Features, Str, Bool -> Try(Str, [NoUsage])
+	request = |features, request_id, fresh|
 		if features.usage_sources {
-			Ok(Json.to_str({ type: "session", message: { type: "usage.list_reports.request", requestId: request_id } }))
+			Ok(Json.to_str({ type: "session", message: { type: "usage.list_reports.request", requestId: request_id, forceRefresh: fresh } }))
 		} else if features.provider_usage_list {
 			Ok(Json.to_str({ type: "session", message: { type: "provider.usage.list.request", requestId: request_id } }))
 		} else {
@@ -149,9 +152,10 @@ session_message = |message| "{\"type\":\"session\",\"message\":${message}}"
 features : Paseo.Features
 features = { agent_config_apply: Bool.False, agent_history_search: Bool.False, background_agents: Bool.False, usage_sources: Bool.True, provider_usage_list: Bool.True, version: Err(Missing) }
 
-expect PaseoUsage.request(features, "u1") == Ok("{\"message\":{\"requestId\":\"u1\",\"type\":\"usage.list_reports.request\"},\"type\":\"session\"}")
-expect PaseoUsage.request({ ..features, usage_sources: Bool.False }, "u1") == Ok("{\"message\":{\"requestId\":\"u1\",\"type\":\"provider.usage.list.request\"},\"type\":\"session\"}")
-expect PaseoUsage.request({ ..features, usage_sources: Bool.False, provider_usage_list: Bool.False }, "u1") == Err(NoUsage)
+expect PaseoUsage.request(features, "u1", Bool.False) == Ok("{\"message\":{\"forceRefresh\":false,\"requestId\":\"u1\",\"type\":\"usage.list_reports.request\"},\"type\":\"session\"}")
+expect PaseoUsage.request(features, "u1", Bool.True) == Ok("{\"message\":{\"forceRefresh\":true,\"requestId\":\"u1\",\"type\":\"usage.list_reports.request\"},\"type\":\"session\"}")
+expect PaseoUsage.request({ ..features, usage_sources: Bool.False }, "u1", Bool.True) == Ok("{\"message\":{\"requestId\":\"u1\",\"type\":\"provider.usage.list.request\"},\"type\":\"session\"}")
+expect PaseoUsage.request({ ..features, usage_sources: Bool.False, provider_usage_list: Bool.False }, "u1", Bool.False) == Err(NoUsage)
 
 # An account's report, its weekly window's null reset left out.
 expect {
