@@ -246,12 +246,13 @@ sends `"Interrupt"` as `interrupt`, and the mock takes a steer as a word that
 it goes on.
 Its `attachments`, if any, go with it: `{"Image": {"name", "mime_type",
 "data"}}`, the bytes in base64, `{"Text": {"name", "text"}}`, a text
-file's text, or `{"File": {"name", "mime_type", "data"}}`, a PDF or a Word
-(.docx), Excel (.xlsx) or PowerPoint (.pptx) file, by its type or else its
-name, its bytes in base64, of up to 10 MB as a room's files are. The daemon
-sends a Word document, a spreadsheet or a presentation as its text, as a
-room agent's `read_file` reads it (Agents, below), a `Text` named for
-the file, and a PDF as itself. Paseo gets images as its `images`, text
+file's text, or `{"File": {"name", "mime_type", "data"}}`, a PDF, a Word
+(.docx), Excel (.xlsx) or PowerPoint (.pptx) file or a ZIP archive (.zip),
+by its type or else its name, its bytes in base64, of up to 10 MB as a
+room's files are. The daemon sends a Word document, a spreadsheet, a
+presentation or an archive as its text, as a room agent's `read_file`
+reads it (Agents, below), a `Text` named for the file, and a PDF as
+itself. Paseo gets images as its `images`, text
 files as `text` attachments titled by their names, and a PDF as Paseo's
 own app sends a file (Paseo 0.16): the daemon gives Paseo the file to keep
 (`file.upload.request` and its binary frames), and the message's
