@@ -3059,7 +3059,7 @@ Model := [].{
 				)
 				why = Str.join_with(
 					[
-						if (not_taken.is_empty()) "" else if (any_file) "Only files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}." else "Only images, text files, PDFs, and Word, Excel and PowerPoint files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}.",
+						if (not_taken.is_empty()) "" else if (any_file) "Only files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}." else "Only images, text files, PDFs, Word, Excel and PowerPoint files and ZIP archives of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}.",
 						if (added.left_out.is_empty()) "" else "A message's attachments hold 10 MB together: ${Str.join_with(added.left_out, ", ")} didn't fit.",
 					].drop_if(Str.is_empty),
 					" ",
@@ -6209,12 +6209,12 @@ Model := [].{
 	}
 
 	## Whether a file shows in place, by its name's extension: a PDF, a
-	## spreadsheet, a Word document, a presentation or text, as the daemon
-	## previews them.
+	## spreadsheet, a Word document, a presentation, a ZIP archive or text,
+	## as the daemon previews them.
 	previewed : Str -> Bool
 	previewed = |name| {
 		extension = name.split_last(".").map_ok(|parts| parts.after.with_ascii_lowercased()) ?? ""
-		["pdf", "xlsx", "xlsm", "docx", "pptx", "csv", "txt", "md", "json"].contains(extension)
+		["pdf", "xlsx", "xlsm", "docx", "pptx", "zip", "csv", "txt", "md", "json"].contains(extension)
 	}
 
 	## Shows a room's file in place under its message, or hides it if shown.
@@ -7069,5 +7069,5 @@ expect [0.42, 0.004, 0, 12.5].map(Model.dollars_text) == ["$0.42", "<$0.01", "$0
 expect {
 	file = |key, name| { key, name, href: "/liton/v1/room-files/${key}", image: Bool.False }
 	groups = Model.file_groups([file("f1", "leads.xlsx"), file("f2", "leads.pdf"), file("f3", "notes.txt"), file("f4", "leads.docx"), file("f5", "leads.pdf"), file("f6", "logo.zip")])
-	groups.map(|group| (group.name, group.formats.map(|format| (format.extension, format.preview)))) == [("leads", [("xlsx", "/liton/v1/room-files/f1/preview"), ("pdf", "/liton/v1/room-files/f2/preview"), ("docx", "/liton/v1/room-files/f4/preview")]), ("notes.txt", [("txt", "/liton/v1/room-files/f3/preview")]), ("leads.pdf", [("pdf", "/liton/v1/room-files/f5/preview")]), ("logo.zip", [("zip", "")])]
+	groups.map(|group| (group.name, group.formats.map(|format| (format.extension, format.preview)))) == [("leads", [("xlsx", "/liton/v1/room-files/f1/preview"), ("pdf", "/liton/v1/room-files/f2/preview"), ("docx", "/liton/v1/room-files/f4/preview")]), ("notes.txt", [("txt", "/liton/v1/room-files/f3/preview")]), ("leads.pdf", [("pdf", "/liton/v1/room-files/f5/preview")]), ("logo.zip", [("zip", "/liton/v1/room-files/f6/preview")])]
 }
