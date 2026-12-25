@@ -3059,7 +3059,7 @@ Model := [].{
 				)
 				why = Str.join_with(
 					[
-						if (not_taken.is_empty()) "" else if (any_file) "Only files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}." else "Only images, text files, PDFs, and Word, Excel and PowerPoint files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}.",
+						if (not_taken.is_empty()) "" else if (any_file) "Only files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}." else "Only images, text files, PDFs, Word, Excel and PowerPoint files and ZIP archives of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}.",
 						if (added.left_out.is_empty()) "" else "A message's attachments hold 10 MB together: ${Str.join_with(added.left_out, ", ")} didn't fit.",
 					].drop_if(Str.is_empty),
 					" ",
