@@ -25,24 +25,32 @@ Zip := [].{
 			Ok(entries) =>
 				match entries.find_first(|entry| entry.name == name) {
 					Err(_) => Err("the archive has no ${name}")
-					Ok(entry) => {
-						local = entry.offset
-						if (Zip.word(archive, local) != 0x04034b50) Err("${name}'s header is missing") else {
-							start = local + 30 + Zip.half(archive, local + 26) + Zip.half(archive, local + 28)
-							packed = archive.sublist({ start, len: entry.compressed })
-							match entry.method {
-								0 => Ok(packed)
-								8 => Zip.inflated(packed, Zip.limit_bytes)
-								method => Err("${name} is compressed in a way liton doesn't read (${method.to_str()})")
-							}
-						}
-					}
+					Ok(entry) => Zip.unpacked(archive, entry)
 				}
 		}
 
-	## The files an archive's central directory lists: each one's name, how
-	## it is compressed, its size compressed and where its header is.
-	listed : List(U8) -> Try(List({ name : Str, method : U64, compressed : U64, offset : U64 }), Str)
+	## A file an archive's central directory lists: its name, how it is
+	## compressed, its size compressed and where its header is.
+	Listed : { name : Str, method : U64, compressed : U64, offset : U64 }
+
+	## The file `entry` of an archive, unpacked, or why it can't be.
+	unpacked : List(U8), Listed -> Try(List(U8), Str)
+	unpacked = |archive, entry| {
+		local = entry.offset
+		if (Zip.word(archive, local) != 0x04034b50) Err("${entry.name}'s header is missing") else {
+			start = local + 30 + Zip.half(archive, local + 26) + Zip.half(archive, local + 28)
+			packed = archive.sublist({ start, len: entry.compressed })
+			match entry.method {
+				0 => Ok(packed)
+				8 => Zip.inflated(packed, Zip.limit_bytes)
+				method => Err("${entry.name} is compressed in a way liton doesn't read (${method.to_str()})")
+			}
+		}
+	}
+
+	## The files an archive's central directory lists, in its order, or why
+	## it isn't an archive.
+	listed : List(U8) -> Try(List(Listed), Str)
 	listed = |archive| {
 		length = archive.len()
 		var $end = if (length < 22) 0 else length - 22

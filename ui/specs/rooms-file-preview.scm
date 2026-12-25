@@ -17,7 +17,7 @@
     (expect-visible (role button :name "Show leads.pdf"))
     (expect-visible (role button :name "Show leads.docx"))
     (expect-attr (role link :name "Download leads.pdf") "href" "/liton/v1/room-files/f2")
-    (expect-attr (role link :name "Open logo.zip") "href" "/liton/v1/room-files/f4")
+    (expect-attr (role link :name "Download logo.zip") "href" "/liton/v1/room-files/f4")
     (expect-absent (test-id "file-preview"))
     ; A format shows in place, without a request of the UI's own.
     (click (role button :name "Show leads.xlsx"))

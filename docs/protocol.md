@@ -1539,10 +1539,13 @@ message's `files` gives it: a text file as its text; a Word document
 (.docx) or a presentation (.pptx) as its text, in Markdown, headings,
 list items and table rows marked, a presentation slide by slide; a
 spreadsheet (.xlsx) as each sheet's values as CSV, then the formulas its
-cells hold, as `B4: =SUM(B2:B3)`; an image as MCP `image` content and a
-PDF as a `resource` of its bytes, for the agent's model to read itself.
-Text is cut at 80,000 bytes, saying so, and any other file is an error
-saying what it reads. An agent's thread names each file its messages
+cells hold, as `B4: =SUM(B2:B3)`; a ZIP archive (.zip) as a list of its
+files, then the text of each of the files above it holds, under a line
+`==> <path> <==`, an image, a PDF or an archive in it listed alone, and
+no more unpacked once its text reaches 80,000 bytes; an image as MCP
+`image` content and a PDF as a `resource` of its bytes, for the agent's
+model to read itself. Text is cut at 80,000 bytes, saying so, and any
+other file is an error saying what it reads. An agent's thread names each file its messages
 carry, as `[Dana attached prices.xlsx, file_id 3fa…]` after the message.
 
 `attach_file` makes a file and keeps it for the agent's reply in the

@@ -31,12 +31,13 @@ Documents := [].{
 			Word => unpacked(Documents.word_text)
 			Excel => unpacked(Documents.sheets_text)
 			PowerPoint => unpacked(Documents.slides_text)
+			Zip => unpacked(Documents.archive_text)
 			Pdf => Pdf
 			Image => Image
 			Other =>
 				match Str.from_utf8(bytes) {
 					Ok(text) => Text(Documents.cut(text))
-					Err(_) => Unreadable("liton reads text, PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files and images, and ${name} is none of these")
+					Err(_) => Unreadable("liton reads text, PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files, ZIP archives and images, and ${name} is none of these")
 				}
 		}
 	}
@@ -60,7 +61,7 @@ Documents := [].{
 							Unreadable(why) => Err(why)
 							Image | Pdf => Err("${file.name} can't be read")
 						}
-					Image | Other => Err("a chat message takes images, text files, PDFs, and Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files, and ${file.name} is none of these")
+					Image | Zip | Other => Err("a chat message takes images, text files, PDFs, and Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files, and ${file.name} is none of these")
 				}
 			}
 		}
@@ -106,7 +107,7 @@ Documents := [].{
 	escaped = |text| text.replace_each("&", "&amp;").replace_each("<", "&lt;").replace_each(">", "&gt;").replace_each("\"", "&quot;")
 
 	## The kind of a file, by its type or else its name's extension.
-	kind_of : Str, Str -> [Word, Excel, PowerPoint, Pdf, Image, Other]
+	kind_of : Str, Str -> [Word, Excel, PowerPoint, Zip, Pdf, Image, Other]
 	kind_of = |name, mime_type| {
 		lowered = name.with_ascii_lowercased()
 		ends = |extensions| extensions.any(|extension| lowered.ends_with(extension))
@@ -116,6 +117,8 @@ Documents := [].{
 			Excel
 		} else if mime_type == "application/vnd.openxmlformats-officedocument.presentationml.presentation" or ends([".pptx"]) {
 			PowerPoint
+		} else if ["application/zip", "application/x-zip-compressed"].contains(mime_type) or ends([".zip"]) {
+			Zip
 		} else if mime_type == "application/pdf" or ends([".pdf"]) {
 			Pdf
 		} else if ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(mime_type) {
@@ -334,6 +337,38 @@ Documents := [].{
 			},
 		)
 
+	## A ZIP archive's files listed, folders and macOS's `__MACOSX/` and
+	## `.DS_Store` left out, then the text of each that liton reads as text
+	## (`read`) under a line naming it, until the text reaches `text_limit`.
+	## An image, a PDF, an archive within it, a file that can't be read or
+	## one past the limit is listed alone, saying so, and not unpacked.
+	archive_text : List(U8) -> Try(Str, Str)
+	archive_text = |archive|
+		Zip.listed(archive).map_ok(
+			|listed| {
+				files = listed.drop_if(|entry| entry.name.ends_with("/") or entry.name.starts_with("__MACOSX/") or entry.name == ".DS_Store" or entry.name.ends_with("/.DS_Store"))
+				folded = files.fold(
+					{ lines: [], texts: [], length: 0 },
+					|so_far, entry| {
+						not_unpacked = |why| { ..so_far, lines: so_far.lines.append("- ${entry.name} (${why}, not unpacked)") }
+						lowered = entry.name.with_ascii_lowercased()
+						if (so_far.length >= Documents.text_limit) not_unpacked("past the text limit") else
+							match Documents.kind_of(entry.name, "") {
+								Zip => not_unpacked("an archive")
+								Pdf => not_unpacked("a PDF")
+								_ if [".png", ".jpg", ".jpeg", ".gif", ".webp"].any(|extension| lowered.ends_with(extension)) => not_unpacked("an image")
+								_ =>
+									match Zip.unpacked(archive, entry).map_ok(|bytes| Documents.read({ name: entry.name, mime_type: "", bytes })) {
+										Ok(Text(text)) => { lines: so_far.lines.append("- ${entry.name}"), texts: so_far.texts.append("==> ${entry.name} <==\n${text}"), length: so_far.length + text.count_utf8_bytes() }
+										_ => not_unpacked("can't be read")
+									}
+							}
+					},
+				)
+				Str.join_with(["Files:\n${Str.join_with(folded.lines, "\n")}"].concat(folded.texts), "\n\n")
+			},
+		)
+
 	## A spreadsheet's sheets in its order, each by its name with its
 	## cells (`sheet_cells`), or why they can't be read.
 	sheets : List(U8) -> Try(List({ name : Str, cells : Try(Cells, Str) }), Str)
@@ -490,7 +525,7 @@ expect {
 			}
 		)
 		and page("a.xlsx", "x") == Unpreviewable("a.xlsx can't be read: it isn't a ZIP archive")
-		and Documents.preview({ name: "x.bin", mime_type: "", bytes: [0xff] }) == Unpreviewable("liton reads text, PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files and images, and x.bin is none of these")
+		and Documents.preview({ name: "x.bin", mime_type: "", bytes: [0xff] }) == Unpreviewable("liton reads text, PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files, ZIP archives and images, and x.bin is none of these")
 }
 
 # A Word document's heading, list item, paragraph and table.
@@ -506,8 +541,23 @@ expect {
 }
 
 expect Documents.read({ name: "a.pdf", mime_type: "application/pdf", bytes: [] }) == Pdf and Documents.read({ name: "notes.md", mime_type: "text/markdown", bytes: "# Hi".to_utf8() }) == Text("# Hi")
-expect Documents.read({ name: "x.bin", mime_type: "", bytes: [0xff, 0xfe] }) == Unreadable("liton reads text, PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files and images, and x.bin is none of these")
+expect Documents.read({ name: "x.bin", mime_type: "", bytes: [0xff, 0xfe] }) == Unreadable("liton reads text, PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files, ZIP archives and images, and x.bin is none of these")
 expect Documents.read({ name: "a.xlsx", mime_type: "", bytes: [1, 2] }) == Unreadable("a.xlsx can't be read: it isn't a ZIP archive")
+
+# An archive's files listed, those read as text unpacked under their names and the rest not, its folders and macOS's own files left out.
+expect {
+	deck = Zip.zipped([{ name: "ppt/slides/slide1.xml", bytes: "<p:sld><a:p><a:r><a:t>Hi</a:t></a:r></a:p></p:sld>".to_utf8() }])
+	archive = Zip.zipped([{ name: "notes/", bytes: [] }, { name: "notes/readme.md", bytes: "# Read me".to_utf8() }, { name: "__MACOSX/notes/._readme.md", bytes: [0] }, { name: "notes/.DS_Store", bytes: [0] }, { name: "deck.pptx", bytes: deck }, { name: "logo.png", bytes: [0x89, 0x50] }, { name: "brief.pdf", bytes: "%PDF".to_utf8() }, { name: "old.zip", bytes: [] }, { name: "x.bin", bytes: [0xff] }])
+	Documents.read({ name: "files", mime_type: "application/zip", bytes: archive }) == Text("Files:\n- notes/readme.md\n- deck.pptx\n- logo.png (an image, not unpacked)\n- brief.pdf (a PDF, not unpacked)\n- old.zip (an archive, not unpacked)\n- x.bin (can't be read, not unpacked)\n\n==> notes/readme.md <==\n# Read me\n\n==> deck.pptx <==\n## Slide 1\nHi")
+}
+
+# An archive's text stops unpacking at the text limit, and is cut there; a file that isn't an archive can't be read.
+expect {
+	long = Str.repeat("a", Documents.text_limit)
+	archive = Zip.zipped([{ name: "a.txt", bytes: long.to_utf8() }, { name: "b.txt", bytes: "b".to_utf8() }])
+	Documents.read({ name: "texts.zip", mime_type: "", bytes: archive }) == Text(Documents.cut("Files:\n- a.txt\n- b.txt (past the text limit, not unpacked)\n\n==> a.txt <==\n${long}"))
+		and Documents.read({ name: "a.zip", mime_type: "", bytes: [1, 2] }) == Unreadable("a.zip can't be read: it isn't a ZIP archive")
+}
 
 # A chat message's spreadsheet goes as its text, named for it, a PDF as itself; another file, or one unread, is refused.
 expect {
