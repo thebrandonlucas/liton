@@ -1434,8 +1434,7 @@ Liton := [].{
 					[
 						Html.p("Set up for every agent and workspace on this daemon's machine. One sign-in serves them all: new sessions have it, and a running one once reconnected from its chat.", "help settings-row"),
 						Engine.each(
-							desk.map(ConnectionDesk.shown),
-							ConnectionDesk.key,
+							desk.map(ConnectionDesk.shown).map(|drawn| Engine.Rows.distinct(drawn, ConnectionDesk.key)),
 							|row| {
 								key = row.key()
 								state = model.signal().lift_row()
@@ -6091,8 +6090,7 @@ Liton := [].{
 					"linked-files",
 					[
 						Engine.each(
-							files,
-							|file| file.path,
+							files.map(|drawn| Engine.Rows.distinct(drawn, |file| file.path)),
 							|row| {
 								name = row.field(|file| file.name)
 								Html.div_attrs(
