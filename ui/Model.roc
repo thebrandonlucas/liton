@@ -3114,7 +3114,7 @@ Model := [].{
 				)
 				why = Str.join_with(
 					[
-						if (not_taken.is_empty()) "" else if (any_file) "Only files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}." else "Only images, text files, PDFs, and Word, Excel and PowerPoint files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}.",
+						if (not_taken.is_empty()) "" else if (any_file) "Only files of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}." else "Only images, text files, PDFs, Word, Excel and PowerPoint files and ZIP archives of up to 10 MB attach: ${Str.join_with(not_taken, ", ")}.",
 						if (added.left_out.is_empty()) "" else "A message's attachments hold 10 MB together: ${Str.join_with(added.left_out, ", ")} didn't fit.",
 					].drop_if(Str.is_empty),
 					" ",
@@ -6141,14 +6141,14 @@ Model := [].{
 	room_member : State, Str, Str -> Rooms.Member
 	room_member = |state, room_id, member_id| Model.room_members_of(state, room_id).find_first(|known| known.id == member_id) ?? { id: member_id, provider: "", name: member_id, picture: Err(Missing), kind: Person, role: Member, presence: Unknown }
 
-	## The names of the other members of the room a draft is for (by its
-	## key, as `send_to_room` takes it) that start with the mention it ends
-	## with, such as Scout for "@sc"; none if it ends with none.
-	mention_choices : State, Str -> List(Str)
-	mention_choices = |state, key| {
+	## The names of the other members of the room the draft under `key` is
+	## for (as `send_to_room` takes it) that start with the mention `written`
+	## ends with, such as Scout for "@sc"; none if it ends with none.
+	mention_choices : State, Str, Str -> List(Str)
+	mention_choices = |state, key, written| {
 		room_id = Model.room_pane(state, key.drop_suffix("/thread")).room_id
 		me = Model.room_of(state, room_id).me ?? ""
-		match mention_typed(Model.draft(state, key)) {
+		match mention_typed(written) {
 			Ok({ typed, .. }) => Model.room_members_of(state, room_id).keep_if(|member| member.id != me and member.name.with_ascii_lowercased().starts_with(typed.with_ascii_lowercased())).map(|member| member.name)
 			Err(NoMention) => []
 		}
@@ -6335,12 +6335,12 @@ Model := [].{
 	}
 
 	## Whether a file shows in place, by its name's extension: a PDF, a
-	## spreadsheet, a Word document, a presentation or text, as the daemon
-	## previews them.
+	## spreadsheet, a Word document, a presentation, a ZIP archive or text,
+	## as the daemon previews them.
 	previewed : Str -> Bool
 	previewed = |name| {
 		extension = name.split_last(".").map_ok(|parts| parts.after.with_ascii_lowercased()) ?? ""
-		["pdf", "xlsx", "xlsm", "docx", "pptx", "csv", "txt", "md", "json"].contains(extension)
+		["pdf", "xlsx", "xlsm", "docx", "pptx", "zip", "csv", "txt", "md", "json"].contains(extension)
 	}
 
 	## Shows a room's file in place under its message, or hides it if shown.
@@ -6997,7 +6997,7 @@ expect {
 	scout = { id: "scout", provider: "mock", name: "Scout", picture: Err(Missing), kind: Agent({ owner: Err(Missing) }), role: Member, presence: Online }
 	state = { ..Model.initial(""), grid: Grid.single({ id: "c", left: 0, top: 0, right: 1, bottom: 1, active: "p", panes: [{ id: "p", widget: "room", pinned: "", options: [] }] }), focus: [Room("general")], room_members: [{ room_id: "general", members: [scout] }], drafts: [{ pane: "p", text: "thanks\n@sc" }] }
 	chosen = Model.mention(state, { key: "p", name: "Scout" })
-	Model.mention_choices(state, "p") == ["Scout"] and Model.draft(chosen, "p") == "thanks\n@Scout " and Model.send_to_room(chosen, "p").room_asks.map(|asked| asked.request) == [Send({ room_id: "general", text: "thanks\n@Scout", place: TopLevel, mentions: ["scout"], files: Err(Missing) })]
+	Model.mention_choices(state, "p", Model.draft(state, "p")) == ["Scout"] and Model.draft(chosen, "p") == "thanks\n@Scout " and Model.send_to_room(chosen, "p").room_asks.map(|asked| asked.request) == [Send({ room_id: "general", text: "thanks\n@Scout", place: TopLevel, mentions: ["scout"], files: Err(Missing) })]
 }
 
 ## Messages in the order of their times, those alike as posted.
@@ -7206,5 +7206,5 @@ expect [0.42, 0.004, 0, 12.5].map(Model.dollars_text) == ["$0.42", "<$0.01", "$0
 expect {
 	file = |key, name| { key, name, href: "/liton/v1/room-files/${key}", image: Bool.False }
 	groups = Model.file_groups([file("f1", "leads.xlsx"), file("f2", "leads.pdf"), file("f3", "notes.txt"), file("f4", "leads.docx"), file("f5", "leads.pdf"), file("f6", "logo.zip")])
-	groups.map(|group| (group.name, group.formats.map(|format| (format.extension, format.preview)))) == [("leads", [("xlsx", "/liton/v1/room-files/f1/preview"), ("pdf", "/liton/v1/room-files/f2/preview"), ("docx", "/liton/v1/room-files/f4/preview")]), ("notes.txt", [("txt", "/liton/v1/room-files/f3/preview")]), ("leads.pdf", [("pdf", "/liton/v1/room-files/f5/preview")]), ("logo.zip", [("zip", "")])]
+	groups.map(|group| (group.name, group.formats.map(|format| (format.extension, format.preview)))) == [("leads", [("xlsx", "/liton/v1/room-files/f1/preview"), ("pdf", "/liton/v1/room-files/f2/preview"), ("docx", "/liton/v1/room-files/f4/preview")]), ("notes.txt", [("txt", "/liton/v1/room-files/f3/preview")]), ("leads.pdf", [("pdf", "/liton/v1/room-files/f5/preview")]), ("logo.zip", [("zip", "/liton/v1/room-files/f6/preview")])]
 }

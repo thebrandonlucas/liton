@@ -251,7 +251,7 @@ Office := [].{
 			byte =
 				match mapped {
 					Ok((_, to)) => to
-					Err(_) => if (point < 0x80 or (point >= 0xA0 and point < 0x100)) point else '?'.to_u64()
+					Err(_) => if (point < 0x80 or (point >= 0xA0 and point < 0x100)) point else '?'
 				}
 			$out = $out.append(byte.to_u8_wrap())
 			$at = $at + length

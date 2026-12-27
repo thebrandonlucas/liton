@@ -246,12 +246,13 @@ sends `"Interrupt"` as `interrupt`, and the mock takes a steer as a word that
 it goes on.
 Its `attachments`, if any, go with it: `{"Image": {"name", "mime_type",
 "data"}}`, the bytes in base64, `{"Text": {"name", "text"}}`, a text
-file's text, or `{"File": {"name", "mime_type", "data"}}`, a PDF or a Word
-(.docx), Excel (.xlsx) or PowerPoint (.pptx) file, by its type or else its
-name, its bytes in base64, of up to 10 MB as a room's files are. The daemon
-sends a Word document, a spreadsheet or a presentation as its text, as a
-room agent's `read_file` reads it (Agents, below), a `Text` named for
-the file, and a PDF as itself. Paseo gets images as its `images`, text
+file's text, or `{"File": {"name", "mime_type", "data"}}`, a PDF, a Word
+(.docx), Excel (.xlsx) or PowerPoint (.pptx) file or a ZIP archive (.zip),
+by its type or else its name, its bytes in base64, of up to 10 MB as a
+room's files are. The daemon sends a Word document, a spreadsheet, a
+presentation or an archive as its text, as a room agent's `read_file`
+reads it (Agents, below), a `Text` named for the file, and a PDF as
+itself. Paseo gets images as its `images`, text
 files as `text` attachments titled by their names, and a PDF as Paseo's
 own app sends a file (Paseo 0.16): the daemon gives Paseo the file to keep
 (`file.upload.request` and its binary frames), and the message's
@@ -1659,10 +1660,13 @@ message's `files` gives it: a text file as its text; a Word document
 (.docx) or a presentation (.pptx) as its text, in Markdown, headings,
 list items and table rows marked, a presentation slide by slide; a
 spreadsheet (.xlsx) as each sheet's values as CSV, then the formulas its
-cells hold, as `B4: =SUM(B2:B3)`; an image as MCP `image` content and a
-PDF as a `resource` of its bytes, for the agent's model to read itself.
-Text is cut at 80,000 bytes, saying so, and any other file is an error
-saying what it reads. An agent's thread names each file its messages
+cells hold, as `B4: =SUM(B2:B3)`; a ZIP archive (.zip) as a list of its
+files, then the text of each of the files above it holds, under a line
+`==> <path> <==`, an image, a PDF or an archive in it listed alone, and
+no more unpacked once its text reaches 80,000 bytes; an image as MCP
+`image` content and a PDF as a `resource` of its bytes, for the agent's
+model to read itself. Text is cut at 80,000 bytes, saying so, and any
+other file is an error saying what it reads. An agent's thread names each file its messages
 carry, as `[Dana attached prices.xlsx, file_id 3fa…]` after the message.
 
 `attach_file` makes a file and keeps it for the agent's reply in the

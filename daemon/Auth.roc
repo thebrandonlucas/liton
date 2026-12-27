@@ -59,7 +59,7 @@ Auth := [].{
 	same : Str, Str -> Bool
 	same = |given, kept| {
 		(a, b) = (given.to_utf8(), kept.to_utf8())
-		a.len() == b.len() and a.map2(b, |x, y| x.bitwise_xor(y)).fold(0, |so_far, byte| so_far.bitwise_or(byte)) == 0
+		a.len() == b.len() and a.map2(b, |x, y| x.bitwise_xor(y)).fold(0.U8, |so_far, byte| so_far.bitwise_or(byte)) == 0
 	}
 
 	## The Set-Cookie value holding `token`, kept 400 days, sent to this

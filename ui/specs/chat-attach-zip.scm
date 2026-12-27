@@ -1,0 +1,27 @@
+(test "Liton — a chat's composer takes a ZIP archive as it takes a PDF, sends it with the message, and its timeline names it, opening the text the daemon sent"
+  (steps
+    (stub-http "manifest" :url "/liton/v1/manifest" :status 200 :body "{\"protocol\":1,\"daemon\":{\"id\":\"liton\",\"name\":\"liton\"},\"providers\":[{\"capabilities\":[{\"name\":\"chat\",\"version\":1}],\"id\":\"mock\",\"name\":\"Mock\"}],\"transformers\":[],\"topics\":[]}")
+    (run-effect 1)
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"chat.v1\",\"topic\":\"sessions\",\"cursor\":\"c1\",\"events\":[{\"Sessions\":[{\"agent\":\"claude\",\"id\":\"s1\",\"provider\":\"mock\",\"status\":\"Idle\",\"title\":\"Scratch\"}]}]}]}")
+    (run-effect 2)
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"chat.v1\",\"topic\":\"sessions\",\"cursor\":\"c1\",\"events\":[]},{\"capability\":\"chat.v1\",\"topic\":\"timeline/s1\",\"cursor\":\"1\",\"events\":[{\"Entry\":{\"event\":{\"StatusChanged\":\"Idle\"},\"sequence\":1}}]}]}")
+    (run-effect 3)
+    ; The page read a ZIP archive, a File, which a chat takes, and a program, which it doesn't.
+    (emit-port "liton/attach" "\"{\\\"pane\\\":\\\"pane-2\\\",\\\"attachments\\\":[{\\\"File\\\":{\\\"name\\\":\\\"files.zip\\\",\\\"mime_type\\\":\\\"application/zip\\\",\\\"data\\\":\\\"UEsFBg==\\\"}},{\\\"File\\\":{\\\"name\\\":\\\"setup.exe\\\",\\\"mime_type\\\":\\\"application/x-msdownload\\\",\\\"data\\\":\\\"TVo=\\\"}}],\\\"refused\\\":[]}\"")
+    (expect-visible (role button :name "Remove files.zip"))
+    (expect-visible (text "Only images, text files, PDFs, Word, Excel and PowerPoint files and ZIP archives of up to 10 MB attach: setup.exe."))
+    (fill (label "Message") "Look through these")
+    (press (label "Message") "Enter")
+    (expect-text (test-id "sent-status") "Sending…")
+    (expect-text (test-id "sent-attachments") "📎 files.zip")
+    (expect-absent (role button :name "Remove files.zip"))
+    (stub-http "send" :url "/liton/v1/call" :status 200 :body "{\"Ok\":\"Accepted\"}")
+    (run-effect 4)
+    ; The daemon sent the archive as its text, which the timeline names.
+    (stub-http "poll" :url "/liton/v1/poll" :status 200 :body "{\"topics\":[{\"capability\":\"chat.v1\",\"topic\":\"sessions\",\"cursor\":\"c1\",\"events\":[]},{\"capability\":\"chat.v1\",\"topic\":\"timeline/s1\",\"cursor\":\"2\",\"events\":[{\"Entry\":{\"event\":{\"UserMessage\":{\"attachments\":[{\"Text\":{\"id\":\"f1\",\"name\":\"files.zip\"}}],\"text\":\"Look through these\"}},\"sequence\":2}}]}]}")
+    (run-effect 5)
+    (expect-absent (test-id "sent-status"))
+    (expect-visible (text "Look through these"))
+    (expect-attr (role link :name "Open files.zip") href "/liton/v1/attachments/f1")
+  )
+)
