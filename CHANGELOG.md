@@ -51,6 +51,7 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Changed
 
+- Typing in a chat's or a room's composer keeps up with your keys: a key now redraws only the composer, not the whole page, however long the timelines open.
 - A room agent that couldn't answer says why in plain words, as "Scout's session stopped before it answered" or "Scout couldn't reach its agent service, so it couldn't answer", where it said "I couldn't answer: " and its agent service's error. When its agent service, such as Paseo while it restarts, couldn't be reached, it is asked again once by itself, a few seconds later.
 - In a thread with a room agent, it answers every reply, as if mentioned, unless the reply mentions someone else and not it: no more @agent on each message, and a reply without the mention is no longer ignored. "@Dana can you check?" leaves the agent out, and "@Dana @drg …" still asks it. With two agents in a thread, a reply mentioning neither goes to the one that answered last. A top-level message still asks only the agents it mentions.
 - A Markdown table in a message shows as a table, not as its source: a header row, each column aligned as its `:---:` row says, bold, code and links in its cells drawn, and a table wider than the message scrolling sideways within it.

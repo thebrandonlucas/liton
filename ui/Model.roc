@@ -6015,14 +6015,14 @@ Model := [].{
 	room_member : State, Str, Str -> Rooms.Member
 	room_member = |state, room_id, member_id| Model.room_members_of(state, room_id).find_first(|known| known.id == member_id) ?? { id: member_id, provider: "", name: member_id, picture: Err(Missing), kind: Person, role: Member, presence: Unknown }
 
-	## The names of the other members of the room a draft is for (by its
-	## key, as `send_to_room` takes it) that start with the mention it ends
-	## with, such as Scout for "@sc"; none if it ends with none.
-	mention_choices : State, Str -> List(Str)
-	mention_choices = |state, key| {
+	## The names of the other members of the room the draft under `key` is
+	## for (as `send_to_room` takes it) that start with the mention `written`
+	## ends with, such as Scout for "@sc"; none if it ends with none.
+	mention_choices : State, Str, Str -> List(Str)
+	mention_choices = |state, key, written| {
 		room_id = Model.room_pane(state, key.drop_suffix("/thread")).room_id
 		me = Model.room_of(state, room_id).me ?? ""
-		match mention_typed(Model.draft(state, key)) {
+		match mention_typed(written) {
 			Ok({ typed, .. }) => Model.room_members_of(state, room_id).keep_if(|member| member.id != me and member.name.with_ascii_lowercased().starts_with(typed.with_ascii_lowercased())).map(|member| member.name)
 			Err(NoMention) => []
 		}
@@ -6860,7 +6860,7 @@ expect {
 	scout = { id: "scout", provider: "mock", name: "Scout", picture: Err(Missing), kind: Agent({ owner: Err(Missing) }), role: Member, presence: Online }
 	state = { ..Model.initial(""), grid: Grid.single({ id: "c", left: 0, top: 0, right: 1, bottom: 1, active: "p", panes: [{ id: "p", widget: "room", pinned: "", options: [] }] }), focus: [Room("general")], room_members: [{ room_id: "general", members: [scout] }], drafts: [{ pane: "p", text: "thanks\n@sc" }] }
 	chosen = Model.mention(state, { key: "p", name: "Scout" })
-	Model.mention_choices(state, "p") == ["Scout"] and Model.draft(chosen, "p") == "thanks\n@Scout " and Model.send_to_room(chosen, "p").room_asks.map(|asked| asked.request) == [Send({ room_id: "general", text: "thanks\n@Scout", place: TopLevel, mentions: ["scout"], files: Err(Missing) })]
+	Model.mention_choices(state, "p", Model.draft(state, "p")) == ["Scout"] and Model.draft(chosen, "p") == "thanks\n@Scout " and Model.send_to_room(chosen, "p").room_asks.map(|asked| asked.request) == [Send({ room_id: "general", text: "thanks\n@Scout", place: TopLevel, mentions: ["scout"], files: Err(Missing) })]
 }
 
 ## Messages in the order of their times, those alike as posted.

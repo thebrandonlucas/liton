@@ -8,6 +8,7 @@ import pf.Engine exposing [Elem, Signal, State]
 import pf.Html
 import cap.Capability
 import Model
+import Conversation
 import Speech
 import Dropdown
 
@@ -231,9 +232,23 @@ Microphone := [].{
 	voice_choices : Model.State -> List({ value : Str, label : Str })
 	voice_choices = |state| state.voice.voices.map(|offered| { value: offered.name, label: if (offered.local) offered.name else "${offered.name} (online)" }).prepend({ value: "default", label: "Default on-device voice" })
 
+	## A transcript dictated into a composer goes into what is typed there
+	## and not yet in the model, if anything is, as `heard` puts it into
+	## the model's draft: the box shows what is typed.
+	dictated : Conversation.Typed, [Recording({ pane : Str, mode : Speech.Mode, serial : U64 }), NotRecording], Try(Speech.Heard, _) -> Conversation.Typed
+	dictated = |kept, asked, message|
+		match (asked, message) {
+			(Recording(recorded), Ok(Transcript({ text, from, to }))) if recorded.mode == Dictation and !text.trim().is_empty() =>
+				match Conversation.typed_under(kept, recorded.pane) {
+					Ok(typing) => Conversation.forget(kept, recorded.pane).append({ key: recorded.pane, text: Speech.insert(typing, from, to, text) })
+					Err(Missing) => kept
+				}
+			_ => kept
+		}
+
 	## The recording, what the page is to do, and the voices settings offer.
-	effects : State(ctx, Model.State) -> List(Elem(ctx))
-	effects = |model| [
+	effects : State(ctx, Model.State), State(ctx, Conversation.Typed) -> List(Elem(ctx))
+	effects = |model, typed| [
 		Engine.watch_latest(
 			model.signal().map(Microphone.recording),
 			|asked_for|
@@ -241,7 +256,7 @@ Microphone := [].{
 					Recording(asked) => [Speech.capture.ask(asked)]
 					NotRecording => []
 				},
-			model.on_result(|state, _, res| Microphone.heard(state, res)),
+			model.on_result(|state, _, res| Microphone.heard(state, res)).also(typed.on_result(Microphone.dictated)),
 		),
 		Engine.watch_changes(model.signal().map(Microphone.order), |asked| [Engine.command(Speech.order.send(asked))], Engine.ignore({})),
 		Engine.watch_changes(
@@ -261,8 +276,8 @@ Microphone := [].{
 	## the conversation toggle, with a word saying what they are doing. A
 	## press holds the button (`press`), and the click ending it is a tap
 	## (`tap`).
-	controls : State(ctx, Model.State), Signal(ctx, Str), Speech.Composer -> Elem(ctx)
-	controls = |model, id, composer| {
+	controls : State(ctx, Model.State), State(ctx, Conversation.Typed), Signal(ctx, Str), Speech.Composer -> Elem(ctx)
+	controls = |model, typed, id, composer| {
 		looks = id.map2(model.signal(), |pane_id, state| Microphone.look(state, pane_id))
 		Html.div_attrs(
 			[Engine.class("voice"), Engine.test_id("voice"), Html.boolean("hidden", looks.map(|shown| shown.hidden))],
@@ -278,8 +293,9 @@ Microphone := [].{
 						Html.flag_maybe("aria-disabled", looks.map(|shown| shown.disabled)),
 						Engine.attr_s("style", looks.map(|shown| "--level: ${shown.level.to_str()}")),
 						Engine.attr_s("data-voice-pane", id),
-						Engine.on_click(model.update_by(id, Microphone.tap)),
-						Engine.on("pointerdown", model.update_by(id, Microphone.press)),
+						# What is typed goes into the draft first, for the transcript.
+						Engine.on_click(Conversation.flush(model, typed, id).also(model.update_by(id, Microphone.tap))),
+						Engine.on("pointerdown", Conversation.flush(model, typed, id).also(model.update_by(id, Microphone.press))),
 						Engine.on("pointerup", model.update(Microphone.release)),
 						Engine.on("pointerout", model.update(Microphone.release)),
 						Engine.on("pointercancel", model.update(Microphone.cancel_press)),
