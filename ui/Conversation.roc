@@ -58,8 +58,7 @@ Conversation := [].{
 					"mention-choices",
 					[
 						Engine.each(
-							key.map2(model.signal(), |draft_key, state| completions(state, draft_key)),
-							|choice| choice,
+							key.map2(model.signal(), |draft_key, state| completions(state, draft_key)).map(|drawn| Engine.Rows.distinct(drawn, |choice| choice)),
 							|choice| Html.button_s(choice.key().map(|named| "@${named}"), [], model.lift_row().update_by(choice.key().map2(key.lift_row(), |named, draft_key| { key: draft_key, name: named }), Model.mention)),
 						),
 					],
@@ -85,7 +84,7 @@ Conversation := [].{
 			Runs(_) => [Engine.Chord.plain("Tab").with_shift()]
 			Ignored => []
 		}
-		heard = model.signal().map(|state| Engine.Keymap.prevent((if (state.coarse_pointer) [] else [enter].concat(enter.primary())).concat(shifted)))
+		heard = model.signal().map(|state| Engine.Keymap.prevent((if (state.coarse_pointer) [] else [enter, enter.with_ctrl(), enter.with_meta()]).concat(shifted)))
 		pressed = |state, draft_key, typed|
 			match shift_tab {
 				Runs(run) if typed.key == "Tab" => run(state, draft_key)

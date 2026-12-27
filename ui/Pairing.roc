@@ -170,6 +170,7 @@ Pairing := [].{
 				Err(Network(why)) => Err((Network(why), ""))
 				Err(Timeout) => Err((Timeout, ""))
 				Err(Refused) => Err((Refused, ""))
+				Err(TooLarge) => Err((TooLarge, ""))
 			}
 		match res {
 			_ if serial != ceremony.serial => state
@@ -376,8 +377,7 @@ Pairing := [].{
 			"sign-in-notices",
 			[
 				Engine.each(
-					model.signal().map(|state| state.sign_ins.drop_if(|sign_in| state.sign_ins_seen.contains(sign_in.id))),
-					|sign_in| sign_in.id,
+					model.signal().map(|state| state.sign_ins.drop_if(|sign_in| state.sign_ins_seen.contains(sign_in.id))).map(|drawn| Engine.Rows.distinct(drawn, |sign_in| sign_in.id)),
 					|row|
 						Html.div(
 							"sign-in-notice",
@@ -423,8 +423,7 @@ Pairing := [].{
 							"settings-card",
 							[
 								Engine.each(
-									model.signal().map(|state| state.pairing.passkeys),
-									|passkey| passkey.id,
+									model.signal().map(|state| state.pairing.passkeys).map(|drawn| Engine.Rows.distinct(drawn, |passkey| passkey.id)),
 									|row|
 										Html.div(
 											"settings-row device-row",
@@ -495,8 +494,7 @@ Pairing := [].{
 							"settings-card",
 							[
 								Engine.each(
-									model.signal().map(|state| state.pairing.devices),
-									|device| device.id,
+									model.signal().map(|state| state.pairing.devices).map(|drawn| Engine.Rows.distinct(drawn, |device| device.id)),
 									|row|
 										Html.div(
 											"settings-row device-row",

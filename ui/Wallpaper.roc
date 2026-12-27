@@ -75,8 +75,7 @@ Wallpaper := [].{
 				"choices",
 				[
 					Engine.each(
-						model.signal().map(Wallpaper.choices),
-						|choice| choice.url,
+						model.signal().map(Wallpaper.choices).map(|drawn| Engine.Rows.distinct(drawn, |choice| choice.url)),
 						|row|
 							Engine.element(
 								"button",
