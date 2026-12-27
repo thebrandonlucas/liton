@@ -478,7 +478,7 @@ Documents := [].{
 	cell_at = |reference| {
 		bytes = reference.to_utf8()
 		letters = bytes.take_first(bytes.find_first_index(|byte| byte >= '0' and byte <= '9') ?? bytes.len())
-		column = letters.fold(0, |so_far, letter| so_far * 26 + (letter.to_u64() - 'A'.to_u64() + 1))
+		column = letters.fold(0, |so_far, letter| so_far * 26 + (letter - 'A' + 1).to_u64())
 		{ row: Documents.number(Str.from_utf8_lossy(bytes.drop_first(letters.len())), 10), column }
 	}
 
