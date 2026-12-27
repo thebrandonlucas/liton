@@ -134,12 +134,13 @@ Chat := [].{
 
 	## Whether a chat message takes the file `name` of the type `mime_type`
 	## that is neither an image nor a text file: a PDF, or a Word document, a
-	## spreadsheet or a presentation, which its agent gets as its text.
+	## spreadsheet, a presentation or a ZIP archive, which its agent gets as
+	## its text.
 	takes_file : Str, Str -> Bool
 	takes_file = |name, mime_type| {
 		lowered = name.with_ascii_lowercased()
-		documents = ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.openxmlformats-officedocument.presentationml.presentation"]
-		documents.contains(mime_type) or [".pdf", ".docx", ".xlsx", ".xlsm", ".pptx"].any(|extension| lowered.ends_with(extension))
+		documents = ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/zip", "application/x-zip-compressed"]
+		documents.contains(mime_type) or [".pdf", ".docx", ".xlsx", ".xlsm", ".pptx", ".zip"].any(|extension| lowered.ends_with(extension))
 	}
 
 	## A user's message sent with no files.
@@ -250,5 +251,5 @@ expect {
 
 expect [0, 951_782_400_000, 1_767_258_000_123, 1_709_210_096_789].map(Chat.timestamp) == ["1970-01-01T00:00:00.000Z", "2000-02-29T00:00:00.000Z", "2026-01-01T09:00:00.123Z", "2024-02-29T12:34:56.789Z"]
 
-expect Chat.takes_file("Brief.PDF", "") and Chat.takes_file("prices", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") and Chat.takes_file("deck.pptx", "application/octet-stream")
+expect Chat.takes_file("Brief.PDF", "") and Chat.takes_file("prices", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") and Chat.takes_file("deck.pptx", "application/octet-stream") and Chat.takes_file("Photos.ZIP", "") and Chat.takes_file("files", "application/x-zip-compressed")
 expect !Chat.takes_file("setup.exe", "application/x-msdownload") and !Chat.takes_file("old.doc", "application/msword")

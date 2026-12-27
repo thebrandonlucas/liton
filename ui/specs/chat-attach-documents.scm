@@ -10,7 +10,7 @@
     (emit-port "liton/attach" "\"{\\\"pane\\\":\\\"pane-2\\\",\\\"attachments\\\":[{\\\"File\\\":{\\\"name\\\":\\\"brief.pdf\\\",\\\"mime_type\\\":\\\"application/pdf\\\",\\\"data\\\":\\\"JVBERg==\\\"}},{\\\"File\\\":{\\\"name\\\":\\\"prices.xlsx\\\",\\\"mime_type\\\":\\\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\\\",\\\"data\\\":\\\"UEsDBA==\\\"}},{\\\"File\\\":{\\\"name\\\":\\\"setup.exe\\\",\\\"mime_type\\\":\\\"application/x-msdownload\\\",\\\"data\\\":\\\"TVo=\\\"}}],\\\"refused\\\":[]}\"")
     (expect-visible (role button :name "Remove brief.pdf"))
     (expect-visible (role button :name "Remove prices.xlsx"))
-    (expect-visible (text "Only images, text files, PDFs, and Word, Excel and PowerPoint files of up to 10 MB attach: setup.exe."))
+    (expect-visible (text "Only images, text files, PDFs, Word, Excel and PowerPoint files and ZIP archives of up to 10 MB attach: setup.exe."))
     (fill (label "Message") "Check the prices")
     (press (label "Message") "Enter")
     (expect-text (test-id "sent-status") "Sending…")
