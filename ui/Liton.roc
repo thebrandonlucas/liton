@@ -44,9 +44,10 @@ import ReportDesk
 
 Liton := [].{
 
-	## The model, and the drag of a pane apart from it, so that a pointer's
-	## moves wake only what shows the drag.
-	Ctx : In(In(Root, Model.State), Drag.Gesture)
+	## The model, and apart from it the drag of a pane and what is typed in
+	## composers, so that a pointer's moves wake only what shows the drag and
+	## a key only the composer.
+	Ctx : In(In(In(Root, Model.State), Drag.Gesture), Conversation.Typed)
 
 	## What a tile's view reads: its row of the grid's tiles.
 	TileCtx : Row(Ctx, Model.Tile)
@@ -85,7 +86,7 @@ Liton := [].{
 	program : Engine.Program
 	program = Engine.program_boot(
 		{ storage_keys: [Liton.snapshot_key, Liton.views_key, Liton.glass_key, Liton.surface_key, Wallpaper.url_key, Wallpaper.dim_key, ReviewDesk.viewed_key], session_keys: [Liton.platform_key], media: [Liton.coarse_pointer_query], max_inflight: 32 },
-		|boot| Engine.state(Pairing.restored(Model.restore_views(Wallpaper.restored(Model.went({ ..Liton.restored_surface(Model.initial(Engine.boot_storage(boot, Liton.snapshot_key) ?? ""), Engine.boot_storage(boot, Liton.surface_key)), review_desk: { ..ReviewDesk.initial, viewed: ReviewDesk.restored(Engine.boot_storage(boot, ReviewDesk.viewed_key) ?? "") }, glass: Engine.boot_storage(boot, Liton.glass_key) != Ok("off"), coarse_pointer: Engine.boot_media(boot, Liton.coarse_pointer_query) ?? Bool.False, operating_system: if (Engine.boot_session(boot, Liton.platform_key) == Ok("mac")) Mac else Other, now: boot.now_ms }, boot.url), Engine.boot_storage(boot, Wallpaper.url_key) ?? "", Engine.boot_storage(boot, Wallpaper.dim_key) ?? ""), Engine.boot_storage(boot, Liton.views_key) ?? "[]"), boot.url), |model| Engine.state(Drag.idle, |drag| Liton.page(model.lift(), drag))),
+		|boot| Engine.state(Pairing.restored(Model.restore_views(Wallpaper.restored(Model.went({ ..Liton.restored_surface(Model.initial(Engine.boot_storage(boot, Liton.snapshot_key) ?? ""), Engine.boot_storage(boot, Liton.surface_key)), review_desk: { ..ReviewDesk.initial, viewed: ReviewDesk.restored(Engine.boot_storage(boot, ReviewDesk.viewed_key) ?? "") }, glass: Engine.boot_storage(boot, Liton.glass_key) != Ok("off"), coarse_pointer: Engine.boot_media(boot, Liton.coarse_pointer_query) ?? Bool.False, operating_system: if (Engine.boot_session(boot, Liton.platform_key) == Ok("mac")) Mac else Other, now: boot.now_ms }, boot.url), Engine.boot_storage(boot, Wallpaper.url_key) ?? "", Engine.boot_storage(boot, Wallpaper.dim_key) ?? ""), Engine.boot_storage(boot, Liton.views_key) ?? "[]"), boot.url), |model| Engine.state(Drag.idle, |drag| Engine.state([], |typed| Liton.page(model.lift().lift(), drag.lift(), typed)))),
 	).with_ports(Ports.registrations)
 
 	## The surface the browser kept, else the one the model starts with,
@@ -100,8 +101,8 @@ Liton := [].{
 	## The theme is custom properties on the root (`Themes.style`), which the
 	## stylesheet alone uses. Keys run commands as `Keymap.defaults` binds
 	## them, and a sequence begun ends after a pause.
-	page : State(Ctx, Model.State), State(Ctx, Drag.Gesture) -> Elem(Ctx)
-	page = |model, drag| {
+	page : State(Ctx, Model.State), State(Ctx, Drag.Gesture), State(Ctx, Conversation.Typed) -> Elem(Ctx)
+	page = |model, drag, typed| {
 		# The layout shown: while a pane is dragged, as if dropped where it is.
 		laid = model.signal().map2(drag.signal(), Drag.previewed)
 		Engine.element(
@@ -157,7 +158,7 @@ Liton := [].{
 								Engine.attr_s("data-frame", laid.map(|state| if (state.frame == Joined) "joined" else "tiles")),
 								Engine.test_id("grid"),
 							],
-							[Engine.each(laid.map(Model.tiles_in_order), |tile| tile.id, |row| Liton.tile_view(model, drag, laid, row))],
+							[Engine.each(laid.map(Model.tiles_in_order), |tile| tile.id, |row| Liton.tile_view(model, drag, typed, laid, row))],
 						),
 						Liton.deck_indicator(model),
 						Liton.ghost(model, drag),
@@ -177,7 +178,7 @@ Liton := [].{
 				Liton.shortcuts(model),
 				Pairing.screen(model),
 				Pairing.sign_ins(model),
-			].concat(Liton.effects(model)).concat(Pairing.effects(model)).concat(Liton.drag_effects(model, drag)).concat(Microphone.effects(model)).concat(Wallpaper.effects(model)),
+			].concat(Liton.effects(model)).concat(Pairing.effects(model)).concat(Liton.drag_effects(model, drag)).concat(Microphone.effects(model, typed)).concat(Wallpaper.effects(model)),
 		)
 	}
 
@@ -2007,10 +2008,11 @@ Liton := [].{
 	## a Workbench and closes it in Tiling, and in Tiling its controls, over
 	## its panes, the active one shown. A Workbench slot's first tile is its
 	## panel.
-	tile_view : State(Ctx, Model.State), State(Ctx, Drag.Gesture), Signal(Ctx, Model.State), RowRef(Ctx, Model.Tile) -> Elem(TileCtx)
-	tile_view = |model0, drag0, laid0, row| {
+	tile_view : State(Ctx, Model.State), State(Ctx, Drag.Gesture), State(Ctx, Conversation.Typed), Signal(Ctx, Model.State), RowRef(Ctx, Model.Tile) -> Elem(TileCtx)
+	tile_view = |model0, drag0, typed0, laid0, row| {
 		model = model0.lift_row()
 		drag = drag0.lift_row()
+		typed = typed0.lift_row()
 		laid = laid0.lift_row()
 		id = row.key()
 		tile = row.field(|shown| shown)
@@ -2041,7 +2043,7 @@ Liton := [].{
 					# A joined frame's tabs are in its shown pane's header.
 					|| Engine.when(laid.map(|state| state.frame == Joined), || Engine.text(""), || Liton.tile_tabs(model, drag, laid, id, tile, tiling)),
 				),
-				Engine.each(row.field(|shown| shown.panes), |pane| pane.id, |pane_row| Liton.pane_view(model, drag, laid, tile, pane_row)),
+				Engine.each(row.field(|shown| shown.panes), |pane| pane.id, |pane_row| Liton.pane_view(model, drag, typed, laid, tile, pane_row)),
 				# Handles on its right and bottom edges move the lines there.
 				Engine.each(
 					tile.map2(laid, |shown, state| Model.resize_lines(state, shown)),
@@ -2213,10 +2215,11 @@ Liton := [].{
 	}
 
 	## A pane of a tile: its header and its widget's view.
-	pane_view : State(TileCtx, Model.State), State(TileCtx, Drag.Gesture), Signal(TileCtx, Model.State), Signal(TileCtx, Model.Tile), RowRef(TileCtx, Model.Pane) -> Elem(PaneCtx)
-	pane_view = |model0, drag0, laid, tile, row| {
+	pane_view : State(TileCtx, Model.State), State(TileCtx, Drag.Gesture), State(TileCtx, Conversation.Typed), Signal(TileCtx, Model.State), Signal(TileCtx, Model.Tile), RowRef(TileCtx, Model.Pane) -> Elem(PaneCtx)
+	pane_view = |model0, drag0, typed0, laid, tile, row| {
 		model = model0.lift_row()
 		drag = drag0.lift_row()
+		typed = typed0.lift_row()
 		id = row.key()
 		title = row.field(|pane| Widgets.find(pane.widget).title)
 		shown = row.field(|pane| pane).map2(model.signal(), |pane, state| { pane: pane, state: state })
@@ -2311,7 +2314,7 @@ Liton := [].{
 							Workspaces => Html.div("workspaces-pane", [Liton.nav_rows(model, id, shown), Liton.create_form(model, id), Liton.tree(model, id, shown.map(|{ pane, state }| Model.workspace_rows(state, pane)), Menus)])
 							History => Liton.history(model)
 							Schedules => Liton.schedules(model)
-							Chat => Liton.chat(model, id, shown)
+							Chat => Liton.chat(model, typed, id, shown)
 							Inbox => Liton.inbox(model, row.field(|pane| pane))
 							Changes => Liton.changes(model, id, row.field(|pane| pane))
 							Files => Liton.files_pane(model, id, row.field(|pane| pane))
@@ -2324,8 +2327,8 @@ Liton := [].{
 							Board => Liton.board(model, id)
 							Properties => Liton.properties(model, id)
 							Rooms => Liton.rooms(model)
-							Room => Liton.room_view(model, id)
-							Thread => Liton.thread_view(model, id)
+							Room => Liton.room_view(model, typed, id)
+							Thread => Liton.thread_view(model, typed, id)
 							Members => Liton.members_view(model, id)
 							Capabilities => Liton.capabilities(model)
 							MainDiff => Liton.main_diff(model, id)
@@ -3754,8 +3757,8 @@ Liton := [].{
 
 	## A chat pane: its session's summary, its timeline, a permission it
 	## asks for, and the composer.
-	chat : State(PaneCtx, Model.State), Signal(PaneCtx, Str), Signal(PaneCtx, { pane : Model.Pane, state : Model.State }) -> Elem(PaneCtx)
-	chat = |model0, id, shown| {
+	chat : State(PaneCtx, Model.State), State(PaneCtx, Conversation.Typed), Signal(PaneCtx, Str), Signal(PaneCtx, { pane : Model.Pane, state : Model.State }) -> Elem(PaneCtx)
+	chat = |model0, typed, id, shown| {
 		pending = id.map2(model0.signal(), |pane_id, state| Model.pending(state, pane_id))
 		chip = shown.map(|{ pane, state }| Liton.model_chip(Model.session(state, Model.session_of(state, pane))))
 		Html.div(
@@ -3828,8 +3831,9 @@ Liton := [].{
 					||
 						Conversation.composer(
 							model0,
+							typed,
 							id,
-							{ form: "Send a message", name: "Message", placeholder: shown.map(|{ pane, state }| if (Model.busy(Model.session(state, Model.session_of(state, pane)).status)) "Steer: add to the turn it is working on" else "Message the agent"), send: Microphone.send(Chat), completions: |_, _| [], shift_tab: Runs(Model.cycle_mode) },
+							{ form: "Send a message", name: "Message", placeholder: shown.map(|{ pane, state }| if (Model.busy(Model.session(state, Model.session_of(state, pane)).status)) "Steer: add to the turn it is working on" else "Message the agent"), send: Microphone.send(Chat), completions: |_, _, _| [], shift_tab: Runs(Model.cycle_mode) },
 							[
 								Liton.attachments(model0, id),
 								Html.div(
@@ -3842,11 +3846,11 @@ Liton := [].{
 								),
 								Liton.attach_button(id),
 								Liton.context_meter(model0, id),
-								Microphone.controls(model0, id, Chat),
+								Microphone.controls(model0, typed, id, Chat),
 								# One round button: Send, or Stop while the agent works and
 								# nothing is typed, then a ring until it stops.
 								Engine.switch(
-									shown.map(|{ pane, state }| Liton.composer_action(state, pane)),
+									shown.map2(typed.signal(), |{ pane, state }, kept| Liton.composer_action(state, pane, Conversation.draft(state, kept, pane.id))),
 									[Send, Stop, Stopping],
 									|action|
 										match action {
@@ -4202,14 +4206,15 @@ Liton := [].{
 		}
 	}
 
-	## What a composer's round button does: send, or stop its session's agent
-	## while it works and nothing is typed, or nothing while it stops.
-	composer_action : Model.State, Model.Pane -> [Send, Stop, Stopping]
-	composer_action = |state, pane| {
+	## What a composer's round button does with `draft` in it: send, or stop
+	## its session's agent while it works and nothing is typed, or nothing
+	## while it stops.
+	composer_action : Model.State, Model.Pane, Str -> [Send, Stop, Stopping]
+	composer_action = |state, pane, draft| {
 		session = Model.session(state, Model.session_of(state, pane))
 		match Model.stopping(state, session.id) {
 			Stopping => Stopping
-			_ if Model.busy(session.status) and Model.draft(state, pane.id).is_empty() => Stop
+			_ if Model.busy(session.status) and draft.is_empty() => Stop
 			_ => Send
 		}
 	}
@@ -5134,8 +5139,8 @@ Liton := [].{
 		}
 
 	## A Room pane: the room it shows, or where to pick one.
-	room_view : State(PaneCtx, Model.State), Signal(PaneCtx, Str) -> Elem(PaneCtx)
-	room_view = |model, id| Engine.when(id.map2(model.signal(), |pane_id, state| Model.room_pane(state, pane_id).room_id.is_empty()), || Html.p("Pick a room in Rooms to show it here.", "missing"), || Liton.room_opened(model, id))
+	room_view : State(PaneCtx, Model.State), State(PaneCtx, Conversation.Typed), Signal(PaneCtx, Str) -> Elem(PaneCtx)
+	room_view = |model, typed, id| Engine.when(id.map2(model.signal(), |pane_id, state| Model.room_pane(state, pane_id).room_id.is_empty()), || Html.p("Pick a room in Rooms to show it here.", "missing"), || Liton.room_opened(model, typed, id))
 
 	## A Rooms pane: a search, which narrows the rooms at once, over the
 	## rooms the daemon lists under a heading of their kind
@@ -5260,24 +5265,24 @@ Liton := [].{
 	## the newest at the bottom, with who is typing. A forum's are its posts.
 	## A thread opened shows in the Thread pane, or without one, beside
 	## them, or in their place in a narrow pane.
-	room_opened : State(PaneCtx, Model.State), Signal(PaneCtx, Str) -> Elem(PaneCtx)
-	room_opened = |model, id| {
+	room_opened : State(PaneCtx, Model.State), State(PaneCtx, Conversation.Typed), Signal(PaneCtx, Str) -> Elem(PaneCtx)
+	room_opened = |model, typed, id| {
 		opened = id.map2(model.signal(), |pane_id, state| Model.room_pane(state, pane_id))
 		room_id = opened.map(|shown| shown.room_id)
 		shown = room_id.map2(model.signal(), |opened_id, state| Model.room_of(state, opened_id))
 		beside = opened.map2(model.signal(), |{ root, .. }, state| !root.is_empty() and !Model.threads_apart(state))
 		Html.div_s(
 			shown.map2(beside, |room, threaded| Str.join_with(["room", if (room.kind == Forum) "forum" else "", if (threaded) "threaded" else ""].drop_if(Str.is_empty), " ")),
-			[Html.div("room-main", Liton.room_main(model, id, room_id, shown)), Engine.when(beside, || Liton.room_thread(model, id, opened, "Thread"), || Engine.text(""))],
+			[Html.div("room-main", Liton.room_main(model, typed, id, room_id, shown)), Engine.when(beside, || Liton.room_thread(model, typed, id, opened, "Thread"), || Engine.text(""))],
 		)
 	}
 
 	## A Thread pane: the thread open in the room it follows, or where to
 	## open one.
-	thread_view : State(PaneCtx, Model.State), Signal(PaneCtx, Str) -> Elem(PaneCtx)
-	thread_view = |model, id| {
+	thread_view : State(PaneCtx, Model.State), State(PaneCtx, Conversation.Typed), Signal(PaneCtx, Str) -> Elem(PaneCtx)
+	thread_view = |model, typed, id| {
 		opened = id.map2(model.signal(), |pane_id, state| Model.room_pane(state, pane_id))
-		Engine.when(opened.map(|{ root, .. }| root.is_empty()), || Html.p("Open a message's thread to show it here.", "missing"), || Liton.room_thread(model, id, opened, ""))
+		Engine.when(opened.map(|{ root, .. }| root.is_empty()), || Html.p("Open a message's thread to show it here.", "missing"), || Liton.room_thread(model, typed, id, opened, ""))
 	}
 
 	## A room's controls, in its pane's header beside its name and topic:
@@ -5298,8 +5303,8 @@ Liton := [].{
 
 	## A room's messages, who is typing and the agents working; and Join,
 	## if you aren't in it, over its composer. Its pane's header names it.
-	room_main : State(PaneCtx, Model.State), Signal(PaneCtx, Str), Signal(PaneCtx, Str), Signal(PaneCtx, Rooms.Room) -> List(Elem(PaneCtx))
-	room_main = |model, id, room_id, shown| {
+	room_main : State(PaneCtx, Model.State), State(PaneCtx, Conversation.Typed), Signal(PaneCtx, Str), Signal(PaneCtx, Str), Signal(PaneCtx, Rooms.Room) -> List(Elem(PaneCtx))
+	room_main = |model, typed, id, room_id, shown| {
 		messages = Engine.each(id.map2(model.signal(), |pane_id, state| Model.room_lines(state, pane_id)), |line| line.id, |row| Liton.room_message(model, id, row))
 		Conversation.timeline(model, id, { class: "timeline room-timeline", part: "room", jump: "Jump to latest", earlier: Engine.const(Bool.False), loading: room_id.map2(model.signal(), |opened, state| !Model.room_loaded(state, opened, "")) }, [messages])
 			.concat([
@@ -5318,7 +5323,7 @@ Liton := [].{
 					|| Html.div("room-preview", [Html.span_s(shown.map(|room| "You haven't joined ${Liton.room_name(room)}."), []), Liton.join_controls(model, shown)]),
 					|| Engine.text(""),
 				),
-				Liton.room_composer(model, id, Room, shown.map(|room| if (room.kind == Forum) "New post in #${room.name}" else "Message #${room.name}")),
+				Liton.room_composer(model, typed, id, Room, shown.map(|room| if (room.kind == Forum) "New post in #${room.name}" else "Message #${room.name}")),
 			])
 	}
 
@@ -5400,8 +5405,8 @@ Liton := [].{
 	## The thread a Room or Thread pane opened: its top-level message, its
 	## replies and who is typing in it, and in a Room pane × to close it,
 	## under `title`.
-	room_thread : State(PaneCtx, Model.State), Signal(PaneCtx, Str), Signal(PaneCtx, Model.RoomPane), Str -> Elem(PaneCtx)
-	room_thread = |model, id, opened, title| {
+	room_thread : State(PaneCtx, Model.State), State(PaneCtx, Conversation.Typed), Signal(PaneCtx, Str), Signal(PaneCtx, Model.RoomPane), Str -> Elem(PaneCtx)
+	room_thread = |model, typed, id, opened, title| {
 		# A Thread pane's header has its title and × in its place.
 		header = if (title.is_empty()) [] else [Html.div("room-header", [Html.span_s(Engine.const(title), [Engine.class("room-title")]), Liton.icon_button(Engine.const("Close the thread"), "icon dismiss", model.update_by(id, |state, pane_id| Model.open_thread(state, { pane_id, root: "" })))])]
 		replies = Engine.each(id.map2(model.signal(), |pane_id, state| Model.thread_lines(state, pane_id)), |line| line.id, |row| Liton.room_message(model, id, row))
@@ -5413,7 +5418,7 @@ Liton := [].{
 				.concat([
 					Html.p_s(opened.map2(model.signal(), |{ room_id, root, .. }, state| Model.typing(state, room_id, root)), [Engine.class("room-typing"), Engine.attr("role", "status"), Engine.test_id("thread-typing")]),
 					Html.div("thread-progress", [Engine.each(id.map2(model.signal(), |pane_id, state| Model.thread_progress(state, pane_id)), |shown| shown.member, |row| Liton.agent_progress(model, id, row))]),
-					Liton.room_composer(model, id, Thread, Engine.const("Reply in the thread")),
+					Liton.room_composer(model, typed, id, Thread, Engine.const("Reply in the thread")),
 				]),
 		)
 	}
@@ -5447,15 +5452,16 @@ Liton := [].{
 	## typed offers the room's members it may name. Files of any kind attach
 	## to it as to the chat's, as `room:<draft key>`, and its mic dictates
 	## as the chat's does.
-	room_composer : State(PaneCtx, Model.State), Signal(PaneCtx, Str), [Room, Thread], Signal(PaneCtx, Str) -> Elem(PaneCtx)
-	room_composer = |model, id, place, placeholder| {
+	room_composer : State(PaneCtx, Model.State), State(PaneCtx, Conversation.Typed), Signal(PaneCtx, Str), [Room, Thread], Signal(PaneCtx, Str) -> Elem(PaneCtx)
+	room_composer = |model, typed, id, place, placeholder| {
 		key = id.map(|pane_id| if (place == Thread) "${pane_id}/thread" else pane_id)
 		attaching = key.map(|draft_key| "room:${draft_key}")
 		Conversation.composer(
 			model,
+			typed,
 			key,
 			{ form: if (place == Thread) "Reply in the thread" else "Send to the room", name: if (place == Thread) "Your reply" else "Your message", placeholder, send: Microphone.send(Room), completions: Model.mention_choices, shift_tab: Ignored },
-			[Liton.attachments(model, attaching), Liton.attach_button_titled(attaching, "Attach files"), Microphone.controls(model, key, Room), Conversation.send_button(if (place == Thread) "Send the reply" else "Send to the room")],
+			[Liton.attachments(model, attaching), Liton.attach_button_titled(attaching, "Attach files"), Microphone.controls(model, typed, key, Room), Conversation.send_button(if (place == Thread) "Send the reply" else "Send to the room")],
 		)
 	}
 

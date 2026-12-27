@@ -30,9 +30,10 @@ minute of each client idle, 3 interaction runs) takes about 25 minutes.
 | `--idle-seconds` | 60 | how long each client sits idle for the daemon load |
 | `--liton-www` | `zig-out/www` | the UI liton's daemon serves, to compare builds |
 | `--precompressed` | off | serve the UI's files from their `.br` siblings (see below) |
-| `--sections` | `load,interaction` | the loading, input and daemon load runs, and the interaction latency runs (below) |
+| `--sections` | `load,interaction` | the loading, input and daemon load runs, and the interaction latency runs (below), and `typing`, liton's composers (below) |
 | `--long-agents` | 3 | long agents seeded for the interaction runs |
 | `--interaction-runs` | 3 | interaction runs per client and profile |
+| `--typed-chars`, `--room-messages` | 50, 300 | keys typed per composer, and #general's messages, in the typing section (below) |
 | `--label`, `--out` | `baseline`, `bench/results` | where the results go |
 
 ## What it sets up
@@ -161,6 +162,18 @@ The budget, which the report checks liton's median and p95 against, is:
 "tap session to its long timeline shown" has no budget: its first visit waits
 on the daemon. Its input to next paint, the frame that shows the session
 picked and loading, is budgeted.
+
+## Typing in liton's composers
+
+The `typing` section, liton alone on a desktop, gives its daemon the mock's
+rooms beside Paseo's agents and #general `--room-messages` messages. Each
+run types `--typed-chars` keys into the chat's composer under long agent 0's
+timeline, then into #general's, each from its `keydown` to the frame after
+the box holds it, with the browser's script, style and layout time per key.
+The first run types them again under the CPU profiler: the report lists the
+self time per key by kind (wasm, the runtime's JavaScript, garbage
+collection, the browser's own work) and by function, and writes the profiles
+(`<stem>-typing-chat.cpuprofile`, `-room`) for DevTools' Performance panel.
 
 ## Caveats
 

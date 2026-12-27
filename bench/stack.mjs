@@ -93,7 +93,7 @@ export async function start_paseo({ repo, scratch, log }) {
   return { child, home, cli };
 }
 
-export async function start_liton({ repo, scratch, log, www }) {
+export async function start_liton({ repo, scratch, log, www, mock = "off" }) {
   const child = start(path.join(repo, "zig-out/bin/liton-daemon"), [], {
     cwd: repo,
     env: {
@@ -102,7 +102,7 @@ export async function start_liton({ repo, scratch, log, www }) {
       LITON_PORT: String(ports.liton),
       LITON_DB: path.join(scratch, "liton.db"),
       LITON_UI: www,
-      LITON_MOCK: "off",
+      LITON_MOCK: mock,
       PASEO_HOST: "127.0.0.1",
       PASEO_PORT: String(ports.paseo_for_liton),
       PASEO_PASSWORD: password,

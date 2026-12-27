@@ -34,6 +34,8 @@ const { values: options, positionals } = parseArgs({
     "idle-seconds": { type: "string", default: "60" },
     "long-agents": { type: "string", default: "3" },
     "interaction-runs": { type: "string", default: "3" },
+    "typed-chars": { type: "string", default: "50" },
+    "room-messages": { type: "string", default: "300" },
     sections: { type: "string", default: "load,interaction" },
     clients: { type: "string", default: "liton,paseo" },
     profiles: { type: "string", default: "desktop,phone" },
@@ -72,7 +74,7 @@ const interaction_profiles = {
   phone: { cpu: 4, network: null, timeout: 120000, viewport: { width: 390, height: 844, deviceScaleFactor: 3, mobile: true }, touch: true, budget: 100 },
 };
 const sections = options.sections.split(",");
-const long_count = sections.includes("interaction") ? number("long-agents") : 0;
+const long_count = sections.includes("interaction") || sections.includes("typing") ? number("long-agents") : 0;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const scratch = S.make_scratch();
@@ -130,7 +132,17 @@ const agents = { ids: [] };
 for (const a of await list_agents()) agents.ids[Number(a.name.replace("Bench agent ", ""))] = a.id;
 
 say("starting liton's daemon");
-await S.start_liton({ repo, scratch, log, www: options["liton-www"] });
+// The typing section types into a room's composer too: the mock's rooms
+// beside Paseo's agents, #general given a long history.
+await S.start_liton({ repo, scratch, log, www: options["liton-www"], mock: sections.includes("typing") ? "rooms" : "off" });
+if (sections.includes("typing")) {
+  say(`seeding #general with ${number("room-messages")} messages`);
+  const send = (text) => fetch(`http://127.0.0.1:${S.ports.liton}/liton/v1/call`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ capability: "rooms.v1", request: { Send: { room_id: "general", text, place: "TopLevel", mentions: [] } } }) }).then((r) => r.json());
+  for (let m = 1; m <= number("room-messages"); m++) {
+    const text = m % 3 ? `Room message ${m}: a **note** on \`Module${m}.roc\`, with a [link](https://example.com/${m}) and words enough to wrap the line.` : `Room message ${m}:\n\n- one\n- two\n\n\`\`\`roc\nmain = |x| x + ${m}\n\`\`\``;
+    if (!(await send(text)).Ok?.Sent) throw new Error(`could not seed room message ${m}`);
+  }
+}
 if (options.precompressed) {
   await precompressed_server(S.ports.liton_static, options["liton-www"], S.ports.liton);
   proxies.liton_for_browser = await S.counting_proxy(S.ports.liton_for_browser, S.ports.liton_static);
@@ -475,6 +487,131 @@ async function interaction(name, profile) {
   }
 }
 
+// --- Typing in composers ----------------------------------------------------
+
+// A CPU profile's self time by function, the most first, and by kind: wasm
+// (the engine and the app), js (the runtime applying the engine's commands
+// to the DOM), "(garbage collector)" and "(program)", the browser's own work
+// such as style, layout and paint.
+function profile_costs(profile) {
+  const self = new Map(profile.nodes.map((n) => [n.id, 0]));
+  profile.samples.forEach((id, i) => self.set(id, self.get(id) + (profile.timeDeltas[i] ?? 0) / 1000));
+  const kinds = {};
+  const by_function = new Map();
+  for (const n of profile.nodes) {
+    const ms = self.get(n.id);
+    if (!ms) continue;
+    const f = n.callFrame;
+    const kind = f.url.startsWith("wasm://") || f.url.endsWith(".wasm") ? "wasm" : f.functionName.startsWith("(") ? f.functionName : "js";
+    kinds[kind] = (kinds[kind] ?? 0) + ms;
+    const name = `${f.functionName || "(anonymous)"} ${kind === "js" ? `${f.url.split("/").pop()}:${f.lineNumber + 1}` : ""}`.trim();
+    by_function.set(name, (by_function.get(name) ?? 0) + ms);
+  }
+  return { kinds, top: [...by_function].sort((a, b) => b[1] - a[1]).slice(0, 15) };
+}
+
+// Types `text` into the visible `composer` key by key, each from its keydown
+// to the frame after the box holds it, with the browser's own durations of
+// script, style and layout over the keys.
+async function type_into(page, profile, composer, text, timing) {
+  // The box found once: a query of a long room's DOM at every check would
+  // cost more than the key.
+  const shows = (typed) => `() => __bench.box.value === ${JSON.stringify(typed)}`;
+  await press_at(page, profile, await center_of(page, composer));
+  await sleep(300);
+  // Nor do the load's waits check on: a room's page never shows a timeline.
+  await page.evaluate((composer) => {
+    window.__bench.box = [...document.querySelectorAll(composer)].find((e) => e.checkVisibility());
+    window.__bench.waits = [];
+  }, composer);
+  const metrics = async () => Object.fromEntries((await page.send("Performance.getMetrics")).metrics.map((m) => [m.name, m.value]));
+  const before = await metrics();
+  const keys = [];
+  const paints = [];
+  for (let i = 1; i <= text.length; i++) {
+    const condition = shows(text.slice(0, i));
+    const act = () => page.keyboard.press(text[i - 1]);
+    if (timing) {
+      const { shown, paint } = await timed_paint(page, "key", condition, act, profile.timeout);
+      keys.push(shown);
+      paints.push(paint);
+    } else keys.push(await timed(page, "key", condition, act, profile.timeout));
+  }
+  const after = await metrics();
+  const per_key = (name) => ((after[name] - before[name]) * 1000) / text.length;
+  return { keys, paints, script: per_key("ScriptDuration"), style: per_key("RecalcStyleDuration"), layout: per_key("LayoutDuration"), task: per_key("TaskDuration") };
+}
+
+// Empties the focused composer.
+async function clear_composer(page) {
+  await page.keyboard.down("Control");
+  await page.keyboard.press("a");
+  await page.keyboard.up("Control");
+  await page.keyboard.press("Backspace");
+  await sleep(300);
+}
+
+// The same keys again under the CPU profiler, its costs per key.
+async function profile_typing(page, profile, composer, text) {
+  await clear_composer(page);
+  await page.send("Profiler.enable");
+  await page.send("Profiler.setSamplingInterval", { interval: 100 });
+  await page.send("Profiler.start");
+  await type_into(page, profile, composer, text, false);
+  const { profile: cpu } = await page.send("Profiler.stop");
+  const costs = profile_costs(cpu);
+  const per_key = (ms) => ms / text.length;
+  return { kinds: Object.fromEntries(Object.entries(costs.kinds).map(([k, ms]) => [k, per_key(ms)])), top: costs.top.map(([name, ms]) => [name, per_key(ms)]), cpu };
+}
+
+// Typing into liton's chat composer under long agent 0's timeline, and into
+// #general's, a room of `--room-messages` messages; the first run profiles
+// each too.
+async function typing(profile, run) {
+  const client = clients.liton;
+  const text = "Typing a long draft key by key, to time each frame, then more of it".slice(0, number("typed-chars"));
+  const out = {};
+  const chat = await open_page("liton", profile);
+  try {
+    await chat.page.goto(chat.url);
+    await wait_done(chat.page, "timeline", profile.timeout);
+    let at = null;
+    await S.until("the row of long agent 0", async () => (at = await center_of(chat.page, client.session_rows, client.long_row_text(0))), profile.timeout);
+    await timed(chat.page, "tap", long_timeline_of(0), () => press_at(chat.page, profile, at), profile.timeout);
+    await sleep(1500);
+    out.chat = await type_into(chat.page, profile, client.composer, text, true);
+    if (run === 1) out.chat_profile = await profile_typing(chat.page, profile, client.composer, text);
+  } catch (error) {
+    failures++;
+    say(`  chat typing failed: ${error.message}`);
+    out.error = error.message;
+  } finally {
+    await chat.context.close();
+  }
+  // A rooms pane alone, #general opened in it.
+  const room = await open_page("liton", profile);
+  const composer = 'textarea[aria-label="Your message"]';
+  try {
+    await room.page.evaluateOnNewDocument(`localStorage.getItem("liton.snapshot") || localStorage.setItem("liton.snapshot", ${JSON.stringify(JSON.stringify({ version: 6, shell: "Tiling", columns: [{ id: "column-1", size: 1, tabbed: false, active: "pane-1", panes: [{ id: "pane-1", widget: "rooms", pinned: "", options: [] }] }], collapsed: [], hidden: [], theme: "" }))})`);
+    await room.page.goto(client.origin() + "/");
+    let at = null;
+    await S.until("#general listed", async () => (at = await center_of(room.page, ".room-name", "general")), profile.timeout);
+    await press_at(room.page, profile, at);
+    const last = `Room message ${number("room-messages")}:`;
+    await S.until("#general's latest message", () => room.page.evaluate((last) => [...document.querySelectorAll(".room-message")].some((e) => e.textContent.includes(last)), last), profile.timeout);
+    await sleep(1500);
+    out.room = await type_into(room.page, profile, composer, text, true);
+    if (run === 1) out.room_profile = await profile_typing(room.page, profile, composer, text);
+  } catch (error) {
+    failures++;
+    say(`  room typing failed: ${error.message}`);
+    out.error = error.message;
+  } finally {
+    await room.context.close();
+  }
+  return out;
+}
+
 const counter_names = { liton: ["liton_for_browser", "paseo_for_liton"], paseo: ["paseo_for_browser"] };
 const snapshot = (name) => Object.fromEntries(counter_names[name].map((p) => [p, proxies[p].snapshot()]));
 const since = (name, before) => Object.fromEntries(counter_names[name].map((p) => [p, S.delta(proxies[p].snapshot(), before[p])]));
@@ -567,6 +704,15 @@ if (long_count) {
         interactions[profile_name][name].push(await interaction(name, profile));
       }
     }
+  }
+}
+
+// Typing: liton alone, on a desktop.
+const typings = [];
+if (sections.includes("typing")) {
+  for (let run = 1; run <= number("interaction-runs"); run++) {
+    say(`typing, desktop run ${run}/${number("interaction-runs")}: liton`);
+    typings.push(await typing(interaction_profiles.desktop, run));
   }
 }
 await browser.close();
@@ -676,7 +822,17 @@ for (const [profile_name, by_client] of Object.entries(results)) {
 
 fs.mkdirSync(options.out, { recursive: true });
 const stem = path.join(options.out, `${meta.date.slice(0, 10)}-${options.label}`);
-fs.writeFileSync(`${stem}.json`, JSON.stringify({ meta, summary, interaction: interaction_summary, daemon_load: daemon_summary, raw: { results, daemon_load, interactions } }, null, 1) + "\n");
+const typing_summary = {};
+for (const composer of ["chat", "room"]) {
+  const ok = typings.filter((t) => t[composer]);
+  if (!ok.length) continue;
+  const mean = (pick) => ok.reduce((t, r) => t + pick(r[composer]), 0) / ok.length;
+  typing_summary[composer] = { "keystroke to frame (ms)": stats(ok.flatMap((r) => r[composer].keys)), "keystroke: input to next paint (ms)": stats(ok.flatMap((r) => r[composer].paints)), per_key: { script: mean((r) => r.script), style: mean((r) => r.style), layout: mean((r) => r.layout), task: mean((r) => r.task) }, profile: typings[0]?.[`${composer}_profile`] && { kinds: typings[0][`${composer}_profile`].kinds, top: typings[0][`${composer}_profile`].top } };
+  // The profiles themselves, to open in DevTools' Performance panel.
+  if (typings[0]?.[`${composer}_profile`]) fs.writeFileSync(`${stem}-typing-${composer}.cpuprofile`, JSON.stringify(typings[0][`${composer}_profile`].cpu));
+}
+for (const t of typings) for (const composer of ["chat", "room"]) delete t[`${composer}_profile`]?.cpu;
+fs.writeFileSync(`${stem}.json`, JSON.stringify({ meta, summary, interaction: interaction_summary, typing: typing_summary, daemon_load: daemon_summary, raw: { results, daemon_load, interactions, typings } }, null, 1) + "\n");
 
 const fmt = (s) => (s ? `${s.median < 10 ? s.median.toFixed(2) : Math.round(s.median)} / ${s.p95 < 10 ? s.p95.toFixed(2) : Math.round(s.p95)}` : "n/a");
 let md = `# liton vs Paseo: ${options.label}\n\n`;
@@ -701,6 +857,18 @@ for (const [profile_name, by_client] of Object.entries(interaction_summary)) {
   }
   const failed = names.filter((n) => by_client[n]?.failed_runs).map((n) => `${n}: ${by_client[n].failed_runs}`);
   if (failed.length) md += `\nFailed runs: ${failed.join(", ")}\n`;
+}
+if (Object.keys(typing_summary).length) {
+  md += `\n## Typing in liton's composers: desktop, ${typings.length} runs of ${number("typed-chars")} keys\n\n`;
+  md += `The chat's under long agent 0's timeline; #general's with ${number("room-messages")} messages. Browser durations are per key; the profile is the first run's, typed again under the profiler, in ms of self time per key.\n\n`;
+  md += `| metric | ${Object.keys(typing_summary).join(" | ")} |\n|---|${Object.keys(typing_summary).map(() => "---|").join("")}\n`;
+  for (const metric of ["keystroke to frame (ms)", "keystroke: input to next paint (ms)"]) md += `| ${metric} | ${Object.values(typing_summary).map((t) => fmt(t[metric])).join(" | ")} |\n`;
+  for (const part of ["task", "script", "style", "layout"]) md += `| ${part} per key (ms) | ${Object.values(typing_summary).map((t) => t.per_key[part].toFixed(2)).join(" | ")} |\n`;
+  for (const [composer, t] of Object.entries(typing_summary)) {
+    if (!t.profile) continue;
+    md += `\n### ${composer} composer: profile, ms per key\n\nBy kind: ${Object.entries(t.profile.kinds).sort((a, b) => b[1] - a[1]).map(([k, ms]) => `${k} ${ms.toFixed(2)}`).join(", ")}\n\n| function | ms per key |\n|---|---|\n`;
+    for (const [name, ms] of t.profile.top) md += `| ${name.replaceAll("|", "\\|")} | ${ms.toFixed(2)} |\n`;
+  }
 }
 md += `\n## Daemon load, per minute\n\n| traffic | HTTP requests | WS connections | WS messages up | WS messages down | WS KB down |\n|---|---|---|---|---|---|\n`;
 for (const [what, r] of Object.entries(daemon_summary)) if (r) md += `| ${what} | ${r.http_requests} | ${r.ws_connections} | ${r.ws_messages_up} | ${r.ws_messages_down} | ${(r.ws_bytes_down / 1000).toFixed(1)} |\n`;
