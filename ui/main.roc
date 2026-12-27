@@ -2,7 +2,7 @@
 ## of widgets, each bound to a capability the daemon advertises.
 app [main] {
 	cap: "../capabilities/main.roc",
-	pf: platform "https://github.com/lukewilliamboswell/roc-signals/releases/download/0.10.1/J6Dq7kXvGEmY7EeG4fTz5A2Zz5PNmZn2yk6qaTrqUtVY.tar.zst",
+	pf: platform "https://github.com/lukewilliamboswell/roc-signals/releases/download/0.11.0/5AhS5bAmYak6AUMZuL31ggVCWPXkoM3oTAp6dJ38k3kH.tar.zst",
 	setup: "../setup/main.roc",
 }
 

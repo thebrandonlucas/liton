@@ -279,7 +279,9 @@ fn addDevtoolCommand(
 // 20 MB against 3.1 MB, held 1300 MB of the renderer's memory after loading
 // against 121 MB, and on a phone over a slow network hadn't drawn after
 // 240 s where the unspecialized one drew in about 18 s. It also takes about
-// an hour and 20 GB of memory to build.
+// an hour and 20 GB of memory to build. And roc-signals 0.11.0 warns that on
+// Roc 0.1.0 a specialized build can write the wrong cell, until a numbered
+// Roc release fixes it (likely roc-lang/roc#13391).
 fn addUiBuild(
     b: *std.Build,
     sources: SourceTree,
