@@ -129,8 +129,7 @@ Liton := [].{
 							"tile-tabs",
 							[
 								Engine.each(
-									laid.map(Model.tiles_in_order),
-									|tile| tile.id,
+									laid.map(Model.tiles_in_order).map(|drawn| Engine.Rows.distinct(drawn, |tile| tile.id)),
 									|row|
 										Html.button_s(
 											row.field(|tile| tile).map2(laid.lift_row(), Liton.tile_tab_label),
@@ -158,7 +157,7 @@ Liton := [].{
 								Engine.attr_s("data-frame", laid.map(|state| if (state.frame == Joined) "joined" else "tiles")),
 								Engine.test_id("grid"),
 							],
-							[Engine.each(laid.map(Model.tiles_in_order), |tile| tile.id, |row| Liton.tile_view(model, drag, typed, laid, row))],
+							[Engine.each(laid.map(Model.tiles_in_order).map(|drawn| Engine.Rows.distinct(drawn, |tile| tile.id)), |row| Liton.tile_view(model, drag, typed, laid, row))],
 						),
 						Liton.deck_indicator(model),
 						Liton.ghost(model, drag),
@@ -223,8 +222,7 @@ Liton := [].{
 							],
 							[
 								Engine.each(
-									model.signal().map(Model.deck_titles),
-									|surface| surface.index.to_str(),
+									model.signal().map(Model.deck_titles).map(|drawn| Engine.Rows.distinct(drawn, |surface| surface.index.to_str())),
 									|row|
 										Engine.element(
 											"button",
@@ -280,13 +278,11 @@ Liton := [].{
 				Html.p_s(model.signal().map(|state| "${daemon_name(state)} · ${state_name(state)}"), [Engine.class("connection-title")]),
 				# Each account's 5-hour and weekly windows (usage.v1).
 				Engine.each(
-					model.signal().map(|state| LimitDesk.rows(state.limits, Bool.True)),
-					|row| row.key,
+					model.signal().map(|state| LimitDesk.rows(state.limits, Bool.True)).map(|drawn| Engine.Rows.distinct(drawn, |row| row.key)),
 					|row| Liton.usage_window(model.signal().lift_row(), row.field(|shown| shown), "usage-summary"),
 				),
 				Engine.each(
-					model.signal().map(|state| state.providers.map(|provider| { provider, health: Model.provider_health(state, provider) })),
-					|listed| listed.provider.id,
+					model.signal().map(|state| state.providers.map(|provider| { provider, health: Model.provider_health(state, provider) })).map(|drawn| Engine.Rows.distinct(drawn, |listed| listed.provider.id)),
 					|row|
 						Html.div_s(
 							row.field(|listed| "connection-provider ${health_name(listed.health.health)}"),
@@ -300,8 +296,7 @@ Liton := [].{
 				Engine.when(model.signal().map(|state| state.providers.is_empty()), || Html.p("No providers yet.", "help"), || Engine.text("")),
 				# The hosts it connects to (hosts.v1), each with its status.
 				Engine.each(
-					model.signal().map(|state| HostDesk.shown(state.hosts)),
-					|host| host.name,
+					model.signal().map(|state| HostDesk.shown(state.hosts)).map(|drawn| Engine.Rows.distinct(drawn, |host| host.name)),
 					|row|
 						Html.div_s(
 							row.field(
@@ -430,7 +425,7 @@ Liton := [].{
 		# The latest poll only: one replaced on its way is given up (see `Model.follow`).
 		Engine.watch_latest(
 			model.signal().map(|state| state.poll),
-			|poll| if (poll.topics.is_empty()) [] else [Engine.http_body({ method: "POST", url: "/liton/v1/poll", headers: [("Content-Type", "application/json")], body: Json.to_str({ topics: poll.topics, cached: Bool.True }), timeout: Ms(10000) })],
+			|poll| if (poll.topics.is_empty()) [] else [Engine.http_body({ method: "POST", url: "/liton/v1/poll", headers: [("Content-Type", "application/json")], body: Json.to_str({ topics: poll.topics, cached: Bool.True }), timeout: Ms(10000), max_bytes: Liton.answer_limit_bytes })],
 			model.on_result(
 				|state, poll, res| {
 					decoded : Try(Protocol.Polled, _)
@@ -468,7 +463,7 @@ Liton := [].{
 			|wanted| wanted.map_ok(|asked| [Liton.call(Json.to_str({ capability: "chat.v1", request: ListHistory({ search: asked.search, cursor: asked.cursor, limit: History.page_size }) }))]) ?? [],
 			model.on_result(|state, wanted, res| wanted.map_ok(|asked| Model.history_listed(state, asked, res ?? "")) ?? state),
 		),
-		Engine.watch(model.signal().map(Model.needs_you), |count| [Engine.command(Title(if (count == 0) "liton" else "(${count.to_str()}) liton"))], Engine.ignore({})),
+		Engine.watch(model.signal().map(Model.needs_you), |count| [Engine.command(Engine.title(if (count == 0) "liton" else "(${count.to_str()}) liton"))], Engine.ignore({})),
 		Engine.watch_changes(
 			model.signal().map(|state| state.outbox),
 			|outbox| [Liton.call(Json.to_str({ capability: "chat.v1", request: outbox.request }))],
@@ -484,7 +479,7 @@ Liton := [].{
 		# while, a review.v1, rooms.v1 or tickets.v1 request, or an edit of a listing.
 		Engine.watch_changes(
 			model.signal().map(|state| state.call_outbox),
-			|outbox| [Engine.http_body({ method: "POST", url: "/liton/v1/call", headers: [("Content-Type", "application/json")], body: outbox.text, timeout: Ms(60000) })],
+			|outbox| [Engine.http_body({ method: "POST", url: "/liton/v1/call", headers: [("Content-Type", "application/json")], body: outbox.text, timeout: Ms(60000), max_bytes: Liton.answer_limit_bytes })],
 			model.on_result(
 				|state, outbox, res|
 					match outbox.key {
@@ -505,7 +500,7 @@ Liton := [].{
 			),
 		),
 
-		Engine.watch(model.signal().map(|state| state.jump), |jump| [(jump.replace, Replace(jump.replace)), (jump.push, Push(jump.push)), (jump.panel, Focus(jump.panel))].keep_if(|(text, _)| !text.is_empty()).map(|(_, command)| Engine.command(command)), Engine.ignore({})),
+		Engine.watch(model.signal().map(|state| state.jump), |jump| [(jump.replace, Engine.replace(jump.replace)), (jump.push, Engine.push(jump.push)), (jump.panel, Focus(jump.panel))].keep_if(|(text, _)| !text.is_empty()).map(|(_, command)| Engine.command(command)), Engine.ignore({})),
 		# The browser's back and forward show the panel the URL names.
 		Engine.watch(
 			Engine.const({}),
@@ -560,13 +555,13 @@ Liton := [].{
 		),
 		Engine.watch_changes(
 			model.signal().map(|state| Json.to_str(Model.deck_snapshot(state))),
-			|text| [Engine.command(StorageSet(Liton.snapshot_key, text))],
+			|text| [Engine.command(Engine.storage_set(Local, { key: Liton.snapshot_key, value: text }))],
 			Engine.ignore({}),
 		),
-		Engine.watch_changes(model.signal().map(|state| Json.to_str(state.tickets.saved)), |text| [Engine.command(StorageSet(Liton.views_key, text))], Engine.ignore({})),
-		Engine.watch(model.signal().map(|state| state.surface), |surface| [Engine.command(StorageSet(Liton.surface_key, surface))], Engine.ignore({})),
-		Engine.watch_changes(model.signal().map(|state| state.review_desk.viewed), |viewed| [Engine.command(StorageSet(ReviewDesk.viewed_key, Json.to_str(viewed)))], Engine.ignore({})),
-		Engine.watch_changes(model.signal().map(|state| state.glass), |glass| [Engine.command(StorageSet(Liton.glass_key, if (glass) "on" else "off"))], Engine.ignore({})),
+		Engine.watch_changes(model.signal().map(|state| Json.to_str(state.tickets.saved)), |text| [Engine.command(Engine.storage_set(Local, { key: Liton.views_key, value: text }))], Engine.ignore({})),
+		Engine.watch(model.signal().map(|state| state.surface), |surface| [Engine.command(Engine.storage_set(Local, { key: Liton.surface_key, value: surface }))], Engine.ignore({})),
+		Engine.watch_changes(model.signal().map(|state| state.review_desk.viewed), |viewed| [Engine.command(Engine.storage_set(Local, { key: ReviewDesk.viewed_key, value: Json.to_str(viewed) }))], Engine.ignore({})),
+		Engine.watch_changes(model.signal().map(|state| state.glass), |glass| [Engine.command(Engine.storage_set(Local, { key: Liton.glass_key, value: if (glass) "on" else "off" }))], Engine.ignore({})),
 		# A trackpad's swipe across the page goes to the deck's next or
 		# previous surface, while nothing covers it.
 		Engine.watch(
@@ -609,12 +604,18 @@ Liton := [].{
 		),
 	]
 
+	## The most an answer of the daemon's may hold, past roc-signals's 8 MB
+	## default: a call carries attachments of up to 16 MB (the daemon's
+	## `call_limit_bytes`), and a call's answer or a poll can carry them back.
+	answer_limit_bytes : U64
+	answer_limit_bytes = 64 * 1024 * 1024
+
 	## A call, its JSON `body` naming the capability and holding the request.
 	## It may carry a message's attachments, up to a call's 16 MB, which take
 	## more than a few seconds to send over a slow link, so it waits as long
 	## as the room's composer does before saying the daemon didn't answer.
 	call : Str -> Engine.Ask(Str, Engine.HttpError)
-	call = |body| Engine.http_body({ method: "POST", url: "/liton/v1/call", headers: [("Content-Type", "application/json")], body, timeout: Ms(60000) })
+	call = |body| Engine.http_body({ method: "POST", url: "/liton/v1/call", headers: [("Content-Type", "application/json")], body, timeout: Ms(60000), max_bytes: Liton.answer_limit_bytes })
 
 	## Tiling's bar over the tiles: liton's name and, as status modules, what
 	## needs you, the agents running and Settings, which picks the preset (as
@@ -680,8 +681,7 @@ Liton := [].{
 				[Engine.attr("type", "button"), Engine.class("module usage-meter"), Html.aria_label_s(said.map(|text| "Usage: ${text}")), Engine.attr_s("title", said), Engine.test_id("usage-meter"), Engine.on_click(model.update(|state| { ..Model.show_section(if (state.show_settings) state else Model.toggle_settings(state), "usage"), menu: "" }))],
 				[
 					Engine.each(
-						shown,
-						|window| window.short,
+						shown.map(|drawn| Engine.Rows.distinct(drawn, |window| window.short)),
 						|row|
 							Engine.element(
 								"span",
@@ -738,8 +738,7 @@ Liton := [].{
 									[Engine.class("palette-entries"), Engine.attr("role", "listbox"), Html.aria_label("Commands and places")],
 									[
 										Engine.each(
-											shown,
-											|entry| entry.key,
+											shown.map(|drawn| Engine.Rows.distinct(drawn, |entry| entry.key)),
 											|row|
 												Html.li(
 													[],
@@ -974,8 +973,7 @@ Liton := [].{
 					"Accounts",
 					[
 						Engine.each(
-							desk.map(|shown| LimitDesk.rows(shown, Bool.False)),
-							|row| row.key,
+							desk.map(|shown| LimitDesk.rows(shown, Bool.False)).map(|drawn| Engine.Rows.distinct(drawn, |row| row.key)),
 							|row| Liton.usage_window(model.signal().lift_row(), row.field(|shown| shown), "usage-window"),
 						),
 						Engine.when(desk.map(|shown| shown.reports.is_empty()), || Html.div("settings-row", [Html.p("No account tells its usage yet. Paseo tells its accounts' plans from 0.11.", "help")]), || Engine.text("")),
@@ -1030,8 +1028,7 @@ Liton := [].{
 							"choices settings-row",
 							[
 								Engine.each(
-									model.signal().map(|state| state.themes),
-									|theme| theme.name,
+									model.signal().map(|state| state.themes).map(|drawn| Engine.Rows.distinct(drawn, |theme| theme.name)),
 									|row|
 										Engine.element(
 											"button",
@@ -1076,7 +1073,7 @@ Liton := [].{
 	key_list = |model|
 		Html.ul(
 			[Engine.class("palette-entries")],
-			[Engine.each(model.signal().map(|state| Keymap.listed(Keymap.defaults, state)), |bound| bound.title, |row| Html.li([Engine.class("shortcut")], [Html.span_s(row.field(|bound| bound.title), [Engine.class("palette-title")]), Engine.element("kbd", [], [Engine.text_s(row.field(|bound| bound.keys))])]))],
+			[Engine.each(model.signal().map(|state| Keymap.listed(Keymap.defaults, state)).map(|drawn| Engine.Rows.distinct(drawn, |bound| bound.title)), |row| Html.li([Engine.class("shortcut")], [Html.span_s(row.field(|bound| bound.title), [Engine.class("palette-title")]), Engine.element("kbd", [], [Engine.text_s(row.field(|bound| bound.keys))])]))],
 		)
 
 	## The voice that speaks replies, while the daemon offers voice.v1.
@@ -1134,8 +1131,7 @@ Liton := [].{
 									[Engine.class("choices"), Engine.attr("role", "group"), Engine.attr("aria-label", "Role")],
 									[
 										Engine.each(
-											desk.map(PeopleDesk.invite_roles),
-											|role| role,
+											desk.map(PeopleDesk.invite_roles).map(|drawn| Engine.Rows.distinct(drawn, |role| role)),
 											|row| Html.button_s(row.key(), [Html.flag("aria-pressed", row.key().map2(model.signal().lift_row(), |role, state| state.people.form.role == role))], model.lift_row().update_by(row.key(), |state, role| { ..state, people: { ..state.people, form: { ..state.people.form, role } } })),
 										),
 									],
@@ -1143,8 +1139,7 @@ Liton := [].{
 							],
 						),
 						Engine.each(
-							model.signal().map(|state| state.rooms.keep_if(|room| room.provider == "rooms").map(|room| room.id)),
-							|room_id| room_id,
+							model.signal().map(|state| state.rooms.keep_if(|room| room.provider == "rooms").map(|room| room.id)).map(|drawn| Engine.Rows.distinct(drawn, |room_id| room_id)),
 							|row|
 								Html.div(
 									"settings-row",
@@ -1180,8 +1175,7 @@ Liton := [].{
 					"Invites",
 					[
 						Engine.each(
-							desk.map(|shown| PeopleDesk.shown(shown).invites),
-							|invite| invite.id,
+							desk.map(|shown| PeopleDesk.shown(shown).invites).map(|drawn| Engine.Rows.distinct(drawn, |invite| invite.id)),
 							|row|
 								Html.div(
 									"settings-row",
@@ -1203,8 +1197,7 @@ Liton := [].{
 					"People",
 					[
 						Engine.each(
-							desk.map(|shown| PeopleDesk.shown(shown).people),
-							|person| person.id,
+							desk.map(|shown| PeopleDesk.shown(shown).people).map(|drawn| Engine.Rows.distinct(drawn, |person| person.id)),
 							|row| {
 								removing = row.key().map2(model.signal().lift_row(), |id, state| state.people.removing == id)
 								Html.div(
@@ -1285,8 +1278,7 @@ Liton := [].{
 							adding,
 							||
 								Engine.each(
-									model.signal().map(|state| state.rooms.keep_if(|room| room.provider == "rooms").map(|room| room.id)),
-									|room_id| room_id,
+									model.signal().map(|state| state.rooms.keep_if(|room| room.provider == "rooms").map(|room| room.id)).map(|drawn| Engine.Rows.distinct(drawn, |room_id| room_id)),
 									|row| Html.div("settings-row", [Engine.element("label", [Engine.class("toggle")], [Html.checkbox(row.key().map(|room_id| "Answers in #${room_id}"), row.key().map2(model.signal().lift_row(), |room_id, state| state.people.agent.rooms.contains(room_id)), [], model.lift_row().set_value_by(row.key(), |state, room_id, wanted| { ..state, people: { ..state.people, agent: { ..state.people.agent, rooms: if (wanted) state.people.agent.rooms.drop_if(|room| room == room_id).append(room_id) else state.people.agent.rooms.drop_if(|room| room == room_id) } } })), Engine.text_s(row.key().map(|room_id| "#${room_id}"))])]),
 								),
 							|| Engine.text(""),
@@ -1307,8 +1299,7 @@ Liton := [].{
 							|| Engine.text(""),
 						),
 						Engine.each(
-							model.signal().map(|state| PeopleDesk.shown(state.people).agents.find_first(|agent| agent.person == state.people.agent.person).map_ok(|agent| agent.threads) ?? []),
-							|thread| thread.session_id,
+							model.signal().map(|state| PeopleDesk.shown(state.people).agents.find_first(|agent| agent.person == state.people.agent.person).map_ok(|agent| agent.threads) ?? []).map(|drawn| Engine.Rows.distinct(drawn, |thread| thread.session_id)),
 							|row|
 								Html.div(
 									"settings-row",
@@ -1346,8 +1337,7 @@ Liton := [].{
 					"Hosts",
 					[
 						Engine.each(
-							desk.map(HostDesk.shown),
-							|host| host.name,
+							desk.map(HostDesk.shown).map(|drawn| Engine.Rows.distinct(drawn, |host| host.name)),
 							|row| {
 								name = row.key()
 								state = model.signal().lift_row()
@@ -1471,8 +1461,7 @@ Liton := [].{
 												Html.textarea(Engine.const("Details"), report.map(|shown| shown.body), [Engine.attr("rows", "4"), Engine.attr("placeholder", "What you did, what you expected, and what happened")], set(|shown, body| { ..shown, body })),
 												Html.p_s(report.map(|shown| if (shown.context.is_empty()) "Nothing else is sent." else "Sent with it, to help find the cause; remove what you'd rather not send:"), [Engine.class("help")]),
 												Engine.each(
-													report.map(|shown| shown.context.map_with_index(|item, index| { item, index })),
-													|entry| entry.index.to_str(),
+													report.map(|shown| shown.context.map_with_index(|item, index| { item, index })).map(|drawn| Engine.Rows.distinct(drawn, |entry| entry.index.to_str())),
 													|row|
 														Html.div(
 															"report-context",
@@ -1672,18 +1661,18 @@ Liton := [].{
 			[
 				Liton.settings_card(
 					"Providers",
-					[Engine.each(model.signal().map(|state| state.providers), |provider| provider.id, |provider| row(provider.field(|shown| "${shown.name} (${shown.id})"), provider.field(|shown| Str.join_with(shown.capabilities.map(Capability.to_str), ", "))))],
+					[Engine.each(model.signal().map(|state| state.providers).map(|drawn| Engine.Rows.distinct(drawn, |provider| provider.id)), |provider| row(provider.field(|shown| "${shown.name} (${shown.id})"), provider.field(|shown| Str.join_with(shown.capabilities.map(Capability.to_str), ", "))))],
 				),
 				Liton.settings_card(
 					"Remotes",
 					[
-						Engine.each(model.signal().map(Liton.remotes), |remote| remote.name, |remote| row(remote.key(), remote.field(|shown| "${shown.count.to_str()} providers"))),
+						Engine.each(model.signal().map(Liton.remotes).map(|drawn| Engine.Rows.distinct(drawn, |remote| remote.name)), |remote| row(remote.key(), remote.field(|shown| "${shown.count.to_str()} providers"))),
 						Engine.when(model.signal().map(|state| Liton.remotes(state).is_empty()), || Html.div("settings-row", [Html.p("No remotes: every provider runs in this daemon.", "help")]), || Engine.text("")),
 					],
 				),
 				Liton.settings_card(
 					"Transformers",
-					[Engine.each(model.signal().map(|state| state.transformers), |transformer| transformer.id, |transformer| row(transformer.field(|shown| shown.name), transformer.field(|shown| "${Capability.to_str(shown.offers)} from ${Str.join_with(shown.uses.map(Capability.to_str), ", ")}")))],
+					[Engine.each(model.signal().map(|state| state.transformers).map(|drawn| Engine.Rows.distinct(drawn, |transformer| transformer.id)), |transformer| row(transformer.field(|shown| shown.name), transformer.field(|shown| "${Capability.to_str(shown.offers)} from ${Str.join_with(shown.uses.map(Capability.to_str), ", ")}")))],
 				),
 			],
 		)
@@ -1720,8 +1709,7 @@ Liton := [].{
 					"Surfaces",
 					[
 						Engine.each(
-							model.signal().map(Model.deck_titles),
-							|surface| surface.index.to_str(),
+							model.signal().map(Model.deck_titles).map(|drawn| Engine.Rows.distinct(drawn, |surface| surface.index.to_str())),
 							|row| {
 								rows = model.lift_row()
 								title = row.field(|surface| surface.title)
@@ -1756,8 +1744,7 @@ Liton := [].{
 							"choices settings-row",
 							[
 								Engine.each(
-									model.signal().map(Model.surfaces),
-									|preset| preset.name,
+									model.signal().map(Model.surfaces).map(|drawn| Engine.Rows.distinct(drawn, |preset| preset.name)),
 									|row|
 										Engine.element(
 											"button",
@@ -1791,8 +1778,7 @@ Liton := [].{
 			[
 				Engine.element("summary", [Html.aria_label_s(title.map(|name| "Parts of ${name}"))], [Engine.text("Parts")]),
 				Engine.each(
-					index.map2(model.signal(), |at, state| Model.surface_parts(state, at)),
-					|part| part.key,
+					index.map2(model.signal(), |at, state| Model.surface_parts(state, at)).map(|drawn| Engine.Rows.distinct(drawn, |part| part.key)),
 					|row| {
 						rows = model.lift_row()
 						at = index.lift_row()
@@ -1842,8 +1828,7 @@ Liton := [].{
 							"choices settings-row",
 							[
 								Engine.each(
-									model.signal().map(Model.surfaces),
-									|preset| preset.name,
+									model.signal().map(Model.surfaces).map(|drawn| Engine.Rows.distinct(drawn, |preset| preset.name)),
 									|row|
 										Html.button_s(
 											row.key().map(|name| "${name} preset"),
@@ -1867,7 +1852,7 @@ Liton := [].{
 						),
 					],
 				),
-				Liton.settings_card("Layout", [Engine.each(model.signal().map(Model.tiles_in_order), |tile| tile.id, |row| Liton.settings_tile(model, row))]),
+				Liton.settings_card("Layout", [Engine.each(model.signal().map(Model.tiles_in_order).map(|drawn| Engine.Rows.distinct(drawn, |tile| tile.id)), |row| Liton.settings_tile(model, row))]),
 				Engine.when(
 					model.signal().map(|state| state.presets.any(|preset| preset.name == state.surface) and !Model.preset_shown(state, state.surface)),
 					|| Html.div("choices", [Html.button_s(model.signal().map(|state| "Reset to ${state.surface}"), [], model.update(|state| Model.with_snapshot_text(Model.use_preset(state, state.surface))))]),
@@ -1897,7 +1882,7 @@ Liton := [].{
 			"settings-tile",
 			[
 				Html.span_s(slot.map(Liton.slot_title), [Engine.class("settings-slot")]),
-				Engine.each(row.field(|tile| tile.panes), |pane| pane.id, |pane_row| Liton.settings_pane(model, slot, pane_row)),
+				Engine.each(row.field(|tile| tile.panes).map(|drawn| Engine.Rows.distinct(drawn, |pane| pane.id)), |pane_row| Liton.settings_pane(model, slot, pane_row)),
 			],
 		)
 	}
@@ -1936,7 +1921,7 @@ Liton := [].{
 									title.map(|name| "Swap ${name} for"),
 									row.field(|shown| shown.widget),
 									[],
-									[Engine.each(model.signal().map2(pane, |state, shown| Model.swaps(state, shown.id).prepend(Widgets.find(shown.widget))), |widget| widget.id, |choice| Engine.element("option", [Engine.prop_s(Engine.Prop.value, choice.key())], [Engine.text_s(choice.field(|widget| widget.title))]))],
+									[Engine.each(model.signal().map2(pane, |state, shown| Model.swaps(state, shown.id).prepend(Widgets.find(shown.widget))).map(|drawn| Engine.Rows.distinct(drawn, |widget| widget.id)), |choice| Engine.element("option", [Engine.prop_s(Engine.Prop.value, choice.key())], [Engine.text_s(choice.field(|widget| widget.title))]))],
 									model.set_value_by(id, |state, pane_id, widget| Model.with_snapshot_text(Model.swap_part(state, pane_id, widget))),
 								),
 							|| Engine.text(""),
@@ -1948,7 +1933,7 @@ Liton := [].{
 									title.map(|name| "Move ${name} to"),
 									slot.lift_row().map(Model.slot_name),
 									[],
-									[Engine.each(row.field(|shown| Widgets.find(shown.widget).slots), Model.slot_name, |choice| Engine.element("option", [Engine.prop_s(Engine.Prop.value, choice.key())], [Engine.text_s(choice.field(Liton.slot_title))]))],
+									[Engine.each(row.field(|shown| Widgets.find(shown.widget).slots).map(|drawn| Engine.Rows.distinct(drawn, Model.slot_name)), |choice| Engine.element("option", [Engine.prop_s(Engine.Prop.value, choice.key())], [Engine.text_s(choice.field(Liton.slot_title))]))],
 									model.set_value_by(id, |state, pane_id, name| Model.with_snapshot_text({ ..Model.move_to_slot(state, pane_id, Model.slot_named(name)), show_settings: Bool.False })),
 								),
 							|| Engine.text(""),
@@ -1956,7 +1941,7 @@ Liton := [].{
 						Html.button("Remove", [Html.aria_label_s(title.map(|name| "Remove ${name}"))], model.update_by(id, |state, pane_id| Model.with_snapshot_text(Model.close_pane(state, pane_id)))),
 					],
 				),
-				Engine.each(row.field(|shown| Widgets.find(shown.widget).options), |option| option.key, |option_row| Liton.option_control(model, pane, option_row)),
+				Engine.each(row.field(|shown| Widgets.find(shown.widget).options).map(|drawn| Engine.Rows.distinct(drawn, |option| option.key)), |option_row| Liton.option_control(model, pane, option_row)),
 			],
 		)
 	}
@@ -1996,7 +1981,7 @@ Liton := [].{
 					|| Engine.when(
 						control.map(|kind| kind == Typed),
 						|| Engine.element("label", [], [Engine.text_s(option_label), Html.text_input(option_label, "text", value, [], set)]),
-						|| Engine.element("label", [], [Engine.text_s(option_label), Dropdown.select(option_label, value, [], [Engine.each(option_choices, |choice| choice, |choice| Dropdown.option_s(choice.key()))], set)]),
+						|| Engine.element("label", [], [Engine.text_s(option_label), Dropdown.select(option_label, value, [], [Engine.each(option_choices.map(|drawn| Engine.Rows.distinct(drawn, |choice| choice)), |choice| Dropdown.option_s(choice.key()))], set)]),
 					),
 				),
 				Html.p_s(row.field(|option| option.help), [Engine.class("help")]),
@@ -2043,11 +2028,10 @@ Liton := [].{
 					# A joined frame's tabs are in its shown pane's header.
 					|| Engine.when(laid.map(|state| state.frame == Joined), || Engine.text(""), || Liton.tile_tabs(model, drag, laid, id, tile, tiling)),
 				),
-				Engine.each(row.field(|shown| shown.panes), |pane| pane.id, |pane_row| Liton.pane_view(model, drag, typed, laid, tile, pane_row)),
+				Engine.each(row.field(|shown| shown.panes).map(|drawn| Engine.Rows.distinct(drawn, |pane| pane.id)), |pane_row| Liton.pane_view(model, drag, typed, laid, tile, pane_row)),
 				# Handles on its right and bottom edges move the lines there.
 				Engine.each(
-					tile.map2(laid, |shown, state| Model.resize_lines(state, shown)),
-					|line| if (Liton.across(line)) "right" else "bottom",
+					tile.map2(laid, |shown, state| Model.resize_lines(state, shown)).map(|drawn| Engine.Rows.distinct(drawn, |line| if (Liton.across(line)) "right" else "bottom")),
 					|line_row|
 						Html.div_attrs(
 							[
@@ -2074,8 +2058,7 @@ Liton := [].{
 			"tile-header",
 			[
 				Engine.each(
-					tile.map2(laid, |shown, state| Model.shown_panes(state, shown)),
-					|pane| pane.id,
+					tile.map2(laid, |shown, state| Model.shown_panes(state, shown)).map(|drawn| Engine.Rows.distinct(drawn, |pane| pane.id)),
 					|tab|
 						Engine.element(
 							"span",
@@ -2096,8 +2079,8 @@ Liton := [].{
 						Html.div(
 							"tile-controls",
 							[
-								Html.icon_button("−", Engine.const("Make tile narrower"), "resize", model.update_by(id, |state, tile_id| Model.resize(state, tile_id, Narrower))),
-								Html.icon_button("+", Engine.const("Make tile wider"), "resize", model.update_by(id, |state, tile_id| Model.resize(state, tile_id, Wider))),
+								Html.icon_button("−", Engine.const("Make tile narrower"), [Engine.class("resize")], model.update_by(id, |state, tile_id| Model.resize(state, tile_id, Narrower))),
+								Html.icon_button("+", Engine.const("Make tile wider"), [Engine.class("resize")], model.update_by(id, |state, tile_id| Model.resize(state, tile_id, Wider))),
 							],
 						),
 					|| Engine.text(""),
@@ -2146,8 +2129,7 @@ Liton := [].{
 			[Engine.class("workspace-tabs"), Engine.attr("role", "tablist"), Html.aria_label_s(Engine.const("Tabs"))],
 			[
 				Engine.each(
-					tile.map2(model.signal(), |shown, state| Model.tab_rows(state, shown)),
-					|tab| tab.key,
+					tile.map2(model.signal(), |shown, state| Model.tab_rows(state, shown)).map(|drawn| Engine.Rows.distinct(drawn, |tab| tab.key)),
 					|tab| {
 						# A tab drags the pane that shows it, as a tile's tab does.
 						pane_id = tab.field(|shown| shown.pane)
@@ -2183,7 +2165,7 @@ Liton := [].{
 					[Engine.class("icon new-tab"), Html.aria_label("New tab"), Engine.attr_s("title", model.signal().map(|state| "New tab (${Keymap.text_of(state.operating_system, Keymap.defaults, "tab.new")})"))],
 					"",
 					[],
-					[Engine.each(model.signal().map(Model.tab_menu_items), |item| item.label, |item| Menu.item(item.field(|shown| if (shown.pane.is_empty()) "new-agent" else "show"), item.field(|shown| shown.label), model.lift_row().update_by(item.field(|shown| shown.pane), Model.pick_tab_menu)))],
+					[Engine.each(model.signal().map(Model.tab_menu_items).map(|drawn| Engine.Rows.distinct(drawn, |item| item.label)), |item| Menu.item(item.field(|shown| if (shown.pane.is_empty()) "new-agent" else "show"), item.field(|shown| shown.label), model.lift_row().update_by(item.field(|shown| shown.pane), Model.pick_tab_menu)))],
 				),
 			],
 		)
@@ -2553,8 +2535,7 @@ Liton := [].{
 					"moves",
 					[
 						Engine.each(
-							id.map2(model.signal(), |pane_id, state| Model.moves(state, pane_id).map(|offered| offered.label)),
-							|move_label| move_label,
+							id.map2(model.signal(), |pane_id, state| Model.moves(state, pane_id).map(|offered| offered.label)).map(|drawn| Engine.Rows.distinct(drawn, |move_label| move_label)),
 							|move_row| Menu.item(Engine.const("move"), move_row.key(), model.lift_row().update_by(id.lift_row().map2(move_row.key(), |pane_id, move_label| { pane_id, label: move_label }), |state, asked| { ..Model.move(state, asked), menu: "" })),
 						),
 					],
@@ -2566,8 +2547,7 @@ Liton := [].{
 					|| Engine.text(""),
 				),
 				Engine.each(
-					id.map2(model.signal(), |pane_id, state| Model.hidden_beside(state, pane_id)),
-					|pane| pane.id,
+					id.map2(model.signal(), |pane_id, state| Model.hidden_beside(state, pane_id)).map(|drawn| Engine.Rows.distinct(drawn, |pane| pane.id)),
 					|hidden_row| Menu.item(Engine.const("show"), hidden_row.field(|pane| "Show ${Widgets.find(pane.widget).title}"), model.lift_row().update_by(hidden_row.key(), closing(Model.show_pane))),
 				),
 			],
@@ -2612,8 +2592,7 @@ Liton := [].{
 					"inbox-counters",
 					[
 						Engine.each(
-							pane.map2(model.signal(), |shown, state| InboxDesk.counters(state, shown)),
-							|counter| counter.label,
+							pane.map2(model.signal(), |shown, state| InboxDesk.counters(state, shown)).map(|drawn| Engine.Rows.distinct(drawn, |counter| counter.label)),
 							|row|
 								Engine.element(
 									"button",
@@ -2718,8 +2697,7 @@ Liton := [].{
 			[Engine.class("inbox-items"), Engine.test_id("inbox-rows")],
 			[
 				Engine.each(
-					items,
-					|listed| listed.item.session_id,
+					items.map(|drawn| Engine.Rows.distinct(drawn, |listed| listed.item.session_id)),
 					|row| {
 						model = model0.lift_row()
 						id = row.key()
@@ -2864,8 +2842,7 @@ Liton := [].{
 					"permission-choices",
 					[
 						Engine.each(
-							waiting.map(|{ asked, .. }| Model.choices(asked)),
-							|choice| choice.label,
+							waiting.map(|{ asked, .. }| Model.choices(asked)).map(|drawn| Engine.Rows.distinct(drawn, |choice| choice.label)),
 							|row|
 								Html.button_s(
 									row.field(|choice| choice.label),
@@ -2965,8 +2942,7 @@ Liton := [].{
 					[Engine.class("ticket-list"), Engine.attr("data-part", "list")],
 					[
 						Engine.each(
-							listed,
-							|ticket| ticket.id,
+							listed.map(|drawn| Engine.Rows.distinct(drawn, |ticket| ticket.id)),
 							|row| {
 								state = model.signal().lift_row()
 								opens = model.lift_row().update_by(row.key(), |shown, ticket_id| Model.open(shown, Ticket(ticket_id)))
@@ -3072,8 +3048,7 @@ Liton := [].{
 			"ticket-images",
 			[
 				Engine.each(
-					key.map2(model.signal(), |shown_key, state| Model.draft_images(state, shown_key)),
-					|image| image.key,
+					key.map2(model.signal(), |shown_key, state| Model.draft_images(state, shown_key)).map(|drawn| Engine.Rows.distinct(drawn, |image| image.key)),
 					|row|
 						Html.div_attrs(
 							[Engine.class_s(row.field(|image| if (image.pending) "ticket-image pending" else "ticket-image"))],
@@ -3187,8 +3162,7 @@ Liton := [].{
 					[
 						Engine.element("legend", [Engine.class("field-name")], [Engine.text("Assignees")]),
 						Engine.each(
-							summary.map2(model.signal(), |listed, state| (state.tickets.listing.sources.find_first(|source| source.id == listed.source).map_ok(|source| source.people) ?? []).map(|person| { ticket_id: listed.id, person, assigned: listed.assignees.contains(person) })),
-							|choice| choice.person.id,
+							summary.map2(model.signal(), |listed, state| (state.tickets.listing.sources.find_first(|source| source.id == listed.source).map_ok(|source| source.people) ?? []).map(|person| { ticket_id: listed.id, person, assigned: listed.assignees.contains(person) })).map(|drawn| Engine.Rows.distinct(drawn, |choice| choice.person.id)),
 							|row| Engine.element("label", [], [Html.checkbox(row.field(|choice| choice.person.name), row.field(|choice| choice.assigned), [], model.lift_row().set_value_by(row.field(|choice| { ticket_id: choice.ticket_id, person_id: choice.person.id }), Model.assign)), Engine.text_s(row.field(|choice| choice.person.name))]),
 						),
 					],
@@ -3204,8 +3178,7 @@ Liton := [].{
 			[Engine.class("ticket-sessions"), Engine.attr("data-part", "sessions")],
 			[
 				Engine.each(
-					summary.map2(model.signal(), |listed, state| TicketDesk.links_shown(state.tickets).keep_if(|link| link.ticket_id == listed.id)),
-					|link| link.session_id,
+					summary.map2(model.signal(), |listed, state| TicketDesk.links_shown(state.tickets).keep_if(|link| link.ticket_id == listed.id)).map(|drawn| Engine.Rows.distinct(drawn, |link| link.session_id)),
 					|row| {
 						session = row.key().map2(model.signal().lift_row(), |session_id, state| Model.session(state, session_id))
 						title = session.map(|shown| shown.title)
@@ -3241,8 +3214,7 @@ Liton := [].{
 				[Engine.class("ticket-comments")],
 				[
 					Engine.each(
-						shown.map(|opened| opened.comments),
-						|posted| posted.id,
+						shown.map(|opened| opened.comments).map(|drawn| Engine.Rows.distinct(drawn, |posted| posted.id)),
 						|row|
 							Html.li(
 								[Engine.class_s(row.key().map(|comment_id| if (comment_id.starts_with("pending-")) "ticket-comment pending" else "ticket-comment")), Engine.attr("data-part", "comment")],
@@ -3280,8 +3252,7 @@ Liton := [].{
 			[Engine.class("scopes"), Engine.attr("data-part", "scope")],
 			[
 				Engine.each(
-					model.signal().map(|state| TicketDesk.scopes(state.tickets)),
-					|listed| listed.key,
+					model.signal().map(|state| TicketDesk.scopes(state.tickets)).map(|drawn| Engine.Rows.distinct(drawn, |listed| listed.key)),
 					|row|
 						Html.li(
 							[],
@@ -3400,15 +3371,14 @@ Liton := [].{
 					],
 					[
 						Engine.each(
-							groups,
-							|group| group.key,
+							groups.map(|drawn| Engine.Rows.distinct(drawn, |group| group.key)),
 							|group_row|
 								Engine.element(
 									"section",
 									[Engine.class_s(group_row.key().map2(model.signal().lift_row(), |key, state| if (state.tickets.dragged.over == key and !state.tickets.dragged.ticket.is_empty()) "board-group drop-over" else "board-group")), Engine.attr("data-part", "group"), Html.aria_label_s(group_row.field(|group| group.title)), Html.zone_s(group_row.key().map2(model.signal().lift_row(), |key, state| if (state.tickets.dragged.moved) key else ""))],
 									[
 										Html.div("board-group-header", [Html.span_s(group_row.field(|group| group.title), [Engine.class("group-title")]), Html.span_s(group_row.field(|group| group.tickets.len().to_str()), [Engine.class("count"), Engine.test_id_s(group_row.key().map(|key| "group-${key}"))])]),
-										Html.ul([Engine.class("board-rows")], [Engine.each(group_row.field(|group| group.tickets), |ticket| ticket.id, |row| Liton.board_ticket(model.lift_row(), id.lift_row(), row))]),
+										Html.ul([Engine.class("board-rows")], [Engine.each(group_row.field(|group| group.tickets).map(|drawn| Engine.Rows.distinct(drawn, |ticket| ticket.id)), |row| Liton.board_ticket(model.lift_row(), id.lift_row(), row))]),
 									],
 								),
 						),
@@ -3534,8 +3504,7 @@ Liton := [].{
 			[Engine.class("tree"), Engine.attr("data-part", "list")],
 			[
 				Engine.each(
-					rows,
-					|row| row.key,
+					rows.map(|drawn| Engine.Rows.distinct(drawn, |row| row.key)),
 					|row| {
 						model = model0.lift_row()
 						kind = row.field(
@@ -3658,8 +3627,7 @@ Liton := [].{
 			[],
 			[
 				Engine.each(
-					asked.map2(model.signal(), |at, state| Model.row_menu(state, at.key)),
-					|item| item.label,
+					asked.map2(model.signal(), |at, state| Model.row_menu(state, at.key)).map(|drawn| Engine.Rows.distinct(drawn, |item| item.label)),
 					|item| Menu.item(item.field(|shown| Liton.row_action_icon(shown)), item.field(|shown| shown.label), model.lift_row().update_by(item.field(|shown| shown.action).map2(asked.lift_row(), |action, { pane_id, key }| { pane_id, key, action }), Model.row_act)),
 				),
 			],
@@ -3769,8 +3737,7 @@ Liton := [].{
 				{ class: "timeline", part: "timeline", jump: "Jump to latest", earlier: shown.map(|{ pane, state }| Model.has_earlier(state, pane)), loading: shown.map(|{ pane, state }| Model.loading(state, Model.session_of(state, pane))) },
 				[
 					Engine.each(
-						shown.map(|{ pane, state }| Model.chat_entries(state, pane)),
-						|entry| entry.fold.map_ok(|fold| fold.key) ?? entry.sequence.to_str(),
+						shown.map(|{ pane, state }| Model.chat_entries(state, pane)).map(|drawn| Engine.Rows.distinct(drawn, |entry| entry.fold.map_ok(|fold| fold.key) ?? entry.sequence.to_str())),
 						|row|
 							Html.li(
 								[Engine.class_s(row.field(|entry| if (entry.fold.is_ok()) "entry fold" else Liton.entry_class(entry.event))), Engine.attr("data-part", "bubble")],
@@ -3791,8 +3758,7 @@ Liton := [].{
 							),
 					),
 					Engine.each(
-						shown.map(|{ pane, state }| Model.unconfirmed(state, Model.session_of(state, pane))),
-						|sent| sent.serial.to_str(),
+						shown.map(|{ pane, state }| Model.unconfirmed(state, Model.session_of(state, pane))).map(|drawn| Engine.Rows.distinct(drawn, |sent| sent.serial.to_str())),
 						|row|
 							Html.li(
 								[Engine.class_s(row.field(|sent| Liton.sent_class(sent))), Engine.attr("data-part", "bubble")],
@@ -3855,7 +3821,7 @@ Liton := [].{
 									|action|
 										match action {
 											Send => Conversation.send_button("Send")
-											Stop => Html.icon_button("", Engine.const("Stop"), "send stop", model0.update_by(id, Model.stop))
+											Stop => Html.icon_button("", Engine.const("Stop"), [Engine.class("send stop")], model0.update_by(id, Model.stop))
 											Stopping => Html.span_s(Engine.const("Stopping…"), [Engine.class("send stopping"), Engine.attr("role", "status"), Engine.test_id("stop-status")])
 										},
 								),
@@ -3882,8 +3848,7 @@ Liton := [].{
 					[Engine.class("schedule-list"), Engine.attr("data-part", "list")],
 					[
 						Engine.each(
-							desk.map(ScheduleDesk.shown),
-							|schedule| schedule.id,
+							desk.map(ScheduleDesk.shown).map(|drawn| Engine.Rows.distinct(drawn, |schedule| schedule.id)),
 							|row| {
 								state = model.signal().lift_row()
 								schedule_id = row.key()
@@ -3976,8 +3941,7 @@ Liton := [].{
 			[Engine.class("schedule-runs"), Engine.attr("data-part", "runs"), Html.aria_label("Runs")],
 			[
 				Engine.each(
-					schedule_id.map2(model.signal(), |id, state| ScheduleDesk.runs_of(state.schedules, id)),
-					|run| run.id,
+					schedule_id.map2(model.signal(), |id, state| ScheduleDesk.runs_of(state.schedules, id)).map(|drawn| Engine.Rows.distinct(drawn, |run| run.id)),
 					|row| {
 						state = model.signal().lift_row()
 						opens = model.lift_row().update_by(row.field(|run| run.session_id ?? ""), |shown, session_id| if (session_id.is_empty()) shown else Model.open(shown, Session(session_id)))
@@ -4103,8 +4067,7 @@ Liton := [].{
 					[Engine.class("history-list"), Engine.attr("data-part", "list")],
 					[
 						Engine.each(
-							model.signal().map(Model.history_rows),
-							|row| row.id,
+							model.signal().map(Model.history_rows).map(|drawn| Engine.Rows.distinct(drawn, |row| row.id)),
 							|row| {
 								opens = model.lift_row().update_by(row.key(), |state, session_id| Model.open(state, Session(session_id)))
 								Html.li(
@@ -4410,7 +4373,7 @@ Liton := [].{
 										),
 										Html.div("choices", [Liton.scope_picker(model, id, scope, git), Html.span_s(files.map(|listed| Liton.total_lines(listed).added), [Engine.class("added")]), Html.span_s(files.map(|listed| Liton.total_lines(listed).removed), [Engine.class("removed")])]),
 										Engine.when(files.map(|listed| listed == Loading), || Spinner.spinner("Loading", Pane), || Html.p_s(files.map2(scope, Liton.no_files_text), [Engine.class("missing")])),
-										Html.ul([Engine.class("git-files git-tree"), Engine.attr("data-part", "files")], [Engine.each(shown.map(|{ pane: pane_shown, state }| Model.changed_tree(state, pane_shown)), |row| if (row.folder) "folder:${row.path}" else row.path, |row| Liton.changed_row(model, id, row))]),
+										Html.ul([Engine.class("git-files git-tree"), Engine.attr("data-part", "files")], [Engine.each(shown.map(|{ pane: pane_shown, state }| Model.changed_tree(state, pane_shown)).map(|drawn| Engine.Rows.distinct(drawn, |row| if (row.folder) "folder:${row.path}" else row.path)), |row| Liton.changed_row(model, id, row))]),
 										Engine.when(id.map2(model.signal(), |pane_id, state| Model.main_diff(state) != pane_id), || Liton.file_diff(model, id, pane), || Engine.text("")),
 										Engine.when(shown.map(|{ pane: pane_shown, state }| Model.option(pane_shown, "show_commits") == "true" and !Model.git_of(state, pane_shown).commits.is_empty()), || Liton.git_commits(model, id, git), || Engine.text("")),
 									],
@@ -4525,8 +4488,7 @@ Liton := [].{
 																		Cards(found) => found
 																		Loading => []
 																	},
-															),
-															|card| card.path,
+															).map(|drawn| Engine.Rows.distinct(drawn, |card| card.path)),
 															|card| Liton.review_card(model.lift(), id.lift(), card),
 														),
 													],
@@ -4584,7 +4546,7 @@ Liton := [].{
 				Engine.element(
 					"select",
 					[Engine.attr("aria-label", "Scope"), Engine.class("scope"), Engine.prop_s(Engine.Prop.value, model.signal().map(Model.review_scope_name)), Engine.on("change", model.set_value(Model.pick_review_scope))],
-					[Dropdown.option("Uncommitted", "Uncommitted"), Dropdown.option("AgainstBase", "Against the base"), Engine.each(git.map(|known| known.commits), |listed| listed.sha, commit)],
+					[Dropdown.option("Uncommitted", "Uncommitted"), Dropdown.option("AgainstBase", "Against the base"), Engine.each(git.map(|known| known.commits).map(|drawn| Engine.Rows.distinct(drawn, |listed| listed.sha)), commit)],
 				),
 			],
 		)
@@ -4604,9 +4566,9 @@ Liton := [].{
 			[
 				Html.div_attrs([Engine.class("choices"), Engine.attr("role", "group"), Engine.attr("aria-label", "Threads listed")], [show("Open", Open), show("Resolved", Resolved), show("All", All)]),
 				Html.p_s(pane.map2(model.signal(), |shown, state| if (Model.thread_items(state, shown).is_empty()) "No threads here yet. Pick lines in the view to comment on them." else ""), [Engine.class("missing")]),
-				Html.ul([Engine.class("thread-list"), Engine.attr("data-part", "threads")], [Engine.each(pane.map2(model.signal(), |shown, state| Model.thread_items(state, shown)), |item| item.id, |item| Liton.thread_item(model, id, item))]),
+				Html.ul([Engine.class("thread-list"), Engine.attr("data-part", "threads")], [Engine.each(pane.map2(model.signal(), |shown, state| Model.thread_items(state, shown)).map(|drawn| Engine.Rows.distinct(drawn, |item| item.id)), |item| Liton.thread_item(model, id, item))]),
 				Html.h3("Review conversation", "conversation-title"),
-				Html.div_attrs([Engine.class("conversation"), Engine.attr("data-part", "conversation")], [Engine.each(pane.map2(model.signal(), |shown, state| Model.overall_comments(state, shown)), |note| note.comment, |note| Liton.comment(model.lift_row(), note.field(|shown| shown).map2(id.lift_row(), |shown, pane_id| { pane_id, note: shown })))]),
+				Html.div_attrs([Engine.class("conversation"), Engine.attr("data-part", "conversation")], [Engine.each(pane.map2(model.signal(), |shown, state| Model.overall_comments(state, shown)).map(|drawn| Engine.Rows.distinct(drawn, |note| note.comment)), |note| Liton.comment(model.lift_row(), note.field(|shown| shown).map2(id.lift_row(), |shown, pane_id| { pane_id, note: shown })))]),
 				Html.form(
 					"Add to the review conversation",
 					[Engine.class("review-overall"), Engine.on("submit", model.update_by(id, Model.comment_overall))],
@@ -4677,7 +4639,7 @@ Liton := [].{
 					],
 				),
 				Spinner.or_text(files.map(|listed| if (listed == Loading) Loading else Said(if (listed == Files([])) "No changes." else "")), Pane, [Engine.class("missing")]),
-				Html.ul([Engine.class("git-files git-tree"), Engine.attr("data-part", "files")], [Engine.each(pane.map2(model.signal(), |shown, state| Model.review_tree(state, shown)), |row| if (row.folder) "folder:${row.path}" else row.path, |row| Liton.review_file_row(model, id, row))]),
+				Html.ul([Engine.class("git-files git-tree"), Engine.attr("data-part", "files")], [Engine.each(pane.map2(model.signal(), |shown, state| Model.review_tree(state, shown)).map(|drawn| Engine.Rows.distinct(drawn, |row| if (row.folder) "folder:${row.path}" else row.path)), |row| Liton.review_file_row(model, id, row))]),
 			],
 		)
 	}
@@ -4780,7 +4742,7 @@ Liton := [].{
 	code_view = |model, id, class, rows|
 		Html.div_attrs(
 			[Engine.class_s(class)],
-			[Engine.each(rows.map(Model.code_chunks), |chunk| chunk.key, |chunk| Liton.code_chunk(model, id, chunk))],
+			[Engine.each(rows.map(Model.code_chunks).map(|drawn| Engine.Rows.distinct(drawn, |chunk| chunk.key)), |chunk| Liton.code_chunk(model, id, chunk))],
 		)
 
 	## A chunk of a code view's rows (`Model.code_chunks`), drawn once it
@@ -4810,8 +4772,7 @@ Liton := [].{
 			[Engine.class("code-rows")],
 			[
 				Engine.each(
-					rows,
-					|row| row.key,
+					rows.map(|drawn| Engine.Rows.distinct(drawn, |row| row.key)),
 					|row| {
 						model = model0.lift_row()
 						asked = |pick| row.field(|shown| (shown.path, pick(shown))).map2(id.lift_row(), |(path, picked), pane_id| { pane_id, path, picked })
@@ -4860,7 +4821,7 @@ Liton := [].{
 			[Engine.class("comment-composer"), Engine.attr("data-part", "composer"), Engine.on("submit", model.update(Model.submit_comment))],
 			[
 				Html.p_s(model.signal().map(|state| Liton.composing(state.composer)), [Engine.class("composer-title")]),
-				Html.textarea(Engine.const("Your comment"), model.signal().map(|state| state.composer.text), [Engine.attr("rows", "3"), Engine.attr("placeholder", "Comment, in Markdown"), Engine.ref("comment"), Engine.on_key({ keymap: Engine.const(Engine.Keymap.prevent(Engine.Chord.plain("Enter").primary())) }, model.set_value(|state, _| Commands.run_first(state, ["review.submit"])))], model.set_value(|state, text| { ..state, composer: { ..state.composer, text } })),
+				Html.textarea(Engine.const("Your comment"), model.signal().map(|state| state.composer.text), [Engine.attr("rows", "3"), Engine.attr("placeholder", "Comment, in Markdown"), Engine.ref("comment"), Engine.on_key({ keymap: Engine.const(Engine.Keymap.prevent([Engine.Chord.plain("Enter").with_ctrl(), Engine.Chord.plain("Enter").with_meta()])) }, model.set_value(|state, _| Commands.run_first(state, ["review.submit"])))], model.set_value(|state, text| { ..state, composer: { ..state.composer, text } })),
 				Html.div("comment-actions", [Html.submit_button("Comment", []), Html.button("Cancel", [], model.update(|state| { ..state, composer: Model.closed_composer }))]),
 			],
 		)
@@ -4914,7 +4875,7 @@ Liton := [].{
 
 	## A line's text, its runs in their classes (ui/Highlight.roc).
 	highlighted : Signal(ctx, Str), Signal(ctx, List(Highlight.Token)) -> Elem(ctx)
-	highlighted = |class, listed| Engine.element("span", [Engine.class_s(class)], [Engine.each(listed.map(|shown| shown.map_with_index(|token, index| { index: index.to_str(), token })), |keyed| keyed.index, |token| Html.span_s(token.field(|keyed| keyed.token.text), [Engine.class_s(token.field(|keyed| keyed.token.class))]))])
+	highlighted = |class, listed| Engine.element("span", [Engine.class_s(class)], [Engine.each(listed.map(|shown| shown.map_with_index(|token, index| { index: index.to_str(), token })).map(|drawn| Engine.Rows.distinct(drawn, |keyed| keyed.index)), |token| Html.span_s(token.field(|keyed| keyed.token.text), [Engine.class_s(token.field(|keyed| keyed.token.class))]))])
 
 	## A changed file: its path, which picks it, how it changed and by how many
 	## lines.
@@ -5030,8 +4991,7 @@ Liton := [].{
 					[Engine.class("commits")],
 					[
 						Engine.each(
-							git.map(|known| known.commits),
-							|commit| commit.sha,
+							git.map(|known| known.commits).map(|drawn| Engine.Rows.distinct(drawn, |commit| commit.sha)),
 							|row|
 								Html.li(
 									[Engine.class("commit")],
@@ -5049,8 +5009,7 @@ Liton := [].{
 											[Engine.class("git-files")],
 											[
 												Engine.each(
-													row.field(|commit| commit.files),
-													|file| file.path,
+													row.field(|commit| commit.files).map(|drawn| Engine.Rows.distinct(drawn, |file| file.path)),
 													|file_row| {
 														asked = file_row.key().map2(row.key().lift_row(), |path, sha| { path, sha }).map2(id.lift_row().lift_row(), |{ path, sha }, pane_id| { path, sha, pane_id })
 														picked = asked.map2(model.signal().lift_row().lift_row(), |{ path, sha, pane_id }, state| Model.git_pane(state, pane_id).scope == Commit(sha) and Model.git_pane(state, pane_id).file == Selected(path))
@@ -5155,7 +5114,7 @@ Liton := [].{
 			"rooms-nav",
 			[
 				Html.text_input(Engine.const("Search rooms"), "search", model0.signal().map(|state| state.room_search), [Engine.class("room-search"), Engine.ref("rooms-search"), Engine.attr("placeholder", "Search rooms"), Engine.attr("autocomplete", "off")], model0.set_value(|state, typed| { ..state, room_search: typed })),
-				Html.ul([Engine.class("room-list"), Engine.attr("data-part", "list")], [Engine.each(model0.signal().map(Model.room_rows), |row| row.key, |row| Liton.room_row(model0, row))]),
+				Html.ul([Engine.class("room-list"), Engine.attr("data-part", "list")], [Engine.each(model0.signal().map(Model.room_rows).map(|drawn| Engine.Rows.distinct(drawn, |row| row.key)), |row| Liton.room_row(model0, row))]),
 				Engine.when(model0.signal().map(|state| Model.room_rows(state).is_empty() and !state.rooms.is_empty()), || Html.p("No rooms match.", "missing"), || Engine.text("")),
 				# The unread rooms scrolled out of view, which it scrolls to.
 				Engine.when(
@@ -5183,8 +5142,7 @@ Liton := [].{
 							[Engine.class("room-list")],
 							[
 								Engine.each(
-									model0.signal().map(Model.archived_listed),
-									|room| room.id,
+									model0.signal().map(Model.archived_listed).map(|drawn| Engine.Rows.distinct(drawn, |room| room.id)),
 									|row| {
 										model = model0.lift_row()
 										Html.li(
@@ -5305,7 +5263,7 @@ Liton := [].{
 	## if you aren't in it, over its composer. Its pane's header names it.
 	room_main : State(PaneCtx, Model.State), State(PaneCtx, Conversation.Typed), Signal(PaneCtx, Str), Signal(PaneCtx, Str), Signal(PaneCtx, Rooms.Room) -> List(Elem(PaneCtx))
 	room_main = |model, typed, id, room_id, shown| {
-		messages = Engine.each(id.map2(model.signal(), |pane_id, state| Model.room_lines(state, pane_id)), |line| line.id, |row| Liton.room_message(model, id, row))
+		messages = Engine.each(id.map2(model.signal(), |pane_id, state| Model.room_lines(state, pane_id)).map(|drawn| Engine.Rows.distinct(drawn, |line| line.id)), |row| Liton.room_message(model, id, row))
 		Conversation.timeline(model, id, { class: "timeline room-timeline", part: "room", jump: "Jump to latest", earlier: Engine.const(Bool.False), loading: room_id.map2(model.signal(), |opened, state| !Model.room_loaded(state, opened, "")) }, [messages])
 			.concat([
 				Html.p_s(room_id.map2(model.signal(), |opened, state| Model.typing(state, opened, "")), [Engine.class("room-typing"), Engine.attr("role", "status"), Engine.test_id("room-typing")]),
@@ -5313,7 +5271,7 @@ Liton := [].{
 				Html.div(
 					"agents-working",
 					[
-						Engine.each(room_id.map2(model.signal(), |opened, state| Model.agents_working(state, opened)), |name| name, |name| Liton.avatar(name.key().map(|agent_name| { initial: Model.initial_of(agent_name), agent: Bool.True }))),
+						Engine.each(room_id.map2(model.signal(), |opened, state| Model.agents_working(state, opened)).map(|drawn| Engine.Rows.distinct(drawn, |name| name)), |name| Liton.avatar(name.key().map(|agent_name| { initial: Model.initial_of(agent_name), agent: Bool.True }))),
 						Html.span_s(room_id.map2(model.signal(), |opened, state| Liton.working_text(Model.agents_working(state, opened))), [Engine.attr("role", "status"), Engine.test_id("agents-working")]),
 					],
 				),
@@ -5355,8 +5313,7 @@ Liton := [].{
 					[Engine.class("note-list"), Engine.attr("data-part", "notes")],
 					[
 						Engine.each(
-							room_id.map2(model.signal(), |shown, state| Model.room_notes_shown(state, shown)),
-							|note| note.id,
+							room_id.map2(model.signal(), |shown, state| Model.room_notes_shown(state, shown)).map(|drawn| Engine.Rows.distinct(drawn, |note| note.id)),
 							|row|
 								Html.li(
 									[Engine.class_s(row.field(|note| if (note.pending) "note pending" else "note")), Engine.attr("data-part", "note")],
@@ -5381,8 +5338,7 @@ Liton := [].{
 			[Engine.class("member-list"), Engine.attr("data-part", "list")],
 			[
 				Engine.each(
-					room_id.map2(model.signal(), |shown, state| Model.room_people(state, shown)),
-					|person| person.id,
+					room_id.map2(model.signal(), |shown, state| Model.room_people(state, shown)).map(|drawn| Engine.Rows.distinct(drawn, |person| person.id)),
 					|row|
 						Html.li(
 							[Engine.class_s(row.field(|person| if (person.agent) "member agent" else "member")), Engine.attr("data-part", "member")],
@@ -5409,7 +5365,7 @@ Liton := [].{
 	room_thread = |model, typed, id, opened, title| {
 		# A Thread pane's header has its title and × in its place.
 		header = if (title.is_empty()) [] else [Html.div("room-header", [Html.span_s(Engine.const(title), [Engine.class("room-title")]), Liton.icon_button(Engine.const("Close the thread"), "icon dismiss", model.update_by(id, |state, pane_id| Model.open_thread(state, { pane_id, root: "" })))])]
-		replies = Engine.each(id.map2(model.signal(), |pane_id, state| Model.thread_lines(state, pane_id)), |line| line.id, |row| Liton.room_message(model, id, row))
+		replies = Engine.each(id.map2(model.signal(), |pane_id, state| Model.thread_lines(state, pane_id)).map(|drawn| Engine.Rows.distinct(drawn, |line| line.id)), |row| Liton.room_message(model, id, row))
 		Html.section(
 			if (title.is_empty()) "Thread messages" else title,
 			"room-thread-pane",
@@ -5417,7 +5373,7 @@ Liton := [].{
 				.concat(Conversation.timeline(model, id.map(|pane_id| "${pane_id}/thread"), { class: "timeline room-timeline", part: "thread", jump: "Jump to latest reply", earlier: Engine.const(Bool.False), loading: opened.map2(model.signal(), |{ room_id, root, .. }, state| !Model.room_loaded(state, room_id, root)) }, [replies]))
 				.concat([
 					Html.p_s(opened.map2(model.signal(), |{ room_id, root, .. }, state| Model.typing(state, room_id, root)), [Engine.class("room-typing"), Engine.attr("role", "status"), Engine.test_id("thread-typing")]),
-					Html.div("thread-progress", [Engine.each(id.map2(model.signal(), |pane_id, state| Model.thread_progress(state, pane_id)), |shown| shown.member, |row| Liton.agent_progress(model, id, row))]),
+					Html.div("thread-progress", [Engine.each(id.map2(model.signal(), |pane_id, state| Model.thread_progress(state, pane_id)).map(|drawn| Engine.Rows.distinct(drawn, |shown| shown.member)), |row| Liton.agent_progress(model, id, row))]),
 					Liton.room_composer(model, typed, id, Thread, Engine.const("Reply in the thread")),
 				]),
 		)
@@ -5441,7 +5397,7 @@ Liton := [].{
 				),
 				Html.ul(
 					[Engine.class("agent-steps")],
-					[Engine.each(row.field(|shown| shown.steps), |step| step.key, |step| Html.li([], [Engine.text_s(step.field(|shown| shown.text))]))],
+					[Engine.each(row.field(|shown| shown.steps).map(|drawn| Engine.Rows.distinct(drawn, |step| step.key)), |step| Html.li([], [Engine.text_s(step.field(|shown| shown.text))]))],
 				),
 			],
 		)
@@ -5502,8 +5458,7 @@ Liton := [].{
 					"room-reactions",
 					[
 						Engine.each(
-							row.field(|line| line.reactions),
-							|reaction| reaction.emoji,
+							row.field(|line| line.reactions).map(|drawn| Engine.Rows.distinct(drawn, |reaction| reaction.emoji)),
 							|reaction|
 								Html.button_s(
 									reaction.field(|shown| "${shown.emoji} ${shown.count.to_str()}"),
@@ -5523,8 +5478,7 @@ Liton := [].{
 							"message-actions",
 							[
 								Engine.each(
-									row.field(|line| Liton.reaction_choices.drop_if(|emoji| line.reactions.any(|reaction| reaction.emoji == emoji))),
-									|emoji| emoji,
+									row.field(|line| Liton.reaction_choices.drop_if(|emoji| line.reactions.any(|reaction| reaction.emoji == emoji))).map(|drawn| Engine.Rows.distinct(drawn, |emoji| emoji)),
 									|choice| Html.button_s(choice.key(), [Engine.class("react"), Html.aria_label_s(choice.key().map(|emoji| "React with ${emoji}"))], model.lift_row().update_by(choice.key().map2(row.key().lift_row().map2(id.lift_row().lift_row(), |message_id, pane_id| { message_id, pane_id }), |emoji, { message_id, pane_id }| { pane_id, message_id, emoji, mine: Bool.False }), Model.toggle_reaction)),
 								),
 								Engine.when(row.field(|line| line.threaded), || Html.button("Reply", [Engine.class("reply"), Html.aria_label("Reply in the thread")], model.update_by(row.key().map2(id.lift_row(), |root, pane_id| { pane_id, root }), Model.open_thread)), || Engine.text("")),
@@ -5546,7 +5500,7 @@ Liton := [].{
 						Html.div(
 							"room-thread",
 							[
-								Engine.each(row.field(|line| line.participants), |person| person.name, |person| Liton.avatar(person.field(|shown| { initial: shown.initial, agent: shown.agent }))),
+								Engine.each(row.field(|line| line.participants).map(|drawn| Engine.Rows.distinct(drawn, |person| person.name)), |person| Liton.avatar(person.field(|shown| { initial: shown.initial, agent: shown.agent }))),
 								Html.button_s(row.field(Liton.replies_text), [Engine.test_id("room-replies")], model.update_by(row.key().map2(id.lift_row(), |root, pane_id| { pane_id, root }), Model.open_thread)),
 								Html.span_s(
 									row.key().map2(id.lift_row(), |root, pane_id| { pane_id, root }).map2(model.signal(), |asked, state| Model.thread_mentions(state, asked)).map(|count| if (count == 0) "" else "@${count.to_str()}"),
@@ -5741,8 +5695,7 @@ Liton := [].{
 			"markdown",
 			[
 				Engine.each(
-					blocks,
-					|block| block.key,
+					blocks.map(|drawn| Engine.Rows.distinct(drawn, |block| block.key)),
 					|row| {
 						model = model0.lift_row()
 						key = key0.lift_row().map2(row.key(), |entry, index| "${entry}/${index}")
@@ -5767,7 +5720,7 @@ Liton := [].{
 																Engine.element(
 																	"tbody",
 																	[],
-																	[Engine.each(row.field(|block| block.table.rows.map_with_index(|row_cells, index| { index: index.to_str(), row_cells })), |keyed| keyed.index, |table_row| Engine.element("tr", [], [Liton.cells("td", "cell", table_row.field(|keyed| keyed.row_cells))]))],
+																	[Engine.each(row.field(|block| block.table.rows.map_with_index(|row_cells, index| { index: index.to_str(), row_cells })).map(|drawn| Engine.Rows.distinct(drawn, |keyed| keyed.index)), |table_row| Engine.element("tr", [], [Liton.cells("td", "cell", table_row.field(|keyed| keyed.row_cells))]))],
 																),
 															],
 														),
@@ -5783,8 +5736,7 @@ Liton := [].{
 													attrs("md-list"),
 													[
 														Engine.each(
-															row.field(|block| block.items.map_with_index(|item, index| { index: index.to_str(), item })),
-															|keyed| keyed.index,
+															row.field(|block| block.items.map_with_index(|item, index| { index: index.to_str(), item })).map(|drawn| Engine.Rows.distinct(drawn, |keyed| keyed.index)),
 															|item| Html.li([Engine.class("md-item"), Engine.attr_s("style", item.field(|keyed| "--depth: ${keyed.item.depth.to_str()}"))], [Html.span_s(item.field(|keyed| keyed.item.marker), [Engine.class("md-marker")]), Engine.element("span", [], [Liton.spans(item.field(|keyed| keyed.item.spans))])]),
 														),
 													],
@@ -5803,8 +5755,7 @@ Liton := [].{
 	cells : Engine.Tag, Str, Signal(ctx, List(Markdown.Cell)) -> Elem(ctx)
 	cells = |tag, role, listed|
 		Engine.each(
-			listed.map(|shown| shown.map_with_index(|cell, index| { index: index.to_str(), cell })),
-			|keyed| keyed.index,
+			listed.map(|shown| shown.map_with_index(|cell, index| { index: index.to_str(), cell })).map(|drawn| Engine.Rows.distinct(drawn, |keyed| keyed.index)),
 			|cell| Engine.element(tag, [Engine.attr("role", role), Engine.class_s(cell.field(|keyed| if (keyed.cell.align.is_empty()) "md-cell" else "md-cell align-${keyed.cell.align}"))], [Liton.spans(cell.field(|keyed| keyed.cell.spans))]),
 		)
 
@@ -5813,8 +5764,7 @@ Liton := [].{
 	spans : Signal(ctx, List(Markdown.Span)) -> Elem(ctx)
 	spans = |listed|
 		Engine.each(
-			listed.map(|shown| shown.map_with_index(|span, index| { index: index.to_str(), span })),
-			|keyed| keyed.index,
+			listed.map(|shown| shown.map_with_index(|span, index| { index: index.to_str(), span })).map(|drawn| Engine.Rows.distinct(drawn, |keyed| keyed.index)),
 			|row|
 				Engine.element(
 					"span",
@@ -5863,8 +5813,7 @@ Liton := [].{
 							[],
 							[
 								Engine.each(
-									code.map(|shown| shown.lines.map_with_index(|tokens, index| { index: index.to_str(), tokens })),
-									|keyed| keyed.index,
+									code.map(|shown| shown.lines.map_with_index(|tokens, index| { index: index.to_str(), tokens })).map(|drawn| Engine.Rows.distinct(drawn, |keyed| keyed.index)),
 									|line| Liton.highlighted(Engine.const("line"), line.field(|keyed| keyed.tokens)),
 								),
 							],
@@ -5941,8 +5890,7 @@ Liton := [].{
 					"sent-files",
 					[
 						Engine.each(
-							files,
-							|file| file.key,
+							files.map(|drawn| Engine.Rows.distinct(drawn, |file| file.key)),
 							|row| {
 								href = row.field(|file| file.href)
 								name = row.field(|file| file.name)
@@ -6004,8 +5952,7 @@ Liton := [].{
 							"sent-files",
 							[
 								Engine.each(
-									chips,
-									|chip| chip.key,
+									chips.map(|drawn| Engine.Rows.distinct(drawn, |chip| chip.key)),
 									|row| {
 										name = row.field(|chip| chip.name)
 										href = row.field(|chip| chip.href)
@@ -6067,8 +6014,7 @@ Liton := [].{
 			"composer-attachments",
 			[
 				Engine.each(
-					id.map2(model.signal(), |pane_id, state| Model.attachments_of(state, pane_id)),
-					|kept| kept.id.to_str(),
+					id.map2(model.signal(), |pane_id, state| Model.attachments_of(state, pane_id)).map(|drawn| Engine.Rows.distinct(drawn, |kept| kept.id.to_str())),
 					|row| {
 						name = row.field(|kept| Model.attachment_name(kept.attachment))
 						Html.div(

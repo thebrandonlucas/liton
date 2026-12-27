@@ -11,9 +11,13 @@ Docs := [].{
 	## `Command`, which this Roc doesn't resolve
 	## (https://github.com/roc-lang/roc/issues/13018, fixed by
 	## https://github.com/roc-lang/roc/pull/13082). A Roc nightly after
-	## 2026-11-15 allows adding them.
+	## 2026-11-15 allows adding them. The UI is left out too: from roc-signals
+	## 0.10.0, `roc docs` of an app on it fails, since a comment in its engine's
+	## EngineHost.roc links `[Remote]`, which that module doesn't define (it is
+	## `Engine.Remote`). Not reported upstream yet; a roc-signals release that
+	## fixes the link allows adding "ui" back.
 	documented : List(Str)
-	documented = ["capabilities", "setup", "transformers", "providers/mock", "providers/paseo", "providers/remote", "providers/local-speech", "daemon", "ui"]
+	documented = ["capabilities", "setup", "transformers", "providers/mock", "providers/paseo", "providers/remote", "providers/local-speech", "daemon"]
 
 	## Each of `documented` into its directory under `output`, the UI's with
 	## `roc_ui` and the rest with `roc`, and `output`'s index.html.
