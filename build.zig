@@ -293,7 +293,7 @@ fn addUiBuild(
     build_ui.addFileArg(devtool);
     build_ui.addArgs(&.{ "ui", roc_ui });
     const www = build_ui.addOutputDirectoryArg("www");
-    for ([_][]const u8{ "runtime.mjs", "environment.mjs", "startup.mjs", "worker.mjs" }) |file| build_ui.addFileArg(roc_signals.path(file));
+    for ([_][]const u8{ "runtime.mjs", "environment.mjs", "startup.mjs", "file-service.mjs", "handoffs.mjs", "worker.mjs" }) |file| build_ui.addFileArg(roc_signals.path(file));
     build_ui.addArg(if (dev) "--opt=dev" else "--opt=size");
     if (!specialize or dev) build_ui.addArg("--specialize=no");
     addRocAppInputs(b, build_ui, sources, roc_ui, "ui/main.roc");
@@ -334,7 +334,7 @@ pub fn build(b: *std.Build) void {
     }
 
     // The UI's platform's release bundle, the one ui/main.roc names, for the
-    // runtime.mjs and the environment.mjs, startup.mjs and worker.mjs it loads.
+    // runtime.mjs and the other modules it loads.
     const roc_signals = b.dependency("roc_signals_platform", .{});
 
     const check_step = b.step("check", "Run formatting and static checks");

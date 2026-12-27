@@ -467,7 +467,7 @@ Liton := [].{
 			|wanted| wanted.map_ok(|asked| [Liton.call(Json.to_str({ capability: "chat.v1", request: ListHistory({ search: asked.search, cursor: asked.cursor, limit: History.page_size }) }))]) ?? [],
 			model.on_result(|state, wanted, res| wanted.map_ok(|asked| Model.history_listed(state, asked, res ?? "")) ?? state),
 		),
-		Engine.watch(model.signal().map(Model.needs_you), |count| [Engine.command(Title(if (count == 0) "liton" else "(${count.to_str()}) liton"))], Engine.ignore({})),
+		Engine.watch(model.signal().map(Model.needs_you), |count| [Engine.command(Engine.title(if (count == 0) "liton" else "(${count.to_str()}) liton"))], Engine.ignore({})),
 		Engine.watch_changes(
 			model.signal().map(|state| state.outbox),
 			|outbox| [Liton.call(Json.to_str({ capability: "chat.v1", request: outbox.request }))],
@@ -504,7 +504,7 @@ Liton := [].{
 			),
 		),
 
-		Engine.watch(model.signal().map(|state| state.jump), |jump| [(jump.replace, Replace(jump.replace)), (jump.push, Push(jump.push)), (jump.panel, Focus(jump.panel))].keep_if(|(text, _)| !text.is_empty()).map(|(_, command)| Engine.command(command)), Engine.ignore({})),
+		Engine.watch(model.signal().map(|state| state.jump), |jump| [(jump.replace, Engine.replace(jump.replace)), (jump.push, Engine.push(jump.push)), (jump.panel, Focus(jump.panel))].keep_if(|(text, _)| !text.is_empty()).map(|(_, command)| Engine.command(command)), Engine.ignore({})),
 		# The browser's back and forward show the panel the URL names.
 		Engine.watch(
 			Engine.const({}),
@@ -559,13 +559,13 @@ Liton := [].{
 		),
 		Engine.watch_changes(
 			model.signal().map(|state| Json.to_str(Model.deck_snapshot(state))),
-			|text| [Engine.command(StorageSet(Liton.snapshot_key, text))],
+			|text| [Engine.command(Engine.storage_set(Local, { key: Liton.snapshot_key, value: text }))],
 			Engine.ignore({}),
 		),
-		Engine.watch_changes(model.signal().map(|state| Json.to_str(state.tickets.saved)), |text| [Engine.command(StorageSet(Liton.views_key, text))], Engine.ignore({})),
-		Engine.watch(model.signal().map(|state| state.surface), |surface| [Engine.command(StorageSet(Liton.surface_key, surface))], Engine.ignore({})),
-		Engine.watch_changes(model.signal().map(|state| state.review_desk.viewed), |viewed| [Engine.command(StorageSet(ReviewDesk.viewed_key, Json.to_str(viewed)))], Engine.ignore({})),
-		Engine.watch_changes(model.signal().map(|state| state.glass), |glass| [Engine.command(StorageSet(Liton.glass_key, if (glass) "on" else "off"))], Engine.ignore({})),
+		Engine.watch_changes(model.signal().map(|state| Json.to_str(state.tickets.saved)), |text| [Engine.command(Engine.storage_set(Local, { key: Liton.views_key, value: text }))], Engine.ignore({})),
+		Engine.watch(model.signal().map(|state| state.surface), |surface| [Engine.command(Engine.storage_set(Local, { key: Liton.surface_key, value: surface }))], Engine.ignore({})),
+		Engine.watch_changes(model.signal().map(|state| state.review_desk.viewed), |viewed| [Engine.command(Engine.storage_set(Local, { key: ReviewDesk.viewed_key, value: Json.to_str(viewed) }))], Engine.ignore({})),
+		Engine.watch_changes(model.signal().map(|state| state.glass), |glass| [Engine.command(Engine.storage_set(Local, { key: Liton.glass_key, value: if (glass) "on" else "off" }))], Engine.ignore({})),
 		# A trackpad's swipe across the page goes to the deck's next or
 		# previous surface, while nothing covers it.
 		Engine.watch(

@@ -123,13 +123,16 @@ Wallpaper := [].{
 			model.signal().map(|state| state.wallpaper),
 			|{ url, dim }|
 				[
-					Engine.command(StorageSet(Wallpaper.url_key, url)),
+					Engine.command(Engine.storage_set(Local, { key: Wallpaper.url_key, value: url })),
 					Engine.command(
-						StorageSet(
-							Wallpaper.dim_key,
-							match dim {
-								Dim(percent) => percent.to_str()
-								ThemeDim => ""
+						Engine.storage_set(
+							Local,
+							{
+								key: Wallpaper.dim_key,
+								value: match dim {
+									Dim(percent) => percent.to_str()
+									ThemeDim => ""
+								},
 							},
 						),
 					),

@@ -5,12 +5,12 @@
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
         .roc_signals_platform = .{
-            .url = "https://github.com/lukewilliamboswell/roc-signals/releases/download/0.7.0-rc1/EWXzR62Lkva6BKW4qbvpkHHEsR6ZswDBXi2sef7Sf9Mk.tar.zst",
-            .hash = "N-V-__8AAPMQbAABvoJd-7iXqcVMQvlTYfbt0tsqp2ppVKqy",
+            .url = "https://github.com/lukewilliamboswell/roc-signals/releases/download/0.8.0/G8My2GBMcF4b2bfFPXxuUgM1bCPYKD6GrmLxtxJNjZWA.tar.zst",
+            .hash = "N-V-__8AAHqxYwBJ1YmSsUQLT8Yzhjhp-GQwxQqWoVKxdJ6v",
         },
         .roc_signals_source = .{
-            .url = "https://github.com/lukewilliamboswell/roc-signals/archive/refs/tags/0.7.0-rc1.tar.gz",
-            .hash = "N-V-__8AADDEggDWfwd1wQICGWvO240zCZ_TqrSNn2_ojS7v",
+            .url = "https://github.com/lukewilliamboswell/roc-signals/archive/refs/tags/0.8.0.tar.gz",
+            .hash = "N-V-__8AAPLdpQD7yNefpY5Kl00BxefaH5Ygn93VsPncWMY6",
         },
     },
     .paths = .{""},
