@@ -514,9 +514,16 @@ function profile_costs(profile) {
 // to the frame after the box holds it, with the browser's own durations of
 // script, style and layout over the keys.
 async function type_into(page, profile, composer, text, timing) {
-  const shows = (typed) => `() => [...document.querySelectorAll(${JSON.stringify(composer)})].find((e) => e.checkVisibility())?.value === ${JSON.stringify(typed)}`;
+  // The box found once: a query of a long room's DOM at every check would
+  // cost more than the key.
+  const shows = (typed) => `() => __bench.box.value === ${JSON.stringify(typed)}`;
   await press_at(page, profile, await center_of(page, composer));
   await sleep(300);
+  // Nor do the load's waits check on: a room's page never shows a timeline.
+  await page.evaluate((composer) => {
+    window.__bench.box = [...document.querySelectorAll(composer)].find((e) => e.checkVisibility());
+    window.__bench.waits = [];
+  }, composer);
   const metrics = async () => Object.fromEntries((await page.send("Performance.getMetrics")).metrics.map((m) => [m.name, m.value]));
   const before = await metrics();
   const keys = [];
