@@ -609,8 +609,11 @@ Liton := [].{
 	]
 
 	## A call, its JSON `body` naming the capability and holding the request.
+	## It may carry a message's attachments, up to a call's 16 MB, which take
+	## more than a few seconds to send over a slow link, so it waits as long
+	## as the room's composer does before saying the daemon didn't answer.
 	call : Str -> Engine.Ask(Str, Engine.HttpError)
-	call = |body| Engine.http_body({ method: "POST", url: "/liton/v1/call", headers: [("Content-Type", "application/json")], body, timeout: Ms(5000) })
+	call = |body| Engine.http_body({ method: "POST", url: "/liton/v1/call", headers: [("Content-Type", "application/json")], body, timeout: Ms(60000) })
 
 	## Tiling's bar over the tiles: liton's name and, as status modules, what
 	## needs you, the agents running and Settings, which picks the preset (as
