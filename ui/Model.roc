@@ -1399,6 +1399,71 @@ Model := [].{
 	## What a session's composer chip switches.
 	Setting : [Mode, Model, Thinking]
 
+	## Each kind of agent's models as liton offers them. Claude's, named
+	## `claude-<family>-<major>[-<minor>]`, keep the two newest versions of
+	## each family (Opus, Sonnet, Fable, Haiku) with their 1M variants, each
+	## family's newest first, the families in the order the provider first
+	## lists them; one the provider names by its id alone, as one from
+	## Claude's settings, gets its family's name ("claude-opus-5-6" is
+	## "Opus 5.6"). Other models stay as listed.
+	recent_models : List(Chat.Agent) -> List(Chat.Agent)
+	recent_models = |kinds|
+		kinds.map(
+			|kind| {
+				models = kind.models ?? []
+				parsed = models.map_with_index(|offered, index| { offered, index, version: Model.claude_version(offered.id) })
+				distinct = |values| values.fold([], |so_far, value| if (so_far.contains(value)) so_far else so_far.append(value))
+				families = distinct(parsed.keep_oks(|entry| entry.version.map_ok(|version| version.family)))
+				later = |a, b| if (a > b) Before else if (a < b) After else Same
+				two_newest = |family| distinct(parsed.keep_oks(|entry| entry.version).keep_if(|version| version.family == family).map(|version| version.number)).sort_with(later).take_first(2)
+				number_of = |entry| entry.version.map_ok(|version| version.number) ?? 0
+				named = |entry|
+					match entry.version {
+						Ok(version) if entry.offered.label == entry.offered.id => { ..entry.offered, label: version.label }
+						_ => entry.offered
+					}
+				claude = families.join_map(
+					|family| {
+						kept = two_newest(family)
+						parsed
+							.keep_if(|entry| entry.version.map_ok(|version| version.family == family and kept.contains(version.number)) ?? Bool.False)
+							.sort_with(|a, b| if (number_of(a) != number_of(b)) later(number_of(a), number_of(b)) else later(b.index, a.index))
+							.map(named)
+					},
+				)
+				others = parsed.keep_if(|entry| entry.version.is_err()).map(|entry| entry.offered)
+				if (claude.is_empty()) kind else { ..kind, models: Ok(claude.concat(others)) }
+			},
+		)
+
+	## A Claude model id's family and version, as `claude-opus-5-6` is Opus 5.6
+	## (number 506), `claude-sonnet-5[1m]` Sonnet 5 1M and
+	## `claude-haiku-4-5-20251001` Haiku 4.5; its name, for one listed by id.
+	claude_version : Str -> Try({ family : Str, number : U64, label : Str }, [NotClaude])
+	claude_version = |id| {
+		wide = id.ends_with("[1m]")
+		parts = id.drop_suffix("[1m]").split_on("-")
+		# A version's part is a number of one or two digits; a date isn't.
+		small = |part| if (part.to_utf8().len() <= 2) U64.from_str(part).map_err(|_| NotClaude) else Err(NotClaude)
+		match parts {
+			["claude", family, major, .. as rest] if !family.is_empty() =>
+				match (small(major), rest.first().map_ok(small)) {
+					(Ok(whole), Ok(Ok(part))) => Ok({ family, number: whole * 100 + part, label: "${Model.family_name(family)} ${whole.to_str()}.${part.to_str()}${if (wide) " 1M" else ""}" })
+					(Ok(whole), _) => Ok({ family, number: whole * 100, label: "${Model.family_name(family)} ${whole.to_str()}${if (wide) " 1M" else ""}" })
+					_ => Err(NotClaude)
+				}
+			_ => Err(NotClaude)
+		}
+	}
+
+	## A model family's name, its first letter capitalized.
+	family_name : Str -> Str
+	family_name = |family|
+		match family.to_utf8() {
+			[first, .. as rest] if first >= 'a' and first <= 'z' => Str.from_utf8_lossy([first - 32].concat(rest))
+			_ => family
+		}
+
 	## The kind of agent a session runs, as its provider lists it.
 	agent_of : State, Chat.Session -> Try(Chat.Agent, [NotListed])
 	agent_of = |state, shown_session| state.agents.find_first(|kind| kind.provider == shown_session.provider and kind.agent == shown_session.agent).map_err(|_| NotListed)
@@ -2869,7 +2934,7 @@ Model := [].{
 			(RoomMessages(room_id), RoomEntry(entry)) => Model.logged(state, room_id, "", [entry])
 			(RoomThread({ room_id, root }), RoomEntry(entry)) => Model.logged(state, room_id, root, [entry])
 			(_, Listed(workspaces)) => Model.agent_defaults(Model.relisted({ ..state, listed: { ..state.listed, workspaces } }))
-			(_, Agents(listed)) => Model.agent_defaults({ ..state, agents: listed })
+			(_, Agents(listed)) => Model.agent_defaults({ ..state, agents: Model.recent_models(listed) })
 			(_, Tickets(listing)) => { ..state, tickets: TicketDesk.received(state.tickets, Listing(listing)) }
 			(_, Ticket(ticket)) => { ..state, tickets: TicketDesk.received(state.tickets, Opened(ticket)) }
 			(_, Links(links)) => { ..state, tickets: TicketDesk.received(state.tickets, Links(links)) }
@@ -7207,4 +7272,17 @@ expect {
 	file = |key, name| { key, name, href: "/liton/v1/room-files/${key}", image: Bool.False }
 	groups = Model.file_groups([file("f1", "leads.xlsx"), file("f2", "leads.pdf"), file("f3", "notes.txt"), file("f4", "leads.docx"), file("f5", "leads.pdf"), file("f6", "logo.zip")])
 	groups.map(|group| (group.name, group.formats.map(|format| (format.extension, format.preview)))) == [("leads", [("xlsx", "/liton/v1/room-files/f1/preview"), ("pdf", "/liton/v1/room-files/f2/preview"), ("docx", "/liton/v1/room-files/f4/preview")]), ("notes.txt", [("txt", "/liton/v1/room-files/f3/preview")]), ("leads.pdf", [("pdf", "/liton/v1/room-files/f5/preview")]), ("logo.zip", [("zip", "/liton/v1/room-files/f6/preview")])]
+}
+
+# Claude's models keep each family's two newest versions, newest first; one
+# named by its id alone, from Claude's settings, gets its family's name.
+expect {
+	listed = ["claude-opus-5-5=Opus 5.5", "claude-opus-5=Opus 5", "claude-fable-5-1=Fable 5.1", "claude-fable-5=Fable 5", "claude-opus-4-8[1m]=Opus 4.8 1M", "claude-opus-4-8=Opus 4.8", "claude-sonnet-5-5=Sonnet 5.5", "claude-sonnet-5=Sonnet 5", "claude-sonnet-5[1m]=Sonnet 5 1M", "claude-opus-4-6=Opus 4.6", "claude-haiku-5-5=Haiku 5.5", "claude-haiku-4-5-20251001=Haiku 4.5", "claude-fable-5-2=claude-fable-5-2", "claude-opus-5-6=claude-opus-5-6", "claude-sonnet-5-6=claude-sonnet-5-6"]
+	models = listed.map(|pair| pair.split_first("=").map_ok(|{ before, after }| { id: before, label: after, default: Bool.False, context_max: Err(Missing), thinking: [] }) ?? { id: pair, label: pair, default: Bool.False, context_max: Err(Missing), thinking: [] })
+	claude = { ..Chat.agent_kind({ provider: "paseo", agent: "claude" }), models: Ok(models) }
+	codex = { ..Chat.agent_kind({ provider: "paseo", agent: "codex" }), models: Ok([{ id: "gpt-6.1-sol", label: "GPT-6.1-Sol", default: Bool.True, context_max: Err(Missing), thinking: [] }]) }
+	offered = Model.recent_models([claude, codex])
+	offered.map(|kind| (kind.models ?? []).map(|model| model.label)) == [["Opus 5.6", "Opus 5.5", "Fable 5.2", "Fable 5.1", "Sonnet 5.6", "Sonnet 5.5", "Haiku 5.5", "Haiku 4.5"], ["GPT-6.1-Sol"]]
+		and Model.claude_version("claude-sonnet-5[1m]").map_ok(|version| (version.number, version.label)) == Ok((500, "Sonnet 5 1M"))
+		and Model.claude_version("gpt-6.1-sol").is_err()
 }

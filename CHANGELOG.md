@@ -56,6 +56,7 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Changed
 
+- A chat's and a new agent's model list offers the two newest versions of each Claude family (Opus, Sonnet, Fable, Haiku), newest first, rather than every model the provider knows, and names a model the provider lists by its id alone, as one set in Claude's settings ("claude-opus-5-6" is Opus 5.6). A chat on an older model still shows it.
 - Typing in a chat's or a room's composer keeps up with your keys: a key now redraws only the composer, not the whole page, however long the timelines open.
 - The browser UI runs on roc-signals 0.11.0, from 0.7.0-rc1, and liton builds with Roc 0.1.0, the first numbered Roc release, for the daemon and the UI alike, from nightly-2026-11-15. Ctrl+Enter and Cmd+Enter still send from the composer and a review comment on every system, and the daemon's answers to a call or a poll may hold up to 64 MB. Serve the UI's new runtime files, `file-service.mjs` and `handoffs.mjs`, beside `runtime.mjs`, as `zig build ui` does.
 - A room agent that couldn't answer says why in plain words, as "Scout's session stopped before it answered" or "Scout couldn't reach its agent service, so it couldn't answer", where it said "I couldn't answer: " and its agent service's error. When its agent service, such as Paseo while it restarts, couldn't be reached, it is asked again once by itself, a few seconds later.
