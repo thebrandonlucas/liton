@@ -206,6 +206,19 @@ try {
     await until("the prompt to clear", async () => !(await has("Chat", "div.permission")));
     await see("Chat", '.pane-header [data-testid="session-status"]', "idle");
   });
+  await step("a reply linking a file of the workspace shows it, to open and download from liton; a link to none stays text", async () => {
+    const composer = 'section[aria-label="Chat"] textarea[aria-label="Message"]';
+    await (await page.$(composer)).type("Share the deck");
+    await page.keyboard.press("Enter");
+    await see("Chat", '[data-testid="linked-file"]', "deck.html", 8000);
+    await see("Chat", ".markdown", "old one");
+    assert.ok(!(await has("Chat", '[data-testid="linked-file"]', "old-deck.html")));
+    const href = (name) => page.evaluate((name) => document.querySelector(`section[aria-label="Chat"] a[aria-label="${name}"]`)?.getAttribute("href"), name);
+    assert.equal(await href("Open deck.html"), "/liton/v1/workspace-files/notes/assets%2Fdeck.html?open");
+    const opened = await page.evaluate(async (address) => (await fetch(address)).text(), await href("Open deck.html"));
+    assert.ok(opened.includes("The login redirect, fixed"));
+    assert.equal(await href("Download deck.html"), "/liton/v1/workspace-files/notes/assets%2Fdeck.html");
+  });
   await step("New agent in a workspace shows it starting at once as its tab, then running", async () => {
     // The row may start and run within one poll, so watch for it starting.
     await page.evaluate(() => {

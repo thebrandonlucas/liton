@@ -578,11 +578,12 @@ Paseo := [].{
 		Ok({ agents: payload.entries.drop_if(|{ agent, .. }| agent.background == Ok(Bool.True)).map(Paseo.listed_session), next: if (payload.page_info.has_more) payload.page_info.next_cursor.map_err(|_| Missing) else Err(Missing) })
 	}
 
-	## Unarchives an agent: Paseo's `refresh_agent_request` lists it again and
-	## reloads it, and answers with an `agent_refreshed` status (see
-	## `refreshed`).
-	unarchive_request : Str, Str -> Str
-	unarchive_request = |agent_id, request_id| Json.to_str({ type: "session", message: { type: "refresh_agent_request", agentId: agent_id, requestId: request_id } })
+	## Reloads an agent: Paseo's `refresh_agent_request` lists it again if
+	## archived, stops its running turn, and starts its agent again on the
+	## conversation it kept, which reads its MCP servers and their sign-ins
+	## anew. Paseo answers with an `agent_refreshed` status (see `refreshed`).
+	refresh_request : Str, Str -> Str
+	refresh_request = |agent_id, request_id| Json.to_str({ type: "session", message: { type: "refresh_agent_request", agentId: agent_id, requestId: request_id } })
 
 	## Whether the status answering `request_id` says Paseo refreshed the
 	## agent, or why not.

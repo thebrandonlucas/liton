@@ -1,5 +1,6 @@
 ## Values the golden JSON files in tests/ hold.
 import Chat
+import Connections
 import Hosts
 import Limits
 import Manifest
@@ -29,6 +30,7 @@ Fixtures := [].{
 		ListHistory({ search: "", cursor: Err(Missing), limit: 50 }),
 		ListHistory({ search: "login", cursor: Ok("c2"), limit: 50 }),
 		Unarchive({ session_id: "s1" }),
+		Reconnect({ session_id: "s1" }),
 	]
 
 	responses : List(Chat.Response)
@@ -195,4 +197,29 @@ Fixtures := [].{
 		weeks: [{ provider: "paseo", source: "claude", account: "me@example.com", used_pct: 41, limit_pct: Ok(90), state: Ok, resets_at: Ok("2026-01-05T09:00:00.000Z") }],
 		five_hours: [],
 	}
+
+	## Each request of connections.v1, with an OAuth client secret written
+	## only, and its servers: one connected, one waiting for its sign-in, one
+	## failed and a claude.ai connector switched off.
+	connection_requests : List(Connections.Request)
+	connection_requests = [
+		Add({ name: "stripe", url: "https://mcp.stripe.com/", client_id: Err(Missing), client_secret: Err(Missing) }),
+		Add({ name: "gmail", url: "https://gmailmcp.googleapis.com/mcp/v1", client_id: Ok("1234.apps.googleusercontent.com"), client_secret: Ok("s3cret") }),
+		SignIn({ name: "stripe", redirect_uri: "https://liton.example/liton/v1/connections/callback" }),
+		FinishSignIn({ callback_url: "https://liton.example/liton/v1/connections/callback?code=c1&state=s1" }),
+		SignOut({ name: "stripe" }),
+		Remove({ name: "gmail" }),
+		Refresh,
+	]
+
+	connection_responses : List(Connections.Response)
+	connection_responses = [Accepted, SignInAt({ url: "https://access.stripe.com/mcp/oauth2/authorize?state=s1" }), Rejected("No MCP server named \"nosuch\"")]
+
+	connections : List(Connections.Connection)
+	connections = [
+		{ provider: "connections", name: "stripe", transport: "http", target: "https://mcp.stripe.com/", scope: "user", state: Connected },
+		{ provider: "connections", name: "gmail", transport: "http", target: "https://gmailmcp.googleapis.com/mcp/v1", scope: "user", state: NeedsSignIn },
+		{ provider: "connections", name: "notes", transport: "stdio", target: "notes-mcp", scope: "user", state: Failed("spawn notes-mcp ENOENT") },
+		{ provider: "connections", name: "claude.ai Google Drive", transport: "http", target: "https://drive.mcp.claude.com/mcp", scope: "claudeai", state: Off },
+	]
 }

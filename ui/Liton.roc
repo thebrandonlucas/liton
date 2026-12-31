@@ -5,6 +5,7 @@ import pf.Html
 import cap.Attention
 import cap.Capability
 import cap.Chat
+import cap.Connections
 import cap.Limits
 import cap.Manifest
 import cap.Protocol
@@ -32,6 +33,7 @@ import Wallpaper
 import Spinner
 import History
 import ChannelDesk
+import ConnectionDesk
 import HostDesk
 import LimitDesk
 import PeopleDesk
@@ -490,6 +492,7 @@ Liton := [].{
 						"open-folder" => Model.folder_answered(state, outbox.serial, res ?? "")
 						"schedules.v1" => Model.schedules_answered(state, outbox.serial, res ?? "")
 						"hosts.v1" => Model.hosts_answered(state, outbox.serial, res ?? "")
+						"connections.v1" => Model.connections_answered(state, outbox.serial, res ?? "")
 						"limits.v1" => Model.limits_answered(state, outbox.serial, res ?? "")
 						"usage.v1" => Model.usage_answered(state, outbox.serial, res ?? "")
 						"people.v1" => Model.people_answered(state, outbox.serial, res ?? "")
@@ -907,7 +910,7 @@ Liton := [].{
 								unlocked(|| Html.h3("App", "settings-group")),
 							]
 								.concat(Liton.settings_sections.map(|(section, title)| unlocked(|| Liton.section_button(model, section, title))))
-								.concat([unlocked(|| Html.h3("Host", "settings-group")), unlocked(|| Html.button_s(model.signal().map(|state| if (state.daemon.name.is_empty()) "This daemon" else state.daemon.name), [Html.flag("aria-pressed", model.signal().map(|state| state.settings_page.section == "host"))], model.update(|state| Model.show_section(state, "host")))), unlocked(|| Liton.section_button(model, "hosts", "Hosts")), unlocked(|| Liton.section_button(model, "usage", "Usage & limits")), Liton.section_button(model, "devices", "Passkeys & devices"), Engine.when(model.signal().map(|state| state.capabilities.contains(Capability.people_v1) and !state.locked), || Liton.section_button(model, "people", "People"), || Engine.text(""))])
+								.concat([unlocked(|| Html.h3("Host", "settings-group")), unlocked(|| Html.button_s(model.signal().map(|state| if (state.daemon.name.is_empty()) "This daemon" else state.daemon.name), [Html.flag("aria-pressed", model.signal().map(|state| state.settings_page.section == "host"))], model.update(|state| Model.show_section(state, "host")))), unlocked(|| Liton.section_button(model, "hosts", "Hosts")), unlocked(|| Liton.section_button(model, "usage", "Usage & limits")), Engine.when(model.signal().map(|state| state.capabilities.contains(Capability.connections_v1) and !state.locked), || Liton.section_button(model, "connections", "Connections"), || Engine.text("")), Liton.section_button(model, "devices", "Passkeys & devices"), Engine.when(model.signal().map(|state| state.capabilities.contains(Capability.people_v1) and !state.locked), || Liton.section_button(model, "people", "People"), || Engine.text(""))])
 								.concat([unlocked(|| Html.h3("Surface", "settings-group")), unlocked(|| Liton.section_button(model, "deck", "Deck")), unlocked(|| Liton.section_button(model, "surface", "Surface")), unlocked(|| Liton.section_button(model, "snapshot", "Snapshot"))]),
 						),
 						Html.div(
@@ -927,6 +930,7 @@ Liton := [].{
 								shown("host", || Liton.host_section(model)),
 								shown("hosts", || Liton.hosts_section(model)),
 								shown("usage", || Liton.usage_section(model)),
+								shown("connections", || Liton.connections_section(model)),
 								shown("devices", || Pairing.section(model)),
 								shown("people", || Liton.people_section(model)),
 								shown("deck", || Liton.deck_section(model)),
@@ -946,7 +950,7 @@ Liton := [].{
 
 	## The title of Settings' section `section`.
 	section_title : Str -> Str
-	section_title = |section| Liton.settings_sections.concat([("hosts", "Hosts"), ("usage", "Usage & limits"), ("devices", "Passkeys & devices"), ("people", "People"), ("deck", "Deck"), ("surface", "Surface"), ("snapshot", "Snapshot")]).find_first(|(id, _)| id == section).map_ok(|(_, title)| title) ?? section
+	section_title = |section| Liton.settings_sections.concat([("hosts", "Hosts"), ("usage", "Usage & limits"), ("connections", "Connections"), ("devices", "Passkeys & devices"), ("people", "People"), ("deck", "Deck"), ("surface", "Surface"), ("snapshot", "Snapshot")]).find_first(|(id, _)| id == section).map_ok(|(_, title)| title) ?? section
 
 	## Settings' Usage & limits: each account's windows, how much of each
 	## is used, the weekly one amber near the weekly limit and red past it,
@@ -1411,6 +1415,154 @@ Liton := [].{
 				),
 				Liton.host_dialog(model),
 			],
+		)
+	}
+
+	## Settings' Connections: the MCP servers set up for every agent on each
+	## host offering connections.v1, each with its state, Sign in (opening
+	## the server's page in a new tab), Sign out and Remove, shown at once;
+	## and adding one, from the servers people often add or by URL.
+	connections_section : State(Ctx, Model.State) -> Elem(Ctx)
+	connections_section = |model| {
+		desk = model.signal().map(|state| state.connections)
+		provider = model.signal().map(|state| state.providers.find_first(|listed| listed.capabilities.contains(Capability.connections_v1)).map_ok(|listed| listed.id) ?? "")
+		Html.div(
+			"settings-section",
+			[
+				Liton.settings_card(
+					"MCP servers",
+					[
+						Html.p("Set up for every agent and workspace on this daemon's machine. One sign-in serves them all: new sessions have it, and a running one once reconnected from its chat.", "help settings-row"),
+						Engine.each(
+							desk.map(ConnectionDesk.shown).map(|drawn| Engine.Rows.distinct(drawn, ConnectionDesk.key)),
+							|row| {
+								key = row.key()
+								state = model.signal().lift_row()
+								server = row.field(|kept| kept)
+								user_scope = server.map(|kept| kept.scope == "user")
+								Html.div(
+									"settings-row host-row connection-row",
+									[
+										Engine.element("span", [Engine.class_s(server.map(|kept| "host-dot ${ConnectionDesk.state_text(kept.state).dot}")), Engine.attr("aria-hidden", "true")], []),
+										Html.div(
+											"host-text",
+											[
+												Html.span_s(server.map(|kept| kept.name), [Engine.class("settings-row-title")]),
+												Html.p_s(
+													server.map2(
+														state,
+														|kept, shown| {
+															pending = ConnectionDesk.pending(shown.connections, kept)
+															Str.join_with([if (pending.is_empty()) ConnectionDesk.state_text(kept.state).word else pending, kept.target, ConnectionDesk.scope_text(kept.scope)].drop_if(Str.is_empty), " · ")
+														},
+													),
+													[Engine.class("help"), Engine.test_id("connection-detail")],
+												),
+											],
+										),
+										Engine.when(
+											server.map(|kept| Connections.signs_in(kept) and kept.state != Connected and kept.state != Off),
+											||
+												Engine.element(
+													"a",
+													[Engine.attr_s("href", server.map(ConnectionDesk.sign_in_href)), Engine.attr("target", "_blank"), Engine.attr("rel", "noopener"), Engine.class("button"), Html.aria_label_s(server.map(|kept| "Sign in to ${kept.name}")), Engine.on_click(model.lift_row().update_by(key, Model.signing_in_connection))],
+													[Engine.text("Sign in")],
+												),
+											|| Engine.text(""),
+										),
+										Engine.when(
+											server.map(|kept| Connections.signs_in(kept) and kept.state == Connected),
+											|| Html.button_s(Engine.const("Sign out"), [Html.aria_label_s(server.map(|kept| "Sign out of ${kept.name}"))], model.lift_row().update_by(key, Model.sign_out_connection)),
+											|| Engine.text(""),
+										),
+										Engine.when(
+											user_scope,
+											|| Html.button_s(Engine.const("Remove"), [Html.aria_label_s(server.map(|kept| "Remove ${kept.name}"))], model.lift_row().update_by(key, |shown, keyed| Model.remove_connection(shown, keyed, Bool.False))),
+											|| Engine.text(""),
+										),
+										Engine.when(
+											key.map2(state, |keyed, shown| shown.connections.removing == keyed),
+											||
+												Html.div(
+													"host-confirm",
+													[
+														Html.p_s(server.map(|kept| "Remove ${kept.name}? No agent on this machine will have it, and its sign-in is forgotten."), [Engine.class("help")]),
+														Html.button_s(server.map(|kept| "Yes, remove ${kept.name}"), [Engine.class("danger")], model.lift_row().update_by(key, |shown, keyed| Model.remove_connection(shown, keyed, Bool.True))),
+														Html.button("Keep it", [], model.lift_row().update(|shown| Model.with_connections(shown, |kept| { ..kept, removing: "" }))),
+													],
+												),
+											|| Engine.text(""),
+										),
+									],
+								)
+							},
+						),
+						Engine.when(desk.map(|shown| !shown.problem.is_empty()), || Html.div("settings-row", [Html.p_s(desk.map(|shown| shown.problem), [Engine.class("help limit-warning over"), Engine.test_id("connections-problem")])]), || Engine.text("")),
+						Engine.when(desk.map(|shown| ConnectionDesk.shown(shown).is_empty() and shown.problem.is_empty()), || Html.div("settings-row", [Html.p("No MCP servers yet, or the daemon is still asking for them.", "help")]), || Engine.text("")),
+						Html.div("settings-row", [Html.button("Check again", [], model.update_by(provider, Model.refresh_connections))]),
+					],
+				),
+				Liton.settings_card(
+					"Add a server",
+					[
+						Html.div(
+							"settings-row connection-known",
+							Connections.known.map(|known| Html.button(known.label, [], model.update_by(provider, |state, offering| Model.add_connection(state, offering, known.name))))
+								.append(Html.button("Another, by URL", [], model.update_by(provider, |state, offering| Model.add_connection(state, offering, "")))),
+						),
+						Html.p("It is set up for every folder, as `claude mcp add --scope user` does, then signed in to from its row.", "help settings-row"),
+					],
+				),
+				Liton.connection_dialog(model),
+			],
+		)
+	}
+
+	## The dialog adding an MCP server: its name and URL, and the OAuth
+	## client to sign in with where the server registers none, with the
+	## redirect URI that client needs.
+	connection_dialog : State(Ctx, Model.State) -> Elem(Ctx)
+	connection_dialog = |model| {
+		adder = model.signal().map(|state| state.connections.adder)
+		set = |change| model.set_value(|state, text| Model.with_connections(state, |desk| { ..desk, adder: change(desk.adder, text) }))
+		close = model.update(|state| Model.with_connections(state, |desk| { ..desk, adder: ConnectionDesk.closed }))
+		Engine.when(
+			adder.map(|shown| shown.open),
+			||
+				Html.div(
+					"palette-layer",
+					[
+						Html.div_attrs([Engine.class("palette-backdrop"), Engine.on_click(close)], []),
+						Html.section_attrs(
+							"MCP server",
+							[Engine.class("palette host-dialog"), Engine.attr("role", "dialog")],
+							[
+								Html.form(
+									"MCP server",
+									[Engine.on("submit", model.update(Model.save_connection))],
+									[
+										Html.h2("Add an MCP server", ""),
+										Html.text_input(Engine.const("Name"), "text", adder.map(|shown| shown.name), [Engine.attr("placeholder", "Name, such as stripe"), Engine.attr("autocomplete", "off"), Engine.attr("spellcheck", "false")], set(|shown, text| { ..shown, name: text })),
+										Html.text_input(Engine.const("URL"), "text", adder.map(|shown| shown.url), [Engine.attr("placeholder", "https://mcp.example.com/"), Engine.attr("autocomplete", "off"), Engine.attr("spellcheck", "false")], set(|shown, text| { ..shown, url: text })),
+										Html.p_s(adder.map(|shown| shown.note), [Engine.class("help")]),
+										Html.text_input(Engine.const("OAuth client ID"), "text", adder.map(|shown| shown.client_id), [Engine.attr("placeholder", "Only if the server needs one"), Engine.attr("autocomplete", "off"), Engine.attr("spellcheck", "false")], set(|shown, text| { ..shown, client_id: text })),
+										Html.text_input(Engine.const("OAuth client secret"), "password", adder.map(|shown| shown.client_secret), [Engine.attr("placeholder", "Only if the server needs one"), Engine.attr("autocomplete", "new-password")], set(|shown, text| { ..shown, client_secret: text })),
+										Html.p_s(model.signal().map(|state| "A secret is sent once, kept by the agent and never shown again. An OAuth client's redirect URI is ${state.people.address}${Connections.callback_path}."), [Engine.class("help")]),
+										Html.p_s(adder.map(|shown| shown.failed), [Engine.class("pair-failed"), Engine.attr("role", "alert"), Engine.test_id("connection-failed")]),
+										Html.div(
+											"host-actions",
+											[
+												Html.button("Cancel", [], close),
+												Html.button("Add", [Engine.attr("type", "submit"), Engine.class("primary")], model.update(Model.save_connection)),
+											],
+										),
+									],
+								),
+							],
+						),
+					],
+				),
+			|| Engine.text(""),
 		)
 	}
 
@@ -3647,6 +3799,7 @@ Liton := [].{
 			CopyId => "copy"
 			Archive => "archive"
 			Heartbeat => "heartbeat"
+			Reconnect => "reconnect"
 		}
 
 	## A Workspaces pane's form, while open in it: an agent to start in a
@@ -3754,6 +3907,7 @@ Liton := [].{
 											},
 									),
 									Liton.sent_files(row.field(|entry| Liton.files_of(entry.event))),
+									Liton.linked_files(row.field(|entry| entry.event).map2(shown.lift_row(), |event, { pane, state }| Model.linked_files(state, Model.session_of(state, pane), event))),
 								],
 							),
 					),
@@ -5915,6 +6069,41 @@ Liton := [].{
 													],
 												),
 										),
+									],
+								)
+							},
+						),
+					],
+				),
+			|| Engine.text(""),
+		)
+
+	## The files of its session's workspace an agent's reply links
+	## (`Model.linked_files`), each by its name and size, with Open where a
+	## browser shows it, in a new tab, and Download.
+	linked_files : Signal(ctx, List({ path : Str, name : Str, size : Str, download : Str, open : Str })) -> Elem(ctx)
+	linked_files = |files|
+		Engine.when(
+			files.map(|shown| !shown.is_empty()),
+			||
+				Html.div(
+					"linked-files",
+					[
+						Engine.each(
+							files.map(|drawn| Engine.Rows.distinct(drawn, |file| file.path)),
+							|row| {
+								name = row.field(|file| file.name)
+								Html.div_attrs(
+									[Engine.class("linked-file"), Engine.test_id("linked-file")],
+									[
+										Html.span_s(name.map(|shown| "📄 ${shown}"), [Engine.class("linked-file-name"), Engine.attr_s("title", row.field(|file| file.path))]),
+										Html.span_s(row.field(|file| file.size), [Engine.class("linked-file-size")]),
+										Engine.when(
+											row.field(|file| !file.open.is_empty()),
+											|| Engine.element("a", [Engine.attr_s("href", row.field(|file| file.open)), Engine.attr("target", "_blank"), Engine.attr("rel", "noopener"), Engine.class("linked-file-action"), Html.aria_label_s(name.map(|shown| "Open ${shown}"))], [Engine.text("Open")]),
+											|| Engine.text(""),
+										),
+										Engine.element("a", [Engine.attr_s("href", row.field(|file| file.download)), Engine.attr_s("download", name), Engine.class("linked-file-action"), Html.aria_label_s(name.map(|shown| "Download ${shown}"))], [Engine.text("Download")]),
 									],
 								)
 							},

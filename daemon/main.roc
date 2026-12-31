@@ -34,6 +34,9 @@
 ## 127.0.0.1 for 0.0.0.0): set it where Paseo runs elsewhere, as a name
 ## LITON_ALLOWED_HOSTS lists.
 ##
+## LITON_FILE_LIMIT_MB (default 50) is the largest file of a workspace the
+## daemon serves at /liton/v1/workspace-files/ (`workspace_file!`).
+##
 ## LITON_SETUP names the setup a Litonfile evaluates to (`liton setup`), by
 ## default liton.setup.json if there is one, or else liton's own
 ## (setup/Default.roc). It declares the remotes, the transformers and the
@@ -69,6 +72,13 @@
 ## (providers/local-speech/, rig/speech/): `sherpa=ws://127.0.0.1:6006` for
 ## sherpa-onnx's offline WebSocket server, or `whisper=http://127.0.0.1:8178`
 ## for whisper.cpp's whisper-server. Unset, voice.v1 isn't offered.
+##
+## LITON_CLAUDE names Claude Code's command, such as `claude`, to offer
+## connections.v1 for the MCP servers this machine's agents have for every
+## folder (see `ClaudeMcp`), run in the daemon's home with util-linux's
+## `setsid` from PATH. LITON_CONNECTIONS_DIR (default `<LITON_DB>.connections`)
+## keeps their listing and sign-ins, readable by the daemon's user alone.
+## Unset, connections.v1 isn't offered.
 app [Context, program] {
 	cap: "../capabilities/main.roc",
 	http: "https://github.com/roc-lang/http/releases/download/1.0.0/6ZUwqYhCS8PU9Mo6MF7oV82ET2o7KYb57CLKDq4cq4sS.tar.zst",
@@ -87,6 +97,7 @@ import pf.Http
 import pf.OsStr
 import pf.Path
 import pf.Server
+import pf.Sleep
 import pf.Sqlite
 import pf.Stderr
 import pf.Tcp
@@ -95,7 +106,9 @@ import http.Request
 import http.Response
 import cap.Capability
 import cap.Chat
+import cap.Connections
 import cap.Context as Focus
+import cap.Files
 import cap.Hosts
 import cap.People
 import cap.Manifest
@@ -130,6 +143,7 @@ import transformers.NeedsYou
 import transformers.Transformer
 import Auth
 import Base64
+import ClaudeMcp
 import Documents
 import McpFace
 import Office
@@ -149,8 +163,11 @@ import WebAuthn
 ## the owner's id, the person asking (the owner where no device
 ## need be), and what their role lets them do (`Access`), of the setup's
 ## roles; where an agent's session reaches the MCP face (`LITON_MCP_URL`);
-## and the directory the UI is served from.
-Context : { db : Sqlite.Db, allowed_hosts : List(Str), auth : Auth.Mode, mock : Mock.Parts, paseo : Try(PaseoDaemon, [Disabled]), summary_model : Try(Str, [Off]), speech : Try(LocalSpeech.Engine, [Disabled]), remotes : List(Remote.Endpoint), remote_interval_ms : I64, tickets_interval_ms : I64, transformers : List(Transformer.Part), setup : Setup.Offered, upstream : [Ask, Cached], asking : [Device(Str), Open], owner : Str, person : Str, rp_id : Str, verify : Str, roles : List(Setup.Role), access : Access, mcp_url : Str, ui_path : Str }
+## the directory the UI is served from; and the most bytes a file of a
+## workspace may hold to be served (`LITON_FILE_LIMIT_MB`, `workspace_file!`).
+## Where the daemon manages its machine's MCP servers, if it does
+## (`LITON_CLAUDE`), is `claude`.
+Context : { db : Sqlite.Db, allowed_hosts : List(Str), auth : Auth.Mode, mock : Mock.Parts, paseo : Try(PaseoDaemon, [Disabled]), summary_model : Try(Str, [Off]), speech : Try(LocalSpeech.Engine, [Disabled]), remotes : List(Remote.Endpoint), remote_interval_ms : I64, tickets_interval_ms : I64, transformers : List(Transformer.Part), setup : Setup.Offered, upstream : [Ask, Cached], asking : [Device(Str), Open], owner : Str, person : Str, rp_id : Str, verify : Str, roles : List(Setup.Role), access : Access, mcp_url : Str, ui_path : Str, file_limit_bytes : U64, claude : Try(Claude, [Disabled]) }
 
 ## Where the Paseo daemon is, and its password.
 PaseoDaemon : { host : Str, port : U16, password : Str }
@@ -230,7 +247,8 @@ init! = || {
 	hosts_seeded!(db, seeded_paseo.concat(seeded_remotes)) ? |_| Exit(3)
 	mcp_host = if (["0.0.0.0", ""].contains(host)) "127.0.0.1" else if (host == "::") "[::1]" else if (host.contains(":")) "[${host}]" else host
 	mcp_url = env_or!("LITON_MCP_URL", "http://${mcp_host}:${port.to_str()}/liton/v1/mcp")
-	context = hosted!({ db, allowed_hosts, auth, mock, paseo, summary_model, speech, remotes, remote_interval_ms, tickets_interval_ms, transformers, setup: Setup.offered(setup), upstream: Ask, asking: Open, owner, person: owner, rp_id: env_or!("LITON_RP_ID", "").trim(), verify: env_or!("LITON_VERIFY", verify_beside!()), roles: setup.roles, access: Operator, mcp_url, ui_path }) ? |_| Exit(3)
+	claude = checked!(claude_kept!(env_or!("LITON_CLAUDE", ""), env_or!("LITON_CONNECTIONS_DIR", "${db_path}.connections")))?
+	context = hosted!({ db, allowed_hosts, auth, mock, paseo, summary_model, speech, remotes, remote_interval_ms, tickets_interval_ms, transformers, setup: Setup.offered(setup), upstream: Ask, asking: Open, owner, person: owner, rp_id: env_or!("LITON_RP_ID", "").trim(), verify: env_or!("LITON_VERIFY", verify_beside!()), roles: setup.roles, access: Operator, mcp_url, ui_path, file_limit_bytes: (U64.from_str(env_or!("LITON_FILE_LIMIT_MB", "50")) ?? 50) * 1024 * 1024, claude }) ? |_| Exit(3)
 	# Each remote starts unasked, and its manifest is asked for at once.
 	Sqlite.execute!({ db, query: "DELETE FROM remotes;", params: {} }) ? |_| Exit(3)
 	Sqlite.execute!({ db, query: "INSERT INTO remotes (name) SELECT name FROM hosts WHERE kind = 'Liton';", params: {} }) ? |_| Exit(3)
@@ -394,10 +412,16 @@ routed! = |started, request, headers| {
 			Resource({ raw_path, .. }) => raw_path
 			_ => ""
 		}
+	# `?open`: a workspace's file to show in place (`workspace_file!`).
+	opened =
+		match request.target() {
+			Resource({ raw_query: Present(query), .. }) => query.split_on("&").contains("open")
+			_ => Bool.False
+		}
 	if path == "/liton/v1/tick" {
 		return ticked!(served, request, headers)
 	}
-	seen = if (path.starts_with("/liton/v1/") and !["/liton/v1/pair", "/liton/v1/invite", "/liton/v1/login/begin", "/liton/v1/login/finish"].contains(path)) signed_in!(served, headers)? else Ok(Open)
+	seen = if (path.starts_with("/liton/v1/") and !["/liton/v1/pair", "/liton/v1/invite", "/liton/v1/login/begin", "/liton/v1/login/finish", Connections.callback_path].contains(path)) signed_in!(served, headers)? else Ok(Open)
 	context = asked_by!(served, seen ?? Open)?
 	match (seen, request.method(), path) {
 		(_, POST, "/liton/v1/passkeys/register/begin") => register_begun!(context, request, headers, seen.is_ok())
@@ -424,8 +448,11 @@ routed! = |started, request, headers| {
 		(_, POST, "/liton/v1/login/finish") => login_finished!(context, request, headers)
 		(Ok(Device(id)), POST, "/liton/v1/logout") => logged_out!(context, id)
 		(_, POST, _) if path.starts_with(audio_route) => audio_chunk!(context, request, path.drop_prefix(audio_route))
+		(_, GET, _) if path == Connections.callback_path => sign_in_callback!(context, request, headers)
+		(_, GET, _) if path.starts_with(connections_route) => sign_in_page!(context, request, headers, path.drop_prefix(connections_route))
 		(_, GET, _) if path.starts_with(attachments_route) => attachment!(context, path.drop_prefix(attachments_route))
 		(_, GET, _) if path.starts_with(room_files_route) => room_file!(context, path.drop_prefix(room_files_route))
+		(_, GET, _) if path.starts_with(Files.route) => workspace_file!(context, path.drop_prefix(Files.route), opened)
 		(_, GET, _) if path.starts_with(TicketStore.image_route) => ticket_image!(context.db, path.drop_prefix(TicketStore.image_route))
 		_ => Ok(text(404, "Not found"))
 	}
@@ -1465,10 +1492,14 @@ route_allowed = |access, path|
 		allows(access, "voice.v1")
 	} else if path.starts_with(attachments_route) {
 		allows(access, "chat.v1")
+	} else if path.starts_with(connections_route) {
+		allows(access, "connections.v1")
 	} else if path.starts_with(room_files_route) {
 		allows(access, "rooms.v1")
 	} else if path.starts_with(TicketStore.image_route) {
 		allows(access, "tickets.v1")
+	} else if path.starts_with(Files.route) {
+		allows(access, "files.v1")
 	} else {
 		Bool.True
 	}
@@ -1525,11 +1556,11 @@ offered! = |context| Ok(offered(context, remotes_up!(context)?.fold([], |so_far,
 ## and the transformers whose capabilities they offer (see
 ## `Transformer.offered`).
 offered : Context, List(Manifest.Provider) -> Manifest.Offered
-offered = |{ mock, paseo, speech, transformers, .. }, remote_providers| {
+offered = |{ mock, paseo, speech, transformers, claude, .. }, remote_providers| {
 	local = [Mock.offering(mock)].drop_if(|provider| provider.capabilities.is_empty()).concat(if (paseo.is_ok()) [Paseo.provider] else []).concat(if (speech.is_ok()) [LocalSpeech.provider] else [])
 	# The daemon hosts review.v1 itself, for every context, while some provider offers the chat it sends reviews to.
 	chats = Manifest.capabilities({ protocol: Manifest.protocol, providers: local.concat(remote_providers) }).contains(Capability.chat_v1)
-	providers = local.concat(if (chats) [review_provider] else []).concat(remote_providers).append(rooms_provider).append(tickets_provider).append(hosts_provider).append(people_provider)
+	providers = local.concat(if (chats) [review_provider] else []).concat(remote_providers).append(rooms_provider).append(tickets_provider).append(hosts_provider).append(people_provider).concat(if (claude.is_ok()) [connections_provider] else [])
 	provided = Manifest.capabilities({ protocol: Manifest.protocol, providers })
 	offered_parts = Transformer.offered(transformers, provided)
 	{ protocol: Manifest.protocol, daemon: { id: "liton", name: "liton" }, providers, transformers: offered_parts.map(Transformer.declared), topics: Protocol.topics.keep_if(|topics| provided.contains(topics.capability)).concat(offered_parts.map(|part| part.offers)) }
@@ -1684,6 +1715,16 @@ called! = |context, body| {
 						Ok(Accepted)
 					}
 					Err(_) => Err(unanswered("usage.v1"))
+				}
+				Json.to_str(answer)
+			}
+			Ok(("connections.v1", _)) => {
+				decoded : Try(Protocol.Call(Connections.Request), _)
+				decoded = Json.parse(body)
+				answer : Protocol.Answer(Connections.Response)
+				answer = match (decoded, context.claude) {
+					(Ok({ request: asked, .. }), Ok(claude)) => connections_call!(context, claude, asked)?
+					_ => Err(unanswered("connections.v1"))
 				}
 				Json.to_str(answer)
 			}
@@ -2184,6 +2225,11 @@ update! = |context, wanted, subject| {
 			}
 		HostList => Ok(Protocol.snapshot(wanted, Hosts(hosts!(context.db)?)))
 		UsageReports => Ok(Protocol.snapshot(wanted, Reports(usage_reports!(context)?)))
+		ConnectionList =>
+			match context.claude {
+				Ok(claude) => connections_update!(context, claude, wanted)
+				Err(Disabled) => Ok(Protocol.failed(wanted, { code: Unsupported, message: "the daemon manages no MCP servers: set LITON_CLAUDE to Claude Code's command" }))
+			}
 		PeopleList => Ok(Protocol.snapshot(wanted, People(people!(context)?)))
 		PeopleAudit if context.access != Operator => Ok(Protocol.failed(wanted, { code: Refused, message: "only an operator follows the audit" }))
 		PeopleAudit => {
@@ -2362,7 +2408,19 @@ chat_call! = |context, provider, asked| {
 				}
 				PaseoSession(daemon) => {
 					request_id = "liton-unarchive-${now_ms!().to_str()}"
-					outcome = written!(daemon, Paseo.unarchive_request(session_id, request_id), request_id, Paseo.refreshed)
+					outcome = written!(daemon, Paseo.refresh_request(session_id, request_id), request_id, Paseo.refreshed)
+					forget_check!(db, "cycle")?
+					Ok(paseo_answer(outcome))
+				}
+				NoSession => Ok(no_session(session_id))
+			}
+		Reconnect({ session_id }) =>
+			match routed_provider!(context, provider, session_id)? {
+				# The mock's agents have no MCP servers to read again.
+				MockSession => Ok(Ok(Accepted))
+				PaseoSession(daemon) => {
+					request_id = "liton-reconnect-${now_ms!().to_str()}"
+					outcome = written!(daemon, Paseo.refresh_request(session_id, request_id), request_id, Paseo.refreshed)
 					forget_check!(db, "cycle")?
 					Ok(paseo_answer(outcome))
 				}
@@ -3774,6 +3832,7 @@ create_tables! = |db| {
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS attachments (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, message_id TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, mime_type TEXT NOT NULL, bytes BLOB NOT NULL, created_at INTEGER NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE INDEX IF NOT EXISTS attachments_by_session ON attachments (session_id);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS paseo_checks (what TEXT PRIMARY KEY, checked_at INTEGER NOT NULL);", params: {} })?
+	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS connection_sign_ins (state TEXT PRIMARY KEY, provider TEXT NOT NULL, name TEXT NOT NULL, directory TEXT NOT NULL, redirect_uri TEXT NOT NULL, started_at INTEGER NOT NULL);", params: {} })?
 	Sqlite.execute!({ db, query: "CREATE TABLE IF NOT EXISTS transformer_states (transformer TEXT PRIMARY KEY, state TEXT NOT NULL);", params: {} })?
 	# Settles and snoozes kept before transformers came are attention's state.
 	asides : List({ name : Str })
@@ -5009,16 +5068,8 @@ forwarded_workspaces! = |db, endpoint, provider, asked| {
 ## `remote_timeout_ms`, asked with the token its host keeps.
 remote_asked! : Sqlite.Db, Remote.Endpoint, [GET, POST], Str, Str => Try(Str, _)
 remote_asked! = |db, endpoint, method, what, body| {
-	kept : List({ secret : Str })
-	kept = Sqlite.query_many!({ db, query: "SELECT secret FROM hosts WHERE name = :name;", params: { name: endpoint.name }, limits: Sqlite.default_query_limits })?
 	asked = Request.from_method(if (method == GET) GET else POST).with_uri("${endpoint.url}/liton/v1/${what}").with_body(body.to_utf8()).with_timeout(TimeoutMilliseconds(remote_timeout_ms.to_u64_wrap()))
-	typed = if (method == GET) asked else asked.add_header("Content-Type", "application/json")
-	response = Http.send!(
-		match kept.first() {
-			Ok({ secret }) if secret != "" => typed.add_header("Authorization", "Bearer ${secret}")
-			_ => typed
-		},
-	)?
+	response = Http.send!(remote_signed!(db, endpoint, if (method == GET) asked else asked.add_header("Content-Type", "application/json"))?)?
 	if response.status() != 200 {
 		return Err(AnsweredStatus(response.status()))
 	}
@@ -5147,6 +5198,210 @@ kept! = |db, remote, update| {
 		}
 	Sqlite.execute!({ db, query: "DELETE FROM remote_pending WHERE remote = :remote AND capability = :capability AND topic = :topic;", params: { remote, capability: update.capability, topic: update.topic } })?
 	Sqlite.execute!({ db, query: "UPDATE remote_topics SET cursor = :cursor, error = :error, answered_at = :now, event = CASE WHEN :event = '' THEN event ELSE :event END WHERE remote = :remote AND capability = :capability AND topic = :topic;", params: { remote, capability: update.capability, topic: update.topic, cursor: update.cursor, error, now, event: snapshot } })
+}
+
+## connections.v1, which the daemon offers itself for its own machine's
+## Claude Code, where LITON_CLAUDE names it (see `ClaudeMcp`).
+connections_provider : Manifest.Provider
+connections_provider = { id: "connections", name: "Claude Code", capabilities: [Capability.connections_v1] }
+
+## Claude Code's command, and the directory its listing and sign-ins are
+## kept in, readable by the daemon's user alone.
+Claude : { command : Str, directory : Str }
+
+## How often, at most, the daemon asks Claude Code for its servers' states
+## while a poll follows them; at once after a change.
+connections_interval_ms : I64
+connections_interval_ms = 60_000
+
+## How long a sign-in waits for its callback, as `ClaudeMcp.sign_in_script`
+## does.
+sign_in_ms : I64
+sign_in_ms = 600_000
+
+## The servers of the daemon's machine, as its last listing told, asking
+## again in the background when due. Until a first listing, none, as
+## refreshing.
+connections_update! : Context, Claude, Protocol.Wanted => Try(Protocol.Update, _)
+connections_update! = |context, claude, wanted| {
+	if context.upstream == Ask and !recently_checked!(context.db, "connections", connections_interval_ms)? {
+		connections_probed!(claude)?
+	}
+	match Path.read_utf8!(Path.utf8("${claude.directory}/listing.out")) {
+		Err(_) => Ok({ ..Protocol.snapshot(wanted, Connections([])), events: [], cursor: wanted.after, refreshing: Ok(Bool.True) })
+		Ok(output) =>
+			match ClaudeMcp.listed(connections_provider.id, output) {
+				Ok(listed) => Ok(Protocol.snapshot(wanted, Connections(listed)))
+				Err(NoListing) => Ok(Protocol.failed(wanted, { code: Unavailable, message: "Claude Code couldn't list its MCP servers: ${ClaudeMcp.complaint(output)}" }))
+			}
+	}
+}
+
+## Asks Claude Code for its servers' states in the background, for the
+## topic to show once it answers (`ClaudeMcp.probe_script`).
+connections_probed! : Claude => Try({}, _)
+connections_probed! = |claude|
+	Cmd.new_str("setsid").args_str(["-f", "sh", "-c", ClaudeMcp.probe_script, "sh", claude.command, claude.directory, now_ms!().to_str(), ClaudeMcp.initialize, ClaudeMcp.status_request]).exec_cmd!()
+
+## Answers a connections.v1 call to the daemon's machine.
+connections_call! : Context, Claude, Connections.Request => Try(Protocol.Answer(Connections.Response), _)
+connections_call! = |context, claude, request| {
+	claude_said! = |args, secret| {
+		command = Cmd.new_str(claude.command).args_str(args).with_working_dir(Path.utf8(env_or!("HOME", "/"))).with_timeout_millis(30_000)
+		match (if (secret == "") command else command.env_str("MCP_CLIENT_SECRET", secret)).exec_output!() {
+			Ok(_) => {
+				connections_probed!(claude)?
+				Ok(Ok(Accepted))
+			}
+			Err(NonZeroExitCode({ stdout_utf8_lossy, stderr_utf8_lossy, .. })) => Ok(Ok(Rejected(ClaudeMcp.complaint("${stdout_utf8_lossy}\n${stderr_utf8_lossy}"))))
+			Err(err) => Ok(Ok(Rejected("Claude Code didn't run: ${Str.inspect(err)}")))
+		}
+	}
+	match request {
+		Add(new) =>
+			match Connections.added_problem(new) {
+				Err(why) => Ok(Ok(Rejected(why)))
+				Ok({}) => {
+					client = new.client_id.map_ok(|id| ["--client-id", id]) ?? []
+					secret = new.client_secret ?? ""
+					claude_said!(["mcp", "add", "--scope", "user", "--transport", "http"].concat(client).concat(if (secret == "") [] else ["--client-secret"]).concat([new.name, new.url]), secret)
+				}
+			}
+		Remove({ name }) => if (Connections.name_problem(name).is_ok()) claude_said!(["mcp", "remove", "--scope", "user", name], "") else Ok(Ok(Rejected("there is no server ${name}")))
+		SignOut({ name }) => if (Connections.name_problem(name).is_ok()) claude_said!(["mcp", "logout", name], "") else Ok(Ok(Rejected("there is no server ${name}")))
+		Refresh => {
+			connections_probed!(claude)?
+			Ok(Ok(Accepted))
+		}
+		SignIn({ name, redirect_uri }) => sign_in_started!(context, claude, name, redirect_uri)
+		FinishSignIn({ callback_url }) => sign_in_finished!(context, claude, callback_url)
+	}
+}
+
+## Starts the sign-in of the server `name` in the background, coming back
+## to `redirect_uri`, and answers its page once Claude Code tells it, keeping
+## its state to find it by when the browser comes back.
+sign_in_started! : Context, Claude, Str, Str => Try(Protocol.Answer(Connections.Response), _)
+sign_in_started! = |context, claude, name, redirect_uri| {
+	db = context.db
+	now = now_ms!()
+	expired : List({ directory : Str })
+	expired = Sqlite.query_many!({ db, query: "DELETE FROM connection_sign_ins WHERE started_at <= :since RETURNING directory;", params: { since: now - sign_in_ms }, limits: Sqlite.default_query_limits })?
+	for old in expired {
+		_ = Path.delete_all!(Path.utf8(old.directory))
+	}
+	if !(redirect_uri.starts_with("https://") or redirect_uri.starts_with("http://")) {
+		return Ok(Ok(Rejected("a sign-in comes back to an http:// or https:// URL, not \"${redirect_uri}\"")))
+	}
+	random : { id : Str }
+	random = Sqlite.query!({ db, query: "SELECT lower(hex(randomblob(16))) AS id;", params: {}, limits: Sqlite.default_query_limits })?
+	directory = "${claude.directory}/sign-in-${random.id}"
+	Path.create_dir!(Path.utf8(directory))?
+	Cmd.new_str("setsid").args_str(["-f", "sh", "-c", ClaudeMcp.sign_in_script, "sh", claude.command, directory, ClaudeMcp.initialize, ClaudeMcp.authenticate(name, redirect_uri)]).exec_cmd!()?
+	answered! = |tries| {
+		output = Path.read_utf8!(Path.utf8("${directory}/out")) ?? ""
+		match ClaudeMcp.answer(output, "authenticate") {
+			Answered(line) => ClaudeMcp.sign_in_page(line).map_err(|_| "Claude Code started no sign-in for ${name}: it may need none")
+			Failed(why) => Err(why)
+			Waiting if tries == 0 or (Path.is_file!(Path.utf8("${directory}/exited")) ?? Bool.False) => Err(ClaudeMcp.complaint(output))
+			Waiting => {
+				Sleep.millis!(200)
+				answered!(tries - 1)
+			}
+		}
+	}
+	match answered!(150) {
+		Ok(page) => {
+			state = page.state
+			Sqlite.execute!({ db, query: "INSERT INTO connection_sign_ins (state, provider, name, directory, redirect_uri, started_at) VALUES (:state, :provider, :name, :directory, :redirect_uri, :now) ON CONFLICT (state) DO NOTHING;", params: { state, provider: connections_provider.id, name, directory, redirect_uri, now } })?
+			Ok(Ok(SignInAt({ url: page.url })))
+		}
+		Err(why) => {
+			_ = Path.write_utf8!(Path.utf8("${directory}/callback"), "")
+			Ok(Ok(Rejected(why)))
+		}
+	}
+}
+
+## Hands the query of the URL a sign-in's browser came back to, with its
+## code, to the sign-in its state names, and answers once Claude Code kept the sign-in, or why not.
+sign_in_finished! : Context, Claude, Str => Try(Protocol.Answer(Connections.Response), _)
+sign_in_finished! = |context, claude, callback_url| {
+	db = context.db
+	waiting : List({ name : Str, directory : Str, redirect_uri : Str })
+	waiting = match ClaudeMcp.callback_state(callback_url) {
+		Ok(state) => Sqlite.query_many!({ db, query: "DELETE FROM connection_sign_ins WHERE state = :state AND started_at > :since RETURNING name, directory, redirect_uri;", params: { state, since: now_ms!() - sign_in_ms }, limits: Sqlite.default_query_limits })?
+		Err(NoState) => []
+	}
+	match waiting {
+		[{ name, directory, redirect_uri }] => {
+			# Claude Code takes the URL it sent the browser to, as it sent it.
+			query = (callback_url.split_first("?") ?? { before: "", after: "" }).after
+			Path.write_utf8!(Path.utf8("${directory}/callback.line"), "${ClaudeMcp.callback(name, "${redirect_uri}?${query}")}\n")?
+			Path.write_utf8!(Path.utf8("${directory}/callback"), "")?
+			finished! = |tries| {
+				output = Path.read_utf8!(Path.utf8("${directory}/out")) ?? ""
+				match ClaudeMcp.answer(output, "callback") {
+					Answered(_) => Ok({})
+					Failed(why) => Err(why)
+					Waiting if tries == 0 or (Path.is_file!(Path.utf8("${directory}/exited")) ?? Bool.False) => Err(ClaudeMcp.complaint(output))
+					Waiting => {
+						Sleep.millis!(200)
+						finished!(tries - 1)
+					}
+				}
+			}
+			outcome = finished!(150)
+			connections_probed!(claude)?
+			match outcome {
+				Ok({}) => Ok(Ok(Accepted))
+				Err(why) => Ok(Ok(Rejected(why)))
+			}
+		}
+		_ => Ok(Ok(Rejected("no sign-in is waiting for this callback: it may have taken over 10 minutes, or finished already")))
+	}
+}
+
+## Answers GET /liton/v1/connections/sign-in/<provider>/<name>: starts the
+## sign-in of the server `name` of `provider`, coming back to this daemon's
+## callback at the address the browser reached it, and sends the browser to
+## its page.
+sign_in_page! : Context, Server.Request, List({ name : Str, value : Str }), Str => Try(Response, _)
+sign_in_page! = |context, request, headers, rest| {
+	redirect_uri = "${ui_address(context, request, headers)}${Connections.callback_path}"
+	answer =
+		match (rest.split_last("/"), context.claude) {
+			(Ok({ before: provider, after: name }), Ok(claude)) if provider == connections_provider.id => connections_call!(context, claude, SignIn({ name, redirect_uri }))?
+			_ => Ok(Rejected("no host offers connections as ${rest}"))
+		}
+	match answer {
+		Ok(SignInAt({ url })) => Ok(Response.from_status(302).with_headers([{ name: "Location", value: url }, { name: "Cache-Control", value: "no-store" }]))
+		Ok(Rejected(why)) => Ok(text(409, "Couldn't start signing in: ${why}"))
+		_ => Ok(text(409, "Couldn't start signing in"))
+	}
+}
+
+## Answers GET /liton/v1/connections/callback, where a sign-in's page sends
+## the browser back: finishes the sign-in its state names and says how it
+## went.
+sign_in_callback! : Context, Server.Request, List({ name : Str, value : Str }) => Try(Response, _)
+sign_in_callback! = |context, request, headers| {
+	query =
+		match request.target() {
+			Resource({ raw_query: Present(raw), .. }) => raw
+			_ => ""
+		}
+	callback_url = "${ui_address(context, request, headers)}${Connections.callback_path}?${query}"
+	finished =
+		match context.claude {
+			Ok(claude) => sign_in_finished!(context, claude, callback_url)?
+			Err(Disabled) => Ok(Rejected("this daemon manages no MCP servers"))
+		}
+	match finished {
+		Ok(Accepted) => Ok(text(200, "Signed in. Every agent on this host has it now, in new sessions and those reconnected. You can close this tab.").add_header("Cache-Control", "no-store"))
+		Ok(Rejected(why)) => Ok(text(409, "Signing in didn't work: ${why}").add_header("Cache-Control", "no-store"))
+		_ => Ok(text(409, "Signing in didn't work"))
+	}
 }
 
 ## hosts.v1, which the daemon offers itself (see `offered`).
@@ -5306,6 +5561,25 @@ kept_private! = |path| {
 ## Where clients post an utterance's audio, `<utterance_id>/<seq>` after it.
 audio_route : Str
 audio_route = "/liton/v1/audio/voice.v1/"
+
+## Where a browser starts a server's sign-in, by its provider and name after
+## it (connections.v1).
+connections_route : Str
+connections_route = "/liton/v1/connections/sign-in/"
+
+## Claude Code's command LITON_CLAUDE names, and `directory`, made readable
+## by the daemon's user alone, to keep its listing and sign-ins in; unset
+## or `off`, the daemon manages no MCP servers.
+claude_kept! : Str, Str => Try(Try(Claude, [Disabled]), Str)
+claude_kept! = |command, directory|
+	if ["", "off"].contains(command.trim()) {
+		Ok(Err(Disabled))
+	} else {
+		match Cmd.exec_str!("sh", ["-c", "mkdir -p \"$1\" && chmod 700 \"$1\"", "sh", directory]) {
+			Ok({}) => Ok(Ok({ command: command.trim(), directory }))
+			_ => Err("liton: can't make ${directory}, for Claude Code's MCP servers (LITON_CONNECTIONS_DIR)")
+		}
+	}
 
 ## Where clients get a file a message was sent with, by its id after it.
 attachments_route : Str
@@ -5671,6 +5945,128 @@ header_file_name = |name| {
 }
 
 expect header_file_name("quote \"final\".pdf") == "quote final.pdf" and header_file_name("a\r\nSet-Cookie: x.txt") == "aSet-Cookie: x.txt" and header_file_name("\"") == "file" and header_file_name("Präsentation.pptx") == "Präsentation.pptx"
+
+## Answers GET /liton/v1/workspace-files/<context>/<path> (`Files.address`):
+## a file of a context's workspace as its provider reads it, within the
+## workspace, of `file_limit_bytes` at most, to download by its name; with
+## `?open`, as a browser shows it (`workspace_file_served`). A remote's
+## workspace's comes from the remote.
+workspace_file! : Context, Str, Bool => Try(Response, _)
+workspace_file! = |context, asked, opened|
+	match Files.addressed(asked) {
+		Err(NotAddress) => Ok(text(404, "no such file"))
+		Ok({ path, .. }) if Files.linked(path) != Ok(path) => Ok(text(404, "${path} is not a path within a workspace"))
+		Ok({ context: focus, path }) =>
+			match Remote.routed(context.remotes, Contents({ context: focus, path })) {
+				Ok({ endpoint, subject: Contents(theirs) }) => remote_file!(context, endpoint, "${Files.address(theirs.context, theirs.path)}${if (opened) "?open" else ""}")
+				_ =>
+					match workspace_bytes!(context, focus, path)? {
+						Ok(file) if file.bytes.len() <= context.file_limit_bytes => Ok(workspace_file_served(file, opened))
+						Ok(file) => Ok(text(413, "${path} holds ${file.bytes.len().to_str()} bytes, more than the ${context.file_limit_bytes.to_str()} the daemon serves"))
+						Err(TooLarge(size)) => Ok(text(413, "${path} holds ${size.to_str()} bytes, more than the ${context.file_limit_bytes.to_str()} the daemon serves"))
+						Err(Unreadable(why)) => Ok(text(404, why))
+					}
+			}
+	}
+
+## The file at `path` of a context's workspace, its name, type and bytes:
+## the mock's, or Paseo's, which refuses a path out of the workspace,
+## through `..` or a link, and is asked for no more than `file_limit_bytes`.
+workspace_bytes! : Context, Focus.Id, Str => Try(Try({ name : Str, mime_type : Str, bytes : List(U8) }, [TooLarge(U64), Unreadable(Str)]), _)
+workspace_bytes! = |context, focus, path| {
+	name = path.split_last("/").map_ok(|parts| parts.after) ?? path
+	match (located!(context, focus)?, context.paseo) {
+		(MockWorkspace(_), _) => Ok(Mock.bytes(path).map_ok(|bytes| { name, mime_type: workspace_file_type(name), bytes }).map_err(|_| Unreadable("no file ${path}")))
+		(PaseoDirectory(directory), Ok(daemon)) => {
+			{ connection, .. } = connected!(daemon, "liton-daemon-writes")?
+			request_id = "download-${now_ms!().to_str()}"
+			given = PaseoFiles.download_answer(exchange!(connection, PaseoFiles.download_request(directory, path, request_id), request_id)?, request_id)
+			_ = connection.write!(WebSocket.close(websocket_mask))
+			match given {
+				Err(Refused(why)) => Ok(Err(Unreadable(why)))
+				Err(err) => Err(err)
+				Ok({ size, .. }) if size > context.file_limit_bytes => Ok(Err(TooLarge(size)))
+				Ok({ token, name: kept_name, mime_type, .. }) => {
+					host = if (daemon.host.contains(":")) "[${daemon.host}]" else daemon.host
+					response = Http.send_with!(Request.from_method(GET).with_uri("http://${host}:${daemon.port.to_str()}/api/files/download?token=${token}").with_timeout(TimeoutMilliseconds(60_000)), Http.default_config.with_max_response_bytes(context.file_limit_bytes))?
+					Ok(if (response.status() == 200) Ok({ name: kept_name, mime_type, bytes: response.body() }) else Err(Unreadable("Paseo answered ${response.status().to_str()} for ${path}")))
+				}
+			}
+		}
+		_ => Ok(Err(Unreadable("${Focus.to_str(focus)} has no workspace here")))
+	}
+}
+
+## A file as a remote serves it at `address`, with the headers that say
+## how to show it, the remote asked with the token its host keeps.
+remote_file! : Context, Remote.Endpoint, Str => Try(Response, _)
+remote_file! = |context, endpoint, address| {
+	asked = Request.from_method(GET).with_uri("${endpoint.url}${address}").with_timeout(TimeoutMilliseconds(60_000))
+	match Http.send_with!(remote_signed!(context.db, endpoint, asked)?, Http.default_config.with_max_response_bytes(context.file_limit_bytes)) {
+		Ok(response) => {
+			kept = response.headers().keep_if(|header| ["content-type", "content-disposition", "content-security-policy", "x-content-type-options", "cache-control"].contains(header.name.with_ascii_lowercased()))
+			Ok(Response.from_status(response.status()).with_headers(kept).with_body(response.body()))
+		}
+		Err(err) => Ok(text(502, "the provider ${endpoint.name} didn't send the file: ${Str.inspect(err)}"))
+	}
+}
+
+## `asked` with the token the remote's host keeps, if any.
+remote_signed! : Sqlite.Db, Remote.Endpoint, Request => Try(Request, _)
+remote_signed! = |db, endpoint, asked| {
+	kept : List({ secret : Str })
+	kept = Sqlite.query_many!({ db, query: "SELECT secret FROM hosts WHERE name = :name;", params: { name: endpoint.name }, limits: Sqlite.default_query_limits })?
+	Ok(
+		match kept.first() {
+			Ok({ secret }) if secret != "" => asked.add_header("Authorization", "Bearer ${secret}")
+			_ => asked
+		},
+	)
+}
+
+## A workspace's file's type by its name, where its provider tells none.
+workspace_file_type : Str -> Str
+workspace_file_type = |name|
+	match Files.shown(name) {
+		Page => "text/html"
+		Pdf => "application/pdf"
+		Image(type) => type
+		Text => "text/plain; charset=utf-8"
+		Download => "application/octet-stream"
+	}
+
+## A workspace's file as `workspace_file!` answers it: to download by its
+## name, or `opened` as a browser shows it (`Files.shown`), else still to
+## download. A page runs sandboxed, in an origin of its own, so its scripts
+## reach nothing of liton's; a PDF shows in the browser's viewer, which
+## won't open sandboxed; an image or text shows as itself, no script run.
+## Never cached, as a workspace's files change.
+workspace_file_served : { name : Str, mime_type : Str, bytes : List(U8) }, Bool -> Response
+workspace_file_served = |{ name, mime_type, bytes }, opened| {
+	strict = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+	shown = if (opened) Files.shown(name) else Download
+	(type, disposition, policy) =
+		match shown {
+			Page => ("text/html", "inline", "sandbox allow-scripts allow-popups allow-modals")
+			Pdf => ("application/pdf", "inline", "frame-ancestors 'self'")
+			Image(image_type) => (image_type, "inline", strict)
+			Text => ("text/plain; charset=utf-8", "inline", strict)
+			Download => (mime_type, "attachment; filename=\"${header_file_name(name)}\"", strict)
+		}
+	Response.from_status(200).with_headers([{ name: "Content-Type", value: type }, { name: "Content-Disposition", value: disposition }, { name: "Cache-Control", value: "private, no-cache" }, { name: "X-Content-Type-Options", value: "nosniff" }, { name: "Content-Security-Policy", value: policy }]).with_body(bytes)
+}
+
+expect {
+	header = |response, name| response.headers().find_first(|kept| kept.name == name).map_ok(|kept| kept.value) ?? ""
+	deck = { name: "deck.html", mime_type: "text/html", bytes: [] }
+	downloaded = workspace_file_served(deck, Bool.False)
+	opened = workspace_file_served(deck, Bool.True)
+	header(downloaded, "Content-Disposition") == "attachment; filename=\"deck.html\""
+		and header(opened, "Content-Disposition") == "inline"
+		and header(opened, "Content-Security-Policy") == "sandbox allow-scripts allow-popups allow-modals"
+		and header(workspace_file_served({ name: "book.xlsx", mime_type: "application/zip", bytes: [] }, Bool.True), "Content-Disposition") == "attachment; filename=\"book.xlsx\""
+		and header(workspace_file_served({ name: "logo.svg", mime_type: "image/svg+xml", bytes: [] }, Bool.True), "Content-Security-Policy") == "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+}
 
 ## Adds to a room's messages topic the entry of `event`, in the thread
 ## `RoomStore.thread_of` says, of a message in the thread of `root`.

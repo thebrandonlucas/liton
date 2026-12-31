@@ -3,6 +3,7 @@
 import cap.Attention
 import cap.Capability
 import cap.Chat
+import cap.Connections
 import cap.Context
 import cap.Files
 import cap.Hosts
@@ -21,6 +22,7 @@ import setup.Default
 import setup.Grid
 import setup.Setup
 import ChannelDesk
+import ConnectionDesk
 import Highlight
 import History
 import HostDesk
@@ -444,6 +446,10 @@ Model := [].{
 		## `call_outbox`).
 		limits : LimitDesk.State,
 
+		## What Settings' Connections shows (ui/ConnectionDesk.roc), and the
+		## connections.v1 requests on their way (sent as `call_outbox`).
+		connections : ConnectionDesk.State,
+
 		## What Settings' People shows (ui/PeopleDesk.roc), and the people.v1
 		## requests on their way (sent as `call_outbox`).
 		people : PeopleDesk.State,
@@ -703,6 +709,7 @@ Model := [].{
 				schedules: ScheduleDesk.initial,
 				hosts: HostDesk.initial,
 				limits: LimitDesk.initial,
+				connections: ConnectionDesk.initial,
 				people: PeopleDesk.initial,
 				report: ReportDesk.closed,
 				shown_notices: [],
@@ -1205,9 +1212,9 @@ Model := [].{
 	## renaming it; on a workspace, a new agent there, and renaming, pinning
 	## or unpinning and archiving it with its agents; on a session, a new agent beside it,
 	## stopping it while it works, marking it read or unread unless it works,
-	## renaming it, pinning or unpinning its workspace, copying its id and
-	## archiving it. Each edit is offered where its capability is.
-	RowAction : [NewWorkspace, NewAgent, Stop, MarkRead, MarkUnread, Rename, Pin, CopyId, Heartbeat, Archive]
+	## renaming it, pinning or unpinning its workspace, copying its id,
+	## reconnecting its MCP servers and archiving it. Each edit is offered where its capability is.
+	RowAction : [NewWorkspace, NewAgent, Stop, MarkRead, MarkUnread, Rename, Pin, CopyId, Heartbeat, Reconnect, Archive]
 
 	## The ⋮ menu of the row `key` (see `RowAction`).
 	row_menu : State, Str -> List({ label : Str, action : RowAction })
@@ -1228,6 +1235,7 @@ Model := [].{
 					.concat(pin)
 					.append({ label: "Copy id", action: CopyId })
 					.concat(offered(Capability.schedules_v1, [{ label: "Heartbeat…", action: Heartbeat }]))
+					.concat(offered(Capability.chat_v1, [{ label: "Reconnect MCP servers", action: Reconnect }]))
 					.concat(offered(Capability.chat_v1, [{ label: "Archive", action: Archive }]))
 			}
 			_ => []
@@ -1251,6 +1259,7 @@ Model := [].{
 			MarkUnread => Model.mark_seen(state, [key], Bool.False)
 			CopyId => Model.copy(state, { key: "id:${key}", text: key })
 			Heartbeat => Model.new_schedule(state, Ok(key))
+			Reconnect => Model.reconnect(state, key)
 			Rename => { ..state, renaming: { pane: pane_id, key, text: Model.row_name(state, key) }, jump: { serial: state.jump.serial + 1, panel: "rename", replace: "", push: "" } }
 			Pin => Model.row_workspace(state, key).map_ok(|workspace| Model.edit(state, Workspaces(Pin({ workspace_id: workspace.id, pinned: !workspace.pinned })))) ?? state
 			Archive =>
@@ -2317,6 +2326,35 @@ Model := [].{
 	entries = |state, session_id|
 		state.timelines.find_first(|timeline| timeline.session_id == session_id).map_ok(|timeline| timeline.entries) ?? []
 
+	## The paths of its session's workspace an agent's reply links
+	## (`Files.linked`), each once.
+	linked_paths : Chat.Event -> List(Str)
+	linked_paths = |event|
+		match event {
+			AgentMessage({ text }) => Markdown.link_targets(text).keep_oks(Files.linked).fold([], |found, path| if (found.contains(path)) found else found.append(path))
+			_ => []
+		}
+
+	## The files of its session's workspace an agent's reply links, as
+	## files.v1 lists their directories: each by its name and size, where it
+	## downloads, and where it opens if a browser shows it (`Files.shown`),
+	## else "". A link to no file the workspace has names none.
+	linked_files : State, Str, Chat.Event -> List({ path : Str, name : Str, size : Str, download : Str, open : Str })
+	linked_files = |state, session_id, event|
+		Model.linked_paths(event).keep_oks(
+			|path| {
+				{ folder, name } = folder_and_name(path)
+				listing = state.trees.find_first(|known| known.context == Session(session_id) and known.tree.path == folder).map_ok(|known| known.tree.listing)
+				entry =
+					match listing {
+						Ok(Listed(listed_entries)) => listed_entries.find_first(|listed| listed.name == name and listed.kind != Directory)
+						_ => Err(NotFound)
+					}
+				download = Files.address(Session(session_id), path)
+				entry.map_ok(|listed| { path, name, size: size_text(listed.size), download, open: if (Files.shown(name) == Download) "" else "${download}?open" })
+			},
+		)
+
 	## A known session, one starting, one History lists, or one named by its
 	## id until the daemon lists it.
 	session : State, Str -> Chat.Session
@@ -2377,6 +2415,11 @@ Model := [].{
 			"" => ""
 			said => "${said} ago"
 		}
+
+	## Starts a session's agent again on its conversation, so it reads its
+	## MCP servers and their sign-ins anew, saying so at once.
+	reconnect : State, Str -> State
+	reconnect = |state, session_id| { ..Model.edit(state, Chat(Reconnect({ session_id: session_id }))), notice: "Reconnecting ${Model.session(state, session_id).title}: it reads its MCP servers and sign-ins anew, and keeps its conversation." }
 
 	## Lists an archived session again, shown unarchiving until the sessions
 	## list it.
@@ -2588,7 +2631,8 @@ Model := [].{
 	## a chat pane shows; the attention items, which the title counts; of
 	## each Changes pane on screen, its scope's changes and the hunks of the
 	## file it shows, and of each Review pane every file's; of each Files pane on screen, its root, the directories
-	## open and the file it shows; the workspaces, while a pane lists them
+	## open and the file it shows, and of each chat pane's session the directories
+	## of the files its agent's replies link; the workspaces, while a pane lists them
 	## or an inbox's filters, Pin and New agent use them;
 	## the review of the context of each, Files, Changes or Review, on screen; and
 	## of Tickets panes on screen, the tickets, the links and the ticket each
@@ -2615,7 +2659,14 @@ Model := [].{
 			{ folders, file, .. } = Model.file_pane(state, shown.id)
 			folders.prepend(".").map(|path| Tree({ context, path })).concat(if (file.is_empty()) [] else [Contents({ context, path: file })])
 		}
-		explored = if (offered(Capability.files_v1)) showing("files").join_map(files) else []
+		# And the directories of the files agents' replies link in each chat
+		# pane's session, to show those there (`linked_files`).
+		linked = |subject|
+			match subject {
+				Timeline(session_id) => Model.entries(state, session_id).join_map(|entry| Model.linked_paths(entry.event)).map(|path| Tree({ context: Session(session_id), path: folder_and_name(path).folder }))
+				_ => []
+			}
+		explored = if (offered(Capability.files_v1)) showing("files").join_map(files).concat(timelines.join_map(linked)) else []
 		# The tickets and their sessions' links, and the ticket each Ticket
 		# pane shows.
 		desks = laid_out.keep_if(|shown| ["tickets", "ticket", "ticket-scopes", "board", "ticket-properties"].contains(shown.widget) and Model.pane_visible(state, shown.id))
@@ -2652,10 +2703,12 @@ Model := [].{
 		accounts_shown = (state.show_settings and state.settings_page.section == "usage") or state.menu == "connection"
 		usage = if (state.capabilities.contains(Capability.usage_v1) and accounts_shown) [UsageReports] else []
 		limits = if (state.capabilities.contains(Capability.limits_v1)) [LimitStatus] else []
+		# The MCP servers while Settings' Connections shows them.
+		connections = if (state.capabilities.contains(Capability.connections_v1) and state.show_settings and state.settings_page.section == "connections") [ConnectionList] else []
 		# The messages for you in the rooms, to notify you of, while rooms
 		# are on screen, followed last.
 		room_inbox = if (rooms.is_empty()) [] else [RoomInbox]
-		all = (if (offered(Capability.chat_v1)) [Sessions] else []).concat(hosts).concat(people).concat(usage).concat(limits).concat(schedules).concat(timelines).concat(items).concat(changes).concat(explored).concat(listing).concat(voice).concat(threads).concat(tickets).concat(rooms).concat(agent_choices).concat(room_inbox)
+		all = (if (offered(Capability.chat_v1)) [Sessions] else []).concat(hosts).concat(people).concat(usage).concat(limits).concat(connections).concat(schedules).concat(timelines).concat(items).concat(changes).concat(explored).concat(listing).concat(voice).concat(threads).concat(tickets).concat(rooms).concat(agent_choices).concat(room_inbox)
 		all.fold([], |found, subject| if (found.contains(subject)) found else found.append(subject))
 	}
 
@@ -2734,13 +2787,14 @@ Model := [].{
 			|so_far, (subject, update)|
 				match subject {
 					Ok(followed) if Protocol.named(followed).topic == update.topic and update.error.is_err() => Model.updated(so_far, sent.serial, followed, update)
+					Ok(ConnectionList) if update.topic == "connections" => { ..so_far, connections: { ..so_far.connections, problem: update.error.map_ok(|error| error.message) ?? "" } }
 					_ => so_far
 				},
 		)
 		edits_left = answered_topics.editing.drop_if(|asked| asked.accepted > 0 and asked.accepted <= sent.serial)
 		applied = if (edits_left.len() == answered_topics.editing.len()) answered_topics else Model.relisted({ ..answered_topics, editing: edits_left })
 		on_tab = Model.focus_latest(applied)
-		settled = { ..on_tab, polling: Bool.False, poll_again: Bool.False, tickets: TicketDesk.settled(applied.tickets, sent.serial), schedules: ScheduleDesk.settled(applied.schedules, sent.serial), hosts: HostDesk.settled(applied.hosts, sent.serial), people: PeopleDesk.settled(applied.people, sent.serial), limits: LimitDesk.settled(applied.limits, sent.serial) }
+		settled = { ..on_tab, polling: Bool.False, poll_again: Bool.False, tickets: TicketDesk.settled(applied.tickets, sent.serial), schedules: ScheduleDesk.settled(applied.schedules, sent.serial), hosts: HostDesk.settled(applied.hosts, sent.serial), people: PeopleDesk.settled(applied.people, sent.serial), limits: LimitDesk.settled(applied.limits, sent.serial), connections: ConnectionDesk.settled(applied.connections, sent.serial) }
 		answered0 = { ..settled, sent: settled.sent.drop_if(|sent_request| Model.confirmed(settled, sent_request)), creating: settled.creating.drop_if(|creating| Model.made_listed(settled, creating)), room_asks: Model.posted_sent(settled).room_asks.drop_if(|asked| asked.message_id.is_empty() and asked.accepted > 0 and asked.accepted <= sent.serial) }
 		# A timeline the daemon has yet to fetch is asked for at once.
 		answered = if (answered0.refresh.offered and !answered0.refresh.on_its_way and answered0.refreshing.any(|session_id| !state.refreshing.contains(session_id))) Model.refreshed_again(answered0) else answered0
@@ -2823,6 +2877,7 @@ Model := [].{
 			(_, Schedules(listed)) => { ..state, schedules: ScheduleDesk.received(state.schedules, Listed(listed)) }
 			(ScheduleRuns(schedule_id), Runs(runs)) => { ..state, schedules: ScheduleDesk.received(state.schedules, Ran(schedule_id, runs)) }
 			(_, Hosts(listed)) => { ..state, hosts: { ..state.hosts, listed } }
+			(_, Connections(listed)) => { ..state, connections: { ..state.connections, listed, problem: "" } }
 			(_, Reports(reports)) => { ..state, limits: { ..state.limits, reports } }
 			(_, Limits(status)) => { ..state, limits: { ..state.limits, status } }
 			(_, People(listed)) => { ..state, people: { ..state.people, listed } }
@@ -4621,6 +4676,77 @@ Model := [].{
 			_ => Clear
 		}
 	}
+
+	## Sends a connections.v1 request to `provider`, shown at once
+	## (`ConnectionDesk`) until the daemon answers.
+	ask_connections : State, Str, Connections.Request -> State
+	ask_connections = |state, provider, request| {
+		serial = state.call_outbox.serial + 1
+		{ ..state, call_outbox: { serial, key: "connections.v1", text: Json.to_str({ capability: "connections.v1", provider, request }) }, connections: ConnectionDesk.asking(state.connections, serial, provider, request), notice: "" }
+	}
+
+	## Takes the daemon's answer to a connections.v1 request: accepted, it
+	## holds until a poll shows it done; refused, it is undone, with why.
+	connections_answered : State, U64, Str -> State
+	connections_answered = |state, serial, text| {
+		answered : Try(Protocol.Answer(Connections.Response), _)
+		answered = Json.parse(text)
+		undone = |reason| { ..state, connections: ConnectionDesk.answered(state.connections, serial, Refused), notice: reason }
+		match answered {
+			Ok(Ok(Rejected(reason))) => undone(reason)
+			Ok(Ok(_)) => Model.poll({ ..state, connections: ConnectionDesk.answered(state.connections, serial, Accepted(state.poll.serial + 1)) })
+			Ok(Err({ message, .. })) => undone(message)
+			Err(_) => undone("The daemon did not answer.")
+		}
+	}
+
+	## Settings' Connections changed by `change`: the removal it asks to
+	## confirm, or its dialog.
+	with_connections : State, (ConnectionDesk.State -> ConnectionDesk.State) -> State
+	with_connections = |state, change| { ..state, connections: change(state.connections) }
+
+	## Opens the dialog adding a server to `provider`, from the known server
+	## `known` ("" for one typed).
+	add_connection : State, Str, Str -> State
+	add_connection = |state, provider, known| Model.with_connections(state, |desk| { ..desk, adder: ConnectionDesk.add(provider, known), removing: "" })
+
+	## Sends what the dialog holds, shown at once, and closes it; or says
+	## why it can't.
+	save_connection : State -> State
+	save_connection = |state| {
+		adder = state.connections.adder
+		match ConnectionDesk.request_of(adder, ConnectionDesk.shown(state.connections)) {
+			Err(reason) => Model.with_connections(state, |desk| { ..desk, adder: { ..desk.adder, failed: reason } })
+			Ok(request) => Model.ask_connections(Model.with_connections(state, |desk| { ..desk, adder: ConnectionDesk.closed }), adder.provider, request)
+		}
+	}
+
+	## Asks to confirm removing the server `key`, or, `sure`, removes it,
+	## gone at once.
+	remove_connection : State, Str, Bool -> State
+	remove_connection = |state, key, sure|
+		match ConnectionDesk.shown(state.connections).find_first(|kept| ConnectionDesk.key(kept) == key) {
+			Ok(kept) if sure => Model.ask_connections(state, kept.provider, Remove({ name: kept.name }))
+			Ok(_) => Model.with_connections(state, |desk| { ..desk, removing: key })
+			Err(_) => state
+		}
+
+	## Forgets the sign-in of the server `key`, shown at once.
+	sign_out_connection : State, Str -> State
+	sign_out_connection = |state, key|
+		match ConnectionDesk.shown(state.connections).find_first(|kept| ConnectionDesk.key(kept) == key) {
+			Ok(kept) => Model.ask_connections(state, kept.provider, SignOut({ name: kept.name }))
+			Err(_) => state
+		}
+
+	## Notes that the sign-in of the server `key` opened in another tab,
+	## shown as signing in until a poll shows it connected.
+	signing_in_connection : State, Str -> State
+	signing_in_connection = |state, key| Model.with_connections(state, |desk| { ..desk, signing_in: desk.signing_in.drop_if(|kept| kept == key).append(key) })
+
+	## Asks the states of the servers of `provider` again at once.
+	refresh_connections : State, Str -> State
+	refresh_connections = |state, provider| Model.ask_connections(state, provider, Refresh)
 
 	## Settings' Hosts changed by `change`: its menu, the removal it asks
 	## to confirm, or its dialog.
@@ -6826,6 +6952,17 @@ changed_rows = |files, folded, folder, depth| {
 	)
 	folders.concat(inside.keep_if(|file| rest(file).split_first("/").is_err()).map(|file| { path: file.path, folder: Bool.False, folded: Bool.False, depth, file }))
 }
+
+## The directory a workspace's path is in, "." for the workspace's own, and
+## its name.
+folder_and_name : Str -> { folder : Str, name : Str }
+folder_and_name = |path|
+	match path.split_last("/") {
+		Ok({ before, after }) => { folder: before, name: after }
+		Err(_) => { folder: ".", name: path }
+	}
+
+expect folder_and_name("pitch/a/deck.html") == { folder: "pitch/a", name: "deck.html" } and folder_and_name("deck.html") == { folder: ".", name: "deck.html" }
 
 ## A size in bytes, as "4 KB" or "1.2 MB".
 size_text : U64 -> Str

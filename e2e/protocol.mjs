@@ -84,6 +84,7 @@ try {
     assert.ok((await call("attention.v1", "ListItems")).Ok.Items.length > 0);
     assert.ok((await call("workspaces.v1", "ListWorkspaces")).Ok.Listed.workspaces.length > 0);
     assert.deepEqual(await call("chat.v1", { SendMessage: { session_id: "notes", text: "hi" } }), { Ok: "Accepted" });
+    assert.deepEqual(await call("chat.v1", { Reconnect: { session_id: "fix-auth" } }), { Ok: "Accepted" });
   });
   await step("the mock's sessions carry a Goal / Done / Now summary once a turn ended", async () => {
     const sessions = async () => (await call("chat.v1", "ListSessions")).Ok.Sessions;
@@ -163,6 +164,22 @@ try {
     assert.equal(nameless.error.code, "NotFound");
     const again = (await post("poll", { topics: [root, long].map(({ capability, topic, cursor }) => ({ capability, topic, after: cursor })) })).topics;
     assert.deepEqual(again.map((t) => t.events.length), [0, 0]);
+  });
+  await step("a workspace's file downloads, or shows in place with ?open, within the workspace alone", async () => {
+    const served = (address) => fetch(`${base}/workspace-files/${address}`);
+    const deck = await served("fix-auth/assets%2Fdeck.html");
+    assert.equal(deck.status, 200);
+    assert.equal(deck.headers.get("content-disposition"), 'attachment; filename="deck.html"');
+    assert.ok((await deck.text()).includes("<h1>The login redirect, fixed</h1>"));
+    const opened = await served("workspace%3Amain/assets%2Fdeck.html?open");
+    assert.deepEqual([opened.status, opened.headers.get("content-type"), opened.headers.get("content-disposition"), opened.headers.get("content-security-policy")], [200, "text/html", "inline", "sandbox allow-scripts allow-popups allow-modals"]);
+    const logo = await served("fix-auth/assets%2Flogo.png");
+    assert.deepEqual([logo.headers.get("content-type"), (await logo.arrayBuffer()).byteLength], ["image/png", 4096]);
+    assert.equal((await served("fix-auth/assets%2Flogo.png?open")).headers.get("content-disposition"), "inline");
+    assert.ok((await (await served("fix-auth/AGENTS.md")).text()).startsWith("# liton"));
+    assert.equal((await served("fix-auth/nope")).status, 404);
+    assert.equal((await served("fix-auth/..%2Fsecret")).status, 404);
+    assert.equal((await served("nobody/README.md")).status, 404);
   });
   await step("attention.v1's transformer sets an item aside until unsettled, and keeps it", async () => {
     const item = async () => (await call("attention.v1", "ListItems")).Ok.Items.find((i) => i.session_id === "fix-auth");

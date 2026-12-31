@@ -539,6 +539,7 @@ kbd:empty { display: none; }
 .item-delete { --icon: var(--icon-archive); color: var(--fail); }
 .menu-group { display: contents; }
 .item-heartbeat { --icon: var(--icon-clock); }
+.item-reconnect { --icon: var(--icon-plug); }
 .item-link { --icon: var(--icon-link); }
 .item-leave { --icon: var(--icon-log-out); }
 .item-join { --icon: var(--icon-log-in); }
@@ -1141,6 +1142,12 @@ button.scope[aria-pressed="true"] { background: var(--selected); }
 .file-show[aria-pressed="true"] { color: var(--text); }
 .file-download { padding: 4px 8px 4px 0; color: inherit; text-decoration: none; }
 .file-download:hover { color: var(--text); }
+.linked-files { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 6px; }
+.linked-file { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--edge); border-radius: 8px; font-size: 12px; max-width: 100%; }
+.linked-file-name { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.linked-file-size { color: var(--muted); white-space: nowrap; }
+.linked-file-action { color: var(--muted); text-decoration: none; white-space: nowrap; }
+.linked-file-action:hover { color: var(--text); }
 .file-preview { display: block; width: 100%; height: min(60vh, 480px); margin-top: 6px; border: 1px solid var(--edge); border-radius: 8px; background: #fff; }
 .composer .chip { max-width: 16ch; min-height: 24px; background-color: transparent; color: var(--muted); font-size: 12px; }
 .composer .chip:hover { background-color: var(--field); color: var(--text); }
@@ -1636,6 +1643,11 @@ tbody tr:last-child > .md-cell { border-bottom: 0; }
 .host-badge.empty { display: none; }
 .tree-row .host-badge { flex: none; align-self: center; }
 .host-row .row-menu-toggle { --icon: var(--icon-ellipsis-vertical); --icon-size: 14px; padding: 2px 3px; border-color: transparent; background: none; color: var(--muted); }
+/* Settings' Connections: a row per MCP server, with Sign in or out and Remove beside it. */
+.settings-row.connection-row { grid-template-columns: auto 1fr auto auto; }
+.connection-row a.button { color: inherit; text-decoration: none; background: var(--field); border: 1px solid var(--edge); border-radius: var(--small-radius); padding: 3px 10px; }
+.connection-row a.button:hover { border-color: var(--edge-active); }
+.connection-known { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* Usage & limits: an account's windows, each a bar of how much is used. */
 .usage-window, .usage-summary { display: grid; grid-template-columns: minmax(5ch, auto) 1fr auto; align-items: center; gap: 10px; }
