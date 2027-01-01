@@ -69,6 +69,7 @@ All notable changes to liton are documented in this file. The format is based on
 
 ### Fixed
 
+- `zig build devtool -- speech model parakeet` downloads Parakeet again, where it failed its checksum: sherpa-onnx replaced the release archive, its encoder re-exported with its weights in a file beside it, encoder.int8.weights, which is now unpacked too.
 - A message with a screenshot or other attachment is sent over a slow link, where liton gave up after 5 seconds and said "Not sent: The daemon did not answer." while the attachment was still on its way: a call now waits up to a minute, as a room's message does.
 - An account whose usage limit was reset can send again within a few seconds, where liton went on refusing messages as over its limit: a send refused as over a limit, and Refresh in Settings → Usage & limits, now ask Paseo for usage fresh from the account's provider rather than the report it keeps five minutes, and a 5-hour or weekly window past the reset time its report told reads as reset.
 - Report a problem with liton works on a liton that keeps liton's own tickets and has no Feedback project, where it said "This box has no Feedback project to report to.": a report goes into the project a setup names as `report_project`, such as `report_project: "liton"`, else into the project named Feedback, as on a box its builders follow, else into the liton's only project, or its only one linked to a repo. With none of these, it says what to set up.
