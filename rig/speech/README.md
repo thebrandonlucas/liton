@@ -22,8 +22,8 @@ LITON_STT=sherpa=ws://127.0.0.1:6006 node e2e/voice.mjs    # transcribes e2e/fix
 | | `speech sherpa` | `speech whisper` |
 |---|---|---|
 | engine | `sherpa-onnx-offline-websocket-server` (`nix shell nixpkgs#sherpa-onnx`, 337 MB) | `whisper-server` (`nix shell nixpkgs#whisper-cpp`) |
-| model | [sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2), 482 MB, 631 MB unpacked, CC-BY-4.0 | [ggml-base.en.bin](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin), 148 MB, MIT |
-| SHA-256 | `6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714` | `a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002` |
+| model | [sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2), 482 MB, 661 MB unpacked, CC-BY-4.0 | [ggml-base.en.bin](https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin), 148 MB, MIT |
+| SHA-256 | `32138e576b4f074155bb3c51f3a7c242c741948b5fce2c6e670cfbf43ccd4775` | `a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002` |
 | memory | about 1.2 GB | about 275 MB |
 | 2.9 s fixture, through liton, on a busy 6-core desktop | 0.4-1 s | 1.1-1.6 s |
 

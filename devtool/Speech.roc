@@ -34,7 +34,7 @@ Speech := [].{
 	whisper_model = "ggml-base.en.bin"
 
 	## Downloads a model into RIG_MODELS, checks its SHA-256 and unpacks it:
-	## Parakeet, sherpa's (a 482 MB download, 631 MB unpacked), or whisper's
+	## Parakeet, sherpa's (a 482 MB download, 661 MB unpacked), or whisper's
 	## base.en (148 MB). One already there is left alone.
 	model! : Settings, Model => Try({}, _)
 	model! = |{ models, .. }, model| {
@@ -45,8 +45,8 @@ Speech := [].{
 					return Ok({})
 				}
 				part = "${parakeet}.tar.bz2.part"
-				downloaded!(models, "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${parakeet}.tar.bz2", part, "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714")?
-				Exec.call!(models, "tar", ["-xjf", part].concat(["README.md", "tokens.txt", "encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx"].map(|file| "${parakeet}/${file}")))?
+				downloaded!(models, "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${parakeet}.tar.bz2", part, "32138e576b4f074155bb3c51f3a7c242c741948b5fce2c6e670cfbf43ccd4775")?
+				Exec.call!(models, "tar", ["-xjf", part].concat(["README.md", "tokens.txt", "encoder.int8.onnx", "encoder.int8.weights", "decoder.int8.onnx", "joiner.int8.onnx"].map(|file| "${parakeet}/${file}")))?
 				Path.delete!(Path.utf8("${models}/${part}"))
 			}
 			Whisper => {
